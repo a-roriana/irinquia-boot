@@ -1,2 +1,8 @@
 /target
-/ocaml/_build
+*.agdai
+.pi
+result
+
+# emacs lock/autosave files and generated docs
+.#*
+\#*#

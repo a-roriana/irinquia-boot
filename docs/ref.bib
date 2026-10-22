@@ -1,0 +1,225 @@
+% References for irinquia: effect/handler implementation strategies.
+%
+% All journal/conference metadata verified against Crossref (api.crossref.org).
+% Entries are grouped by what they are useful for, not alphabetically.
+
+% ---------------------------------------------------------------------------
+% Lexical handlers: the reference point for irinquia's handler design.
+% ---------------------------------------------------------------------------
+
+@article{ma2025zero,
+  author    = {Ma, Cong and Ge, Zhaoyi and Jung, Max and Zhang, Yizhou},
+  title     = {Zero-Overhead Lexical Effect Handlers},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {9},
+  number    = {OOPSLA2},
+  pages     = {3533--3559},
+  year      = {2025},
+  doi       = {10.1145/3763177},
+  note      = {The Lexa compiler: a type-directed translation emits the
+               information about how a handler entered the lexical context, and
+               the runtime walks the stack with it.  No reified handler
+               identifiers, and mainline code does not pay for handlers that are
+               in scope but never invoked.  Per-effect compilation strategies are
+               selectable by expected invocation rate.}
+}
+
+@inproceedings{ma2025lexical,
+  author    = {Ma, Cong},
+  title     = {Lexical Effect Handlers: Fast by Design, Correct by Proof},
+  booktitle = {Companion Proceedings of the 2025 ACM SIGPLAN International
+               Conference on Systems, Programming, Languages, and Applications:
+               Software for Humanity (SPLASH '25)},
+  pages     = {16--18},
+  year      = {2025},
+  doi       = {10.1145/3758316.3762822},
+  note      = {Three-page doctoral abstract for the Lexa line of work; index
+               entry, not a citable technical source.}
+}
+
+@article{mueller2023capabilities,
+  author    = {M{\"u}ller, Marius and Schuster, Philipp and Starup, Jonathan Lindegaard
+               and Ostermann, Klaus and Brachth{\"a}user, Jonathan Immanuel},
+  title     = {From Capabilities to Regions: Enabling Efficient Compilation of
+               Lexical Effect Handlers},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {7},
+  number    = {OOPSLA2},
+  pages     = {941--970},
+  year      = {2023},
+  doi       = {10.1145/3622831},
+  note      = {CPS translation plus a region system and explicit subregion
+               evidence: the static information decides which handlers a CPS
+               translation must lift an effect through.  The static-dispatch
+               counterpart of the evidence-passing line.}
+}
+
+% ---------------------------------------------------------------------------
+% Evidence passing / type-and-effect directed compilation: the table-forming
+% counterpart, and the source of "yield bubbling" for the tag-return convention.
+% ---------------------------------------------------------------------------
+
+@article{xie2021generalized,
+  author    = {Xie, Ningning and Leijen, Daan},
+  title     = {Generalized Evidence Passing for Effect Handlers: Efficient
+               Compilation of Effect Handlers to {C}},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {5},
+  number    = {ICFP},
+  pages     = {1--30},
+  year      = {2021},
+  doi       = {10.1145/3473576},
+  note      = {The sequence multi-prompt delimited control -> generalized evidence
+               passing -> yield bubbling -> monadic translation to plain lambda
+               calculus.  Yield bubbling is exactly the "return an answer up
+               through every frame" convention, with evidence deciding which
+               frames can be skipped.}
+}
+
+@article{karachalias2021efficient,
+  author    = {Karachalias, Georgios and Koprivec, Filip and Pretnar, Matija
+               and Schrijvers, Tom},
+  title     = {Efficient Compilation of Algebraic Effect Handlers},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {5},
+  number    = {OOPSLA},
+  pages     = {1--28},
+  year      = {2021},
+  doi       = {10.1145/3485479},
+  note      = {Type-and-effect directed rewrites plus specialisation eliminate
+               handler applications before the effect information is erased.}
+}
+
+% ---------------------------------------------------------------------------
+% Capability-passing, as the source of the "lexical capability is a value"
+% reading that lang.org's row discipline already formalizes.
+% ---------------------------------------------------------------------------
+
+@article{brachthauser2020effekt,
+  author    = {Brachth{\"a}user, Jonathan Immanuel and Schuster, Philipp
+               and Ostermann, Klaus},
+  title     = {Effekt: Capability-Passing Style for Type- and Effect-Safe,
+               Extensible Effect Handlers in {Scala}},
+  journal   = {Journal of Functional Programming},
+  volume    = {30},
+  pages     = {e8},
+  year      = {2020},
+  doi       = {10.1017/S0956796820000027}
+}
+
+@incollection{brachthauser2022wysiwyg,
+  author    = {Brachth{\"a}user, Jonathan Immanuel},
+  title     = {What You See Is What You Get: Practical Effect Handlers in
+               Capability-Passing Style},
+  booktitle = {Ernst Denert Award for Software Engineering 2020},
+  pages     = {15--43},
+  publisher = {Springer International Publishing},
+  year      = {2022},
+  doi       = {10.1007/978-3-030-83128-8_3}
+}
+
+% ---------------------------------------------------------------------------
+% Continuation representations: what a one-shot delimited continuation can be
+% lowered to on a native target.
+% ---------------------------------------------------------------------------
+
+@article{phipps-costa2023wasmfx,
+  author    = {Phipps-Costin, Luna and Rossberg, Andreas and Guha, Arjun
+               and Leijen, Daan and Hillerstr{\"o}m, Daniel
+               and Sivaramakrishnan, KC and Pretnar, Matija and Lindley, Sam},
+  title     = {Continuing {WebAssembly} with Effect Handlers},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {7},
+  number    = {OOPSLA2},
+  pages     = {460--485},
+  year      = {2023},
+  doi       = {10.1145/3622814},
+  note      = {Stack switching as the continuation representation, with a typed
+               interface for one-shot vs multi-shot.}
+}
+
+@article{voigt2025dynamicwind,
+  author    = {Voigt, David and Schuster, Philipp and Brachth{\"a}user, Jonathan Immanuel},
+  title     = {Dynamic Wind for Effect Handlers},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {9},
+  number    = {OOPSLA2},
+  pages     = {2927--2953},
+  year      = {2025},
+  doi       = {10.1145/3763155},
+  note      = {Enter/exit actions around handler regions; the scoping discipline a
+               runtime needs when an activation outlives the frame that installed
+               it.}
+}
+
+@article{muhcu2025resumptions,
+  author    = {Muhcu, Serkan and Schuster, Philipp and Steuwer, Michel
+               and Brachth{\"a}user, Jonathan Immanuel},
+  title     = {Multiple Resumptions and Local Mutable State, Directly},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {9},
+  number    = {ICFP},
+  pages     = {704--733},
+  year      = {2025},
+  doi       = {10.1145/3747529},
+  note      = {What multi-shot resumption costs when handlers own stack-allocated
+               state; the boundary irinquia declines by fixing capacity at 1.}
+}
+
+@article{ma2026virtualizing,
+  author    = {Ma, Cong and Jung, Jonghyun and Zhang, Yizhou},
+  title     = {Virtualizing Continuations},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {10},
+  number    = {PLDI},
+  pages     = {1054--1076},
+  year      = {2026},
+  doi       = {10.1145/3808289},
+  note      = {Each stack-allocated handler instance gets a virtual address and a
+               software MMU translates accesses, so continuations can be copied
+               without invalidating lexical resources.  The "do not move the real
+               stack" alternative to stack switching.}
+}
+
+% ---------------------------------------------------------------------------
+% Bidirectional effects: the formalization of two-way control flow and why
+% multi-method continuations collapse into object interfaces and dual typing.
+% ---------------------------------------------------------------------------
+
+@article{zhang2020handling,
+  author    = {Zhang, Yizhou and Salvaneschi, Guido and Myers, Andrew C.},
+  title     = {Handling Bidirectional Control Flow},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {4},
+  number    = {OOPSLA},
+  articleno = {139},
+  pages     = {1--30},
+  year      = {2020},
+  doi       = {10.1145/3428207},
+  note      = {Formalizes bidirectional algebraic effects via tunneling semantics
+               where handlers can raise effects back into the suspended caller.
+               Demonstrates that bidirectional effects and object interfaces with
+               callbacks become nearly indistinguishable, requiring dual-row
+               effect tracking on both caller and handler sides.}
+}
+
+% ---------------------------------------------------------------------------
+% Runtime references without a journal DOI.
+% ---------------------------------------------------------------------------
+
+@misc{ocaml5effects,
+  title        = {The {OCaml} Language System, Release 5: Effect Handlers},
+  organization = {OCaml Project},
+  howpublished = {\url{https://ocaml.org/manual/5.2/effects.html}},
+  note         = {One-shot continuations in a native-code compiler, implemented
+                  with per-fiber stacks and a small assembly stub for the stack
+                  switch; resuming a continuation twice is an error.}
+}
+
+@misc{libmprompt,
+  author       = {Leijen, Daan},
+  title        = {libmprompt: Multi-Prompt Delimited Control in {C}},
+  howpublished = {\url{https://github.com/koka-lang/libmprompt}},
+  note         = {Multi-prompt, multi-shot; stack switching with assembly on
+                  x86-64 and arm64.}
+}

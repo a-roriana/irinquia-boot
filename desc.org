@@ -10,9 +10,9 @@ Irinquia is an image-based nativable language, with the following highlighted fe
 
 - zero-overhead abstraction :: Don't need to pay for what's not used. And since compiler extension if free, if anything should be used, it's ensured that there's no better solutions.
 
-To be honest, the philosophy of irinquia is to provide sufficient information to the compiler, and trust that the compiler can find the best way of implementing the thing, thus the best choice is to express the intention better with code, and leave the rest of the work to the compiler. It's a pity that oracle doesn't exist, thus only expressing intentions in code can't get sufficient optimization from the toolchain. [fn::well, asking LLMs for optimization is a way, and fairly enough, it's doing better enough than most people, but here the topic is the automatic, deterministic toolchain, thus oracle doesn't exist, and for long-distance connections, it may struggle in competing with small LLMs and dumb humans :(] But the current design may be violating the design by separating the world into different parts and expect the user to choose one for the efficiency in different worlds (efficient modification / efficient execution).
+Irinquia, after all, is just _a project for fun_ and to explore the possibility of a language: with less fundamental concepts in a language, and necessary information from the world, how more a language can reach. Currently, irinquia is devoted in providing a unified framework for both the image world for quick demoing and quick evoluation, and the native world for precise memory layout and optimized performance, to allow better interaction between the worlds and provide smooth transition between the worlds.
 
-Irinquia, after all, is just _a project for fun_ and to explore the possibility of a language: with less fundamental concepts in a language, and necessary information from the world, how more a language can reach.
+Ideally we expect supercompilation/superoptimization can do better, to eventually be able to optimize intentions with constraints to fine-grained programs, but, well, as deterministic compilers, that sounds like oracles and can't be a practical goal. [fn:: of course, asking LLMs for optimization is not deterministic work and can ignore the mathematical limits on compilers, and thus may do better than us] However one of irinquia's philosophy is approaching this: automaticalize more things, trust the compiler/backend more, and provide optimization information as possible, rather than introducing constraints limiting optimizations.
 
 ** Decisions
 
@@ -20,18 +20,27 @@ The term type is too coarse in irinquia's scenario, thus it's divided to two con
 
 - types in the type system :: type system is a high-level language feature, and shouldn't be leaked to the low-level IR / backend / implementation: it should be either fully erased or lowered to a data kind.
 
-- data kind :: the abstract data model of irinquia, which may also not correspond to actual implementations.
+- data kind :: the abstract data model of irinquia, which may also not correspond to actual implementations. Designed to be abstract to represent only necessary things, and lacks even the integer width in definition.
+
+Note that the granularity of the data kind may not be finer than the upper level type system: of course dep types should be erased by the frontend, meanwhile the frontend may have types like i32/i64, which can only be expressed by attributes on the kinds. Data kind is just an abstract representation of values on the abstract machine.
+
+The data kind and the abstract machine uses explicit vtables [fn::embedding into a product type for c++-like inter-object vtables] for dynamic dispatch, as an explicit interface is always needed for dynamic dispatching, and for static dispatching, the frontend should have already erased them, or squashed into dict passing. This also means that the type and the operation is decoupled. [fn:: currently, irinquia has no interest of resolving the expression problem: maybe leave the later languages for the work, or hide the problem with our image-based nature]
+
+There's no inheritance/subtyping in the data model or abstract machine. It can be easily introduced in the frontend language, thus the base language doesn't provide this either.
 
 The compiler is roughly divided into the frontend, which checks and infers for the high-level type system, and desugars to the codegen IR form, and the backend, which generates the executable from the codegen IR. Transforms and optimizations are intentionally not listed here as they can be anywhere.
 
 As there can be heterogeneous backends, e.g. GC backend for the image, and LLVM backend for native, the codegen IR is high level to prevent affecting / limiting the low-level codegen and optimizations. The codegen IR is basically LLIR using block args, high-level operations, and lens-based attribute set.
 
-Currently references have a space label, which includes both the data space (gc/stack/inferior/native/alien/etc.) and the function space (pure/closure/block/alien/etc.), so that the backend can dispatch them better.
+Currently references have a space label, which includes both the data space (local/stack/alien/etc.) and the function space (moduled/closure/block/alien/etc.), so that the backend can dispatch them better.
 
 The base language and the base theory should be simple: maybe as simple as UTLC/STLC with references (and possibly single-shot delimited continuations), and the control flows are interpreted (but not compiled) as LC terms. The base language may have merely similar things as scheme, and maybe type annotations for the native side.
 
+The code is organized as modules, and everything is directly or indirectly mounted to the root module, including the runtime states like the app memory or the native heap (which is only exposed as structureless raw byte buffer). Thus everything has a unique absolute path in the image.
+
+For image updating, the modules are versioned, and old modules, including data in it, can only be pinned by old running tasks, and any new accesses to the modules are to the latest version. Module versions won't propagate, to avoid catastrophic versioning to the root module, thus don't assume that without updating a submodule is stable.
+
+For distributing, the unit of distribution is package, which is merely a collection of modules, constructed by a single module and a filter to deselect the content in the module. This means multiple packages can be created for a module, at different module level, to have fine-grained package granularity.
+
 ** Questions
 
-Irinquia don't need smalltalk instant memory dump/load image loading, but for a huge image, scanning the whole image to relocate the pointers is also unacceptable: it seems that there's no intermediate design, i.e. any design either requires a full heap scan to relocate the pointers, introducing full save/load cost, or at most need some small adjustments to a few fields, enabling instant dump/load.
-
-It's still skeptical whether the current reference categorization is enough for the references, or whether LLVM's pointer addrspace is the final solution. The addrspace design is avoided if possible because it needs better negotiation between the frontend and the backend, leaving many items in the IR to be standardized, which may affect future refactors.

@@ -12,11 +12,34 @@ static NEXT_CONS_ID: AtomicU64 = AtomicU64::new(0);
 /// The type parameter makes values from different cons types distinct at
 /// compile time; `cons_id` still rejects values from another `Cons<T>`
 /// instance at runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 pub struct ConsVal<T> {
     cons_id: u64,
     id: u32,
     _marker: PhantomData<fn(T) -> T>,
+}
+
+impl<T> Copy for ConsVal<T> {}
+
+impl<T> Clone for ConsVal<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> PartialEq for ConsVal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cons_id == other.cons_id && self.id == other.id
+    }
+}
+
+impl<T> Eq for ConsVal<T> {}
+
+impl<T> Hash for ConsVal<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.cons_id.hash(state);
+        self.id.hash(state);
+    }
 }
 
 impl<T> ConsVal<T> {
@@ -37,6 +60,15 @@ where
     next: u32,
     cis: HashMap<T, u32>,
     trans: HashMap<u32, T>,
+}
+
+impl<T> Default for Cons<T>
+where
+    T: Eq + Hash + Clone,
+{
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<T> Cons<T>
