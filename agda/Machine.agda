@@ -40,6 +40,8 @@ erase (lam b) = lam (erase b)
 erase (app f a) = app (erase f) (erase a)
 erase (tlam b) = erase b
 erase (tapp t A) = erase t
+erase (rlam bound b) = erase b
+erase (rapp t reg) = erase t
 erase (loc reg i) = loc (regId reg) i
 erase (new reg v) = new (regId reg) (erase v)
 erase (get p) = get (erase p)
@@ -54,7 +56,7 @@ erase (abort a) = abort (erase a)
 erase (ann t A) = erase t
 erase (roll t) = erase t
 erase (unroll t) = erase t
-erase (reborrow reg e) = erase e
+erase (reborrow reg m e) = erase e
 
 renC : ∀ {m m'} → (Fin m → Fin m') → Core m → Core m'
 renC ρ (var i) = var (ρ i)
@@ -192,33 +194,46 @@ push (fix f) fs S = next (st (app f (fix f)) fs S)
 push (abort a) fs S = next (st a (fAbort ∷ fs) S)
 push _ _ _ = stuck
 
+asLam : C → Maybe (Core 1)
+asLam (lam b) = just b
+asLam _       = nothing
+
+asLoc : C → Maybe (ℕ × ℕ)
+asLoc (loc reg i) = just (reg , i)
+asLoc _           = nothing
+
+asCont : C → Maybe (ℕ × Core 2 × List Frame × Core 1 × Core 0)
+asCont (vCont pid h slice res cln) = just (pid , h , slice , res , cln)
+asCont _                           = nothing
+
 consume : Frame → C → List Frame → Store → Outcome
 consume (fAppR a) v fs S = next (st a (fAppL v ∷ fs) S)
-consume (fAppL v) a fs S with v
-... | lam b = next (st (sub1C b a) fs S)
-... | _ = stuck
+consume (fAppL v) a fs S with asLam v
+... | just b  = next (st (sub1C b a) fs S)
+... | nothing = stuck
 
 consume (fNew reg) v fs S =
   next (st (loc reg (length S)) fs (S ++ (cRef reg v ∷ [])))
 
-consume fGet (loc reg i) fs S with getS i S
-... | just (cRef _ v) = next (st v fs S)
-... | just (cFreed _) = dangled
-... | _ = stuck
-consume fGet _ fs S = stuck
+consume fGet p fs S with asLoc p
+... | nothing = stuck
+... | just (reg , i) with getS i S
+...   | just (cRef _ v) = next (st v fs S)
+...   | just (cFreed _) = dangled
+...   | _               = stuck
 
-consume (fPutR v) (loc reg i) fs S = next (st v (fPutL (loc reg i) ∷ fs) S)
-consume (fPutR _) _ fs S = stuck
+consume (fPutR v) p fs S with asLoc p
+... | just (reg , i) = next (st v (fPutL (loc reg i) ∷ fs) S)
+... | nothing        = stuck
 
-consume (fPutL (loc reg i)) v fs S with getS i S
-... | just (cRef r _) =
-  case putS i (cRef r v) S of λ { (just S') → next (st unit fs S') ; nothing → stuck }
-  where open import Data.Maybe using (_>>=_)
-        case_of_ : ∀ {A B : Set} → A → (A → B) → B
-        case x of f = f x
-... | just (cFreed _) = dangled
-... | _ = stuck
-consume (fPutL _) _ fs S = stuck
+consume (fPutL p) v fs S with asLoc p
+... | nothing = stuck
+... | just (reg , i) with getS i S
+...   | just (cRef r _) with putS i (cRef r v) S
+...     | just S' = next (st unit fs S')
+...     | nothing = stuck
+consume (fPutL p) v fs S | just (reg , i) | just (cFreed _) = dangled
+consume (fPutL p) v fs S | just (reg , i) | _               = stuck
 
 -- Region exit: free all cells belonging to this region
 consume (fRegion reg) v fs S = next (st v fs (freeRegion reg S))
@@ -234,14 +249,15 @@ consume (fPerformA res cln) v_a fs S with splitPrompt fs
 
 -- Continuation resumption: splices the stack slice back, restores prompt, and continues body
 consume (fResumeR v) k fs S = next (st v (fResumeL k ∷ fs) S)
-consume (fResumeL (vCont pid h slice res cln)) v fs S =
+consume (fResumeL k) v fs S with asCont k
+... | just (pid , h , slice , res , cln) =
   next (st (sub1C res v) (slice ++ (fPrompt pid h ∷ fs)) S)
-consume (fResumeL _) _ fs S = stuck
+... | nothing = stuck
 
 -- Continuation cleanup: in-band execution of slice cleanup code, discarding the slice and returning directly to handler
-consume fCleanup (vCont pid h slice res cln) fs S =
-  next (st cln fs S)
-consume fCleanup _ fs S = stuck
+consume fCleanup k fs S with asCont k
+... | just (pid , h , slice , res , cln) = next (st cln fs S)
+... | nothing = stuck
 
 consume fAbort _ fs S = stuck
 

@@ -20,6 +20,7 @@ Note that in named lets, currently only tail recursion is allowed.
 Type annotations are optional for GC backend, but necessary for the native backend:
 
 ```scheme
+;;; define-type: always defining SOP ADT
 ;; Products
 (define-type (record [Int32] [Int]))
 ;; (Actually the abbreviated form of:)
@@ -28,10 +29,13 @@ Type annotations are optional for GC backend, but necessary for the native backe
 (define-type variant (vara [Int32]) (varb [x (Ref String)]))
 
 ;; Well, maybe something like RealLike is useful here
-(define #:forall ([T (and Ord Eq Num Div)]) (gcd [a T] [b T]) [: T]
+(define #:forall ([T (and (Ord T T) (Eq T T) (Num T) (Div T T))])
+    [(gcd [a T] [b T]) T]
   (let loop (([a Int] (max a b)) (b (min a b)))
     (if (= b 1) a (loop b (rem a b)))))
 ```
+
+Types are always annotated with `[name Type]`, or omitting to be `name` or `[Type]`. The case is a convention, following Rust.
 
 Regions are used to prevent most references and non-escaping continuations from accidentially escaping. Modality usages as lower and upper bounds are used to ensure the continuations, handler tags, and other substructural resources are used only once. For any concrete types, they're intrinsic to the types themselves, but generic type parameters are forced to have extrinsic regions and modalities, for parameterization.
 
@@ -40,50 +44,72 @@ Parameterization allows any regioned/modalled values be used first-class sound. 
 There's one-shot downward effects for complex control flows, while continuations can be made escaping explicitly when creating.
 
 ```scheme
-(define-effect #:forall (S) (state-get) [: S])
-(define-effect #:forall (S) (state-set [S]))
+(define-effect #:forall (S) [(state-get) S])
+(define-effect #:forall (S) [(state-replace [S]) S])
 
 (define-macro (with-state init . body)
   (extract-keyed-args (body #:get #:set)
     (quote-hygiene (cell (get get) (set set))
       (let ((cell ,init))
         (with-handler
-            (((state-get) #:as get (resume cell))
-             ((state-set v) #:as set (set! cell v) (resume)))
-          ,@body))))
+            (((state-get #:cont k) #:as get (continue k cell))
+             ((state-replace v #:cont k) #:as replace (continue k (replace cell v))))
+          ,@body)))))
 
   (with-state (count 0)
-    (perform set-count 0)
+    (perform replace-count 0)
     (printf "state is {}" (perform get-count)))
 ```
 
 Rows are used for effects that may happen in a computation. Conceptually an implicit dictionary is used for the implicit handler tags and continuations, but like many other things, a backend can choose not to use such mechanic.
 
-The formal specification for a handler declaration is `((effect-name #:cont cont-name effect-args) #:as tag-name body)`, in which an input continuation and a handler tag can be declared. Symmetrically, each perform and resume would create a continuation, which can be optionally acquired by the other side by `(perform #:cont cont-var ...)` or the same kwarg for resume. Capturing these optional things may affect performance or memory usage, thus are not guaranteed to be free. But when necessary, there's no better ways.
-
 A handler may have affine usage like closures, which would be reflected on its tag: the tag will be made unavailable after use automatically by the type system, and poisoned for implicit uses to provide better diagnostics. #footnote[well, the poisoning can be ignored for calculus]
 
-As there's mutable states, continuations are naturally not reentrant, thus they have 1 usage upper bounds always. The continuations always captures up to the boundary of the with-handler body / handler body. Note that continuation can also be seen as a kind of function, thus the lower bound of the continuations follow the same rule as the closures: 1 when there's linear/affine values. #footnote[that means maybe in a pure dialect, the continuations can be made reentrant, but this is not experimented yet]
+As there's mutable states, continuations are naturally not reentrant, thus they have 1 usage upper bounds always. The continuations always captures up to the boundary of the with-handler body / handler body. Note that continuation can also be seen as a kind of function, thus the lower bound of the continuations follow the same rule as the closures: 1 when there's linear values. #footnote[that means maybe in a pure dialect, the continuations can be made reentrant, but this is not experimented yet]
 
 Continuations have cleanup as the sole method besides normal resume, combined with the usage lower bound for the continuation, to enforce the receiver of a continuation to release the resources in the creator in the case that the receiver doesn't want to resume the continuation. Cleanup method can be invoked with `(resume #:cleanup ...)`.
 
 Most of the time, effects can handle normal exceptions, and even aborts (why not use exceptions?) well and gracecfully, but there may be scenarios that the invariants are violated and impossible to recover, in such cases it's ridiculous to expect or use graceful exits: just use `(abort-process "reason")` to abort the whole process, and in images/native modules only a small portion of the image is stopped, while in native world this really ends the system process. #footnote[well, in both scenario this ends the process without exploding the system]
 
+```scheme
+(define-sig (Add Rhs)
+  (#:type Out)
+  (add [Self] [Rhs] #:: Out))
+
+(define-type (Point [x Int] [y Int])
+(define-alg (Add Point)
+  ;; well, for symmetricity, #:type is also allowed
+  (type Out Point)
+  (define (add a b) (Point #:x (+ (. a x) (. b x)) #:y (+ (. a y) (. b y)))))
+```
+
+To avoid extra complexity on the type system, irinquia has no ad hoc poly. Instead, a ML-like signature-algebra system is used, as the name module is used elsewhere. The signatures can be used as bounds, and the algebras are designed to be added to the rows, so that a type requiring the signature can query the corresponding algebra from the row.
+
 = Details
 
 == Modality
 
-Normally types get their deduced modalities, i.e. get the usage bounds multiplied. But for raw resource that wraps C/system ones, there's no way but manually annotate the modality for the types.
+Formally, tmodality for values is a pair of lower bound and upper bound limiting the usages of the value: the lower bound uses ${0, 1}$, and the upper bound uses ${0, epsilon, 1, omega}$, in which $epsilon$ is for the references.
 
-Unlike Rust, irinquia has no subtyping lifetimes, as this would inevitably introduce HRTBs, and subtyping, and thus lead directly to unsoundness. Instead, an explicit primitive `(&* value)` is used to reborrow the value explicitly, performing the subtyping rule: this is proven safe. The name is borrowed from Rust syntax.
+Normally types get their deduced modalities, i.e. get the usage bounds composed. But for raw resource that wraps C/system ones, there's no way but manually annotate the modality for the types.
 
-For tail calls, the related regions are defined to end at the point after evaluating the arguments of the call, before performing the call: thus there's nothing after the call, and before the call ends the frame, the usage rules are enforced.
+In generics modality/region/etc. are applied to a type as its bounds, matching our design that these are intrinsic to a type.
 
-Currently in the base language, the
+An explicit primitive `(&* value)` is used to reborrow the value, applying the structural region/modality subtyping rules: this is borrowed from Rust syntax and proven safe, to avoid the Rust problem of unsoundness introduced by subtyping and higher-rank bounds. Specifically, the trivially-expandable structures are automatically traversed and converted here.
+
+For tail calls, the related regions are defined to end at the point after evaluating the arguments of the call, before performing the call: thus the stack frame for the regions can be disposed. Note that this changes the intuituion that a region always ends at its ending paren.
+
+Currently in the base language, references are produced by borrowing from values, as coalgebraic optics to the value, suspending the usage of the value with usage upper bound $epsilon$ (for shared refs) or 0 (for exclusive refs), and bounded by the region. Since the references never escape, they always have lower bound 0, and the requirement for cleanup is left for the values, which are algebraic.
 
 == Effects and continuations
 
-Escaping continuations/handlers can be explicitly defined with a `#:escape` tag, e.g. `(perform #:escape ...)`, `(with-handler (((name args) #:escape ...)) ...)`.
+Escaping continuations/handlers can be explicitly defined with a `#:escape` tag, e.g. `(perform #:escape ...)`, `(with-handler (((name args) #:escape ...)) ...)`. A continuation is escaping iff it's marked with `#:escape` tag.
+
+A goal is that in the native world, the non-escaping continuations and effects can be as efficient as ordinary function calls and returns. Thus in the native world, stacklets are used for non-escaping continuations, and escapsure should be declared at creation.
+
+Formally effects are defined as a communication protocol expressed as a binary graph: each node is a code block, including the bodies and the handlers, and each edge is a method that can be invoked in the node, such that every call can have a deterministic type signature. `perform` is used to select the effect protocol, and `continue` is used to continue to the continuation with the specified handler.
+
+For RAII, the method `#:drop` is specially treated, since it may be automatically generated. But aside from that, there's nothing special about the method: it's just a normal method, can be defined normally, and can be removed from a node so that in the node the continuation must be continued.
 
 == Foreign native interoperatability
 
@@ -99,3 +125,16 @@ Well, this is not quite equivalent to FFI: for the GC world, this is real FFI; b
     (and (is-coproduct ty) (all is-empty (member ty)))))  ; no, coproducts are not trivially available for c abi
 ```
 
+== Polymorphism
+
+== Native details
+
+Box/arena/Rc/etc. are designed to be normal stdlib elements, without any priviledges/intrinsics. Thus unsafe `(std:raw:alloc)`/`(std:raw:dealloc)` is used.
+
+== Other syntax details
+
+Signature `(std:Drop)` is provided to allow a linear resource to define it, so that it's automatically invoked when it's live at the end of the region, making the linear resource enjoy affine use like Rust.
+
+`(get ref)` is used for reference reading, and there's only the two primitives with the reference: ref as the form in `(set! ref)` is only doing `(drop (replace ref v))`.
+
+Function types are expressed as `(fn (args...) #:mod (l u) #:reg r (args...) ret)`, in which each arrow may have its own modality and region, and the last element is the final result type. Currying is not enabled, and this is just an abbreviation for the nested function types: in native world, most of the time, there may not be need of two args parens.

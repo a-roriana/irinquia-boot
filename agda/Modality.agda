@@ -1,14 +1,13 @@
 module Modality where
 
-open import Data.Bool using (Bool; true; false; _∧_; _∨_)
-
 data Lower : Set where
   l0 : Lower  -- May be dropped (obligation = 0)
   l1 : Lower  -- Must be consumed (obligation = 1)
 
 data Upper : Set where
-  u0 : Upper  -- Erased / cannot be used (permission = 0)
-  u1 : Upper  -- Single use (permission = 1)
+  u0 : Upper  -- Erased / unused (permission = 0)
+  uε : Upper  -- Shared borrow / fractional read share (permission ∈ (0, 1))
+  u1 : Upper  -- Exclusive / single use (permission = 1)
   uω : Upper  -- Unrestricted use (permission = ∞)
 
 record Mod : Set where
@@ -19,21 +18,24 @@ record Mod : Set where
 
 open Mod public
 
--- 5 Discrete Modalities in the Lattice:
+-- Canonical Modalities in the Lattice:
 Zero : Mod
-Zero = mod l0 u0  -- Erased
+Zero = mod l0 u0  -- Erased / unused
+
+Bor  : Mod
+Bor  = mod l0 uε  -- Shared borrow usage (idempotent fractional share)
 
 Lin  : Mod
 Lin  = mod l1 u1  -- Linear: must consume, exactly once
 
 Aff  : Mod
-Aff  = mod l0 u1  -- Affine: at most once, can be dropped
+Aff  = mod l0 u1  -- Affine / Exclusive: at most once, can be dropped
 
 Rel  : Mod
 Rel  = mod l1 uω  -- Relevant: at least once, can be duplicated
 
 Any  : Mod
-Any  = mod l0 uω  -- Unrestricted: standard unrestricted usage
+Any  = mod l0 uω  -- Unrestricted / Shared: standard unrestricted usage
 
 -- Sequential addition: accumulating usages
 _+L_ : Lower → Lower → Lower
@@ -43,14 +45,16 @@ _  +L _  = l1
 _+U_ : Upper → Upper → Upper
 u0 +U u  = u
 u  +U u0 = u
+uε +U uε = uε
 _  +U _  = uω
 
 _+_ : Mod → Mod → Mod
 (mod l₁ u₁) + (mod l₂ u₂) = mod (l₁ +L l₂) (u₁ +U u₂)
 
--- Scaling / Multiplicative composition (e.g. captured in a closure called u times)
+-- Scaling / Multiplicative composition (e.g. captured in a closure or scaled by borrow)
 _·L_ : Upper → Lower → Lower
 u0 ·L _  = l0
+uε ·L _  = l0
 _  ·L l0 = l0
 _  ·L l1 = l1
 
@@ -59,6 +63,8 @@ u0 ·U _  = u0
 _  ·U u0 = u0
 u1 ·U u  = u
 u  ·U u1 = u
+uε ·U _  = uε
+_  ·U uε = uε
 uω ·U uω = uω
 
 _·_ : Upper → Mod → Mod
@@ -74,6 +80,8 @@ uω ⊔U _  = uω
 _  ⊔U uω = uω
 u1 ⊔U _  = u1
 _  ⊔U u1 = u1
+uε ⊔U _  = uε
+_  ⊔U uε = uε
 u0 ⊔U u0 = u0
 
 _⊔_ : Mod → Mod → Mod
@@ -88,6 +96,8 @@ l0 ⊓L l0 = l0
 _⊓U_ : Upper → Upper → Upper
 u0 ⊓U _  = u0
 _  ⊓U u0 = u0
+uε ⊓U _  = uε
+_  ⊓U uε = uε
 u1 ⊓U _  = u1
 _  ⊓U u1 = u1
 uω ⊓U uω = uω
@@ -95,32 +105,49 @@ uω ⊓U uω = uω
 _⊓_ : Mod → Mod → Mod
 (mod l₁ u₁) ⊓ (mod l₂ u₂) = mod (l₁ ⊓L l₂) (u₁ ⊓U u₂)
 
--- Sub-modality preorder: m1 ⊑ m2 means m1 satisfies the contract of m2
--- (i.e. satisfies lower obligation: l2 ≤ l1; does not exceed upper permission: u1 ≤ u2)
-_≤L_ : Lower → Lower → Bool
-l0 ≤L _  = true
-l1 ≤L l1 = true
-l1 ≤L l0 = false
+-- Inductive Preorders (Evidence-Passing):
+-- m₁ ⊑ m₂ means m₁ satisfies the contract of m₂
+-- (i.e. satisfies lower obligation: l₂ ≤L l₁; does not exceed upper permission: u₁ ≤U u₂)
+data _≤L_ : Lower → Lower → Set where
+  l0≤ : ∀ {l} → l0 ≤L l
+  l1≤ : l1 ≤L l1
 
-_≤U_ : Upper → Upper → Bool
-_  ≤U uω = true
-u0 ≤U _  = true
-u1 ≤U u1 = true
-_  ≤U _  = false
+data _≤U_ : Upper → Upper → Set where
+  u0≤  : ∀ {u} → u0 ≤U u
+  uε≤ε : uε ≤U uε
+  uε≤1 : uε ≤U u1
+  u1≤1 : u1 ≤U u1
+  ≤uω  : ∀ {u} → u ≤U uω
 
-_⊑_ : Mod → Mod → Bool
-(mod l₁ u₁) ⊑ (mod l₂ u₂) = (l₂ ≤L l₁) ∧ (u₁ ≤U u₂)
+record _⊑_ (m₁ m₂ : Mod) : Set where
+  constructor submod
+  field
+    low≤ : lower m₂ ≤L lower m₁
+    upp≤ : upper m₁ ≤U upper m₂
 
-eqL : Lower → Lower → Bool
-eqL l0 l0 = true
-eqL l1 l1 = true
-eqL _  _  = false
+open _⊑_ public
 
-eqU : Upper → Upper → Bool
-eqU u0 u0 = true
-eqU u1 u1 = true
-eqU uω uω = true
-eqU _  _  = false
+≤L-refl : ∀ {l} → l ≤L l
+≤L-refl {l0} = l0≤
+≤L-refl {l1} = l1≤
 
-eqMod : Mod → Mod → Bool
-eqMod (mod l₁ u₁) (mod l₂ u₂) = eqL l₁ l₂ ∧ eqU u₁ u₂
+≤U-refl : ∀ {u} → u ≤U u
+≤U-refl {u0} = u0≤
+≤U-refl {uε} = uε≤ε
+≤U-refl {u1} = u1≤1
+≤U-refl {uω} = ≤uω
+
+⊑-refl : ∀ {m} → m ⊑ m
+⊑-refl = submod ≤L-refl ≤U-refl
+
+≤L-trans : ∀ {a b c} → a ≤L b → b ≤L c → a ≤L c
+≤L-trans l0≤ _ = l0≤
+≤L-trans l1≤ l1≤ = l1≤
+
+≤U-trans : ∀ {a b c} → a ≤U b → b ≤U c → a ≤U c
+≤U-trans u0≤ _ = u0≤
+≤U-trans _ ≤uω = ≤uω
+≤U-trans uε≤ε uε≤ε = uε≤ε
+≤U-trans uε≤ε uε≤1 = uε≤1
+≤U-trans uε≤1 u1≤1 = uε≤1
+≤U-trans u1≤1 u1≤1 = u1≤1

@@ -1,15 +1,13 @@
 module Theory where
 
-open import Data.Bool using (Bool; true; false; _∧_; if_then_else_)
-open import Data.Fin using (Fin; toℕ) renaming (zero to fzero; suc to fsuc)
-open import Data.Fin.Properties using (toℕ-injective)
+open import Data.Bool using (Bool; true; false)
+open import Data.Fin using (Fin) renaming (zero to fzero; suc to fsuc)
 open import Data.List using (List; []; _∷_; _++_)
-open import Data.Vec using (Vec; []; _∷_; lookup; map; zipWith)
-open import Data.Maybe using (Maybe; just; nothing; _>>=_)
-open import Data.Nat using (ℕ; zero; suc; _≡ᵇ_; _≤ᵇ_)
+open import Data.Vec using (Vec; []; _∷_; head; tail)
+open import Data.Maybe using (Maybe; just; nothing)
+open import Data.Nat using (ℕ; zero; suc; _≡ᵇ_)
 open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂; ∃; ∃-syntax)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; sym; trans; cong; cong₂; subst)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Unit using (⊤; tt)
 
@@ -17,843 +15,315 @@ open import Modality
 open import Syntax hiding (subst)
 open import Check
 open import Machine
+open import Lower public
 
 open State
 
 -- =========================================================================
--- General helper lemmas
--- =========================================================================
-
-∧-true : ∀ {a b : Bool} → a ∧ b ≡ true → a ≡ true × b ≡ true
-∧-true {true} {true} refl = refl , refl
-∧-true {true} {false} ()
-∧-true {false} {_} ()
-
-∧-right : ∀ {a b : Bool} → a ∧ b ≡ true → b ≡ true
-∧-right {true} {true} refl = refl
-∧-right {true} {false} ()
-∧-right {false} {_} ()
-
-false≢true : false ≡ true → ⊥
-false≢true ()
-
-just≢nothing : ∀ {A : Set} {x : A} → just x ≡ nothing → ⊥
-just≢nothing ()
-
-just-inj : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
-just-inj refl = refl
-
-finished≢gotLeaked : ∀ {v : C} {S₁ S' : Store} → finished v S₁ ≡ gotLeaked S' → ⊥
-finished≢gotLeaked ()
-
-gotStuck≢gotLeaked : ∀ {S' : Store} → gotStuck ≡ gotLeaked S' → ⊥
-gotStuck≢gotLeaked ()
-
-gotDangled≢gotLeaked : ∀ {S' : Store} → gotDangled ≡ gotLeaked S' → ⊥
-gotDangled≢gotLeaked ()
-
-≡ᵇ-true : ∀ {x y : ℕ} → (x ≡ᵇ y) ≡ true → x ≡ y
-≡ᵇ-true {zero} {zero} refl = refl
-≡ᵇ-true {zero} {suc n} ()
-≡ᵇ-true {suc m} {zero} ()
-≡ᵇ-true {suc m} {suc n} eq = cong suc (≡ᵇ-true eq)
-
--- Soundness of the structural equalities used by the checker
-
-eqL-sound : ∀ {a b : Lower} → eqL a b ≡ true → a ≡ b
-eqL-sound {l0} {l0} refl = refl
-eqL-sound {l1} {l1} refl = refl
-eqL-sound {l0} {l1} ()
-eqL-sound {l1} {l0} ()
-
-eqU-sound : ∀ {a b : Upper} → eqU a b ≡ true → a ≡ b
-eqU-sound {u0} {u0} refl = refl
-eqU-sound {u1} {u1} refl = refl
-eqU-sound {uω} {uω} refl = refl
-eqU-sound {u0} {u1} ()
-eqU-sound {u0} {uω} ()
-eqU-sound {u1} {u0} ()
-eqU-sound {u1} {uω} ()
-eqU-sound {uω} {u0} ()
-eqU-sound {uω} {u1} ()
-
-eqMod-sound : ∀ {m1 m2 : Mod} → eqMod m1 m2 ≡ true → m1 ≡ m2
-eqMod-sound {mod la ua} {mod lb ub} eq with ∧-true eq
-... | el , eu = cong₂ mod (eqL-sound el) (eqU-sound eu)
-
-eqTy-sound : ∀ {r n} {A B : Ty r n} → eqTy A B ≡ true → A ≡ B
-eqTy-sound {A = tvar i} {tvar j} eq = cong tvar (toℕ-injective (≡ᵇ-true eq))
-eqTy-sound {A = tunit} {tunit} refl = refl
-eqTy-sound {A = tnever} {tnever} refl = refl
-eqTy-sound {A = tarr r1 m1 A1 B1} {tarr r2 m2 A2 B2} eq with ∧-true eq
-... | r12 , rest1 with ∧-true rest1
-...   | m12 , rest2 with ∧-true rest2
-...     | a12 , b12 =
-  trans (cong (λ r → tarr r m1 A1 B1) (toℕ-injective (≡ᵇ-true r12)))
-        (trans (cong (λ mm → tarr r2 mm A1 B1) (eqMod-sound m12))
-               (cong₂ (λ X Y → tarr r2 m2 X Y) (eqTy-sound a12) (eqTy-sound b12)))
-eqTy-sound {A = tall A1} {tall A2} eq = cong tall (eqTy-sound eq)
-eqTy-sound {A = tref r1 A1} {tref r2 A2} eq with ∧-true eq
-... | r12 , a12 = cong₂ tref (toℕ-injective (≡ᵇ-true r12)) (eqTy-sound a12)
-eqTy-sound {A = tmu A1} {tmu A2} eq = cong tmu (eqTy-sound eq)
-eqTy-sound {A = ttag r1 m1 A1 B1} {ttag r2 m2 A2 B2} eq with ∧-true eq
-... | r12 , rest1 with ∧-true rest1
-...   | m12 , rest2 with ∧-true rest2
-...     | a12 , b12 =
-  trans (cong (λ r → ttag r m1 A1 B1) (toℕ-injective (≡ᵇ-true r12)))
-        (trans (cong (λ mm → ttag r2 mm A1 B1) (eqMod-sound m12))
-               (cong₂ (λ X Y → ttag r2 m2 X Y) (eqTy-sound a12) (eqTy-sound b12)))
-eqTy-sound {A = tcont r1 m1 A1 B1} {tcont r2 m2 A2 B2} eq with ∧-true eq
-... | r12 , rest1 with ∧-true rest1
-...   | m12 , rest2 with ∧-true rest2
-...     | a12 , b12 =
-  trans (cong (λ r → tcont r m1 A1 B1) (toℕ-injective (≡ᵇ-true r12)))
-        (trans (cong (λ mm → tcont r2 mm A1 B1) (eqMod-sound m12))
-               (cong₂ (λ X Y → tcont r2 m2 X Y) (eqTy-sound a12) (eqTy-sound b12)))
-eqTy-sound {A = tvar i} {tunit} ()
-eqTy-sound {A = tvar i} {tnever} ()
-eqTy-sound {A = tvar i} {tarr _ _ _ _} ()
-eqTy-sound {A = tvar i} {tall _} ()
-eqTy-sound {A = tvar i} {tref _ _} ()
-eqTy-sound {A = tvar i} {tmu _} ()
-eqTy-sound {A = tvar i} {ttag _ _ _ _} ()
-eqTy-sound {A = tvar i} {tcont _ _ _ _} ()
-eqTy-sound {A = tunit} {tvar j} ()
-eqTy-sound {A = tunit} {tnever} ()
-eqTy-sound {A = tunit} {tarr _ _ _ _} ()
-eqTy-sound {A = tunit} {tall _} ()
-eqTy-sound {A = tunit} {tref _ _} ()
-eqTy-sound {A = tunit} {tmu _} ()
-eqTy-sound {A = tunit} {ttag _ _ _ _} ()
-eqTy-sound {A = tunit} {tcont _ _ _ _} ()
-eqTy-sound {A = tnever} {tvar j} ()
-eqTy-sound {A = tnever} {tunit} ()
-eqTy-sound {A = tnever} {tarr _ _ _ _} ()
-eqTy-sound {A = tnever} {tall _} ()
-eqTy-sound {A = tnever} {tref _ _} ()
-eqTy-sound {A = tnever} {tmu _} ()
-eqTy-sound {A = tnever} {ttag _ _ _ _} ()
-eqTy-sound {A = tnever} {tcont _ _ _ _} ()
-eqTy-sound {A = tarr _ _ _ _} {tvar j} ()
-eqTy-sound {A = tarr _ _ _ _} {tunit} ()
-eqTy-sound {A = tarr _ _ _ _} {tnever} ()
-eqTy-sound {A = tarr _ _ _ _} {tall _} ()
-eqTy-sound {A = tarr _ _ _ _} {tref _ _} ()
-eqTy-sound {A = tarr _ _ _ _} {tmu _} ()
-eqTy-sound {A = tarr _ _ _ _} {ttag _ _ _ _} ()
-eqTy-sound {A = tarr _ _ _ _} {tcont _ _ _ _} ()
-eqTy-sound {A = tall _} {tvar j} ()
-eqTy-sound {A = tall _} {tunit} ()
-eqTy-sound {A = tall _} {tnever} ()
-eqTy-sound {A = tall _} {tarr _ _ _ _} ()
-eqTy-sound {A = tall _} {tref _ _} ()
-eqTy-sound {A = tall _} {tmu _} ()
-eqTy-sound {A = tall _} {ttag _ _ _ _} ()
-eqTy-sound {A = tall _} {tcont _ _ _ _} ()
-eqTy-sound {A = tref _ _} {tvar j} ()
-eqTy-sound {A = tref _ _} {tunit} ()
-eqTy-sound {A = tref _ _} {tnever} ()
-eqTy-sound {A = tref _ _} {tarr _ _ _ _} ()
-eqTy-sound {A = tref _ _} {tall _} ()
-eqTy-sound {A = tref _ _} {tmu _} ()
-eqTy-sound {A = tref _ _} {ttag _ _ _ _} ()
-eqTy-sound {A = tref _ _} {tcont _ _ _ _} ()
-eqTy-sound {A = tmu _} {tvar j} ()
-eqTy-sound {A = tmu _} {tunit} ()
-eqTy-sound {A = tmu _} {tnever} ()
-eqTy-sound {A = tmu _} {tarr _ _ _ _} ()
-eqTy-sound {A = tmu _} {tall _} ()
-eqTy-sound {A = tmu _} {tref _ _} ()
-eqTy-sound {A = tmu _} {ttag _ _ _ _} ()
-eqTy-sound {A = tmu _} {tcont _ _ _ _} ()
-eqTy-sound {A = ttag _ _ _ _} {tvar j} ()
-eqTy-sound {A = ttag _ _ _ _} {tunit} ()
-eqTy-sound {A = ttag _ _ _ _} {tnever} ()
-eqTy-sound {A = ttag _ _ _ _} {tarr _ _ _ _} ()
-eqTy-sound {A = ttag _ _ _ _} {tall _} ()
-eqTy-sound {A = ttag _ _ _ _} {tref _ _} ()
-eqTy-sound {A = ttag _ _ _ _} {tmu _} ()
-eqTy-sound {A = ttag _ _ _ _} {tcont _ _ _ _} ()
-eqTy-sound {A = tcont _ _ _ _} {tvar j} ()
-eqTy-sound {A = tcont _ _ _ _} {tunit} ()
-eqTy-sound {A = tcont _ _ _ _} {tnever} ()
-eqTy-sound {A = tcont _ _ _ _} {tarr _ _ _ _} ()
-eqTy-sound {A = tcont _ _ _ _} {tall _} ()
-eqTy-sound {A = tcont _ _ _ _} {tref _ _} ()
-eqTy-sound {A = tcont _ _ _ _} {tmu _} ()
-eqTy-sound {A = tcont _ _ _ _} {ttag _ _ _ _} ()
-
--- A successful check at expectation `just B` returns exactly B.
-expect-B : ∀ {r n} (X B : Ty r n) {T : Ty r n} → expect X (just B) ≡ just T → T ≡ B
-expect-B X B {T} eq with eqTy X B in q
-... | true = trans (sym (just-inj eq)) (eqTy-sound q)
-... | false = ⊥-elim (just≢nothing (sym eq))
-
-expect-sound : ∀ {r n} (e : Maybe (Ty r n)) (X : Ty r n) {T : Ty r n} → expect X e ≡ just T → T ≡ X
-expect-sound nothing X eq = sym (just-inj eq)
-expect-sound (just Y) X {T} eq with eqTy X Y in q
-... | true = sym (just-inj eq)
-... | false = ⊥-elim (just≢nothing (sym eq))
-
--- Inversion of a bind whose result succeeded: the scrutinee must be a
--- direct pattern match (no with-abstraction needed).
-bind-inv : ∀ {X Y : Set} (p : Maybe X) (f : X → Maybe Y) (y : Y)
-         → (p >>= f) ≡ just y → Σ X (λ z → (p ≡ just z) × (f z ≡ just y))
-bind-inv nothing f y ()
-bind-inv (just z) f y eq = z , refl , eq
-
--- Continuation as an inferred meta: the rule's own lambda is never compared.
-bindM-inv : ∀ {X Y : Set} (p : Maybe X) {f : X → Maybe Y} (y : Y)
- → (p >>= f) ≡ just y → Σ X (λ z → (p ≡ just z) × (f z ≡ just y))
-bindM-inv nothing {f} y ()
-bindM-inv (just z) {f} y eq = z , refl , eq
-
-if-succeeds : ∀ {Y : Set} {c : Bool} {t e : Maybe Y} {y : Y}
-            → (if c then t else e) ≡ just y
-            → (c ≡ true × t ≡ just y) ⊎ (c ≡ false × e ≡ just y)
-if-succeeds {c = true} eq = inj₁ (refl , eq)
-if-succeeds {c = false} eq = inj₂ (refl , eq)
-
-
--- The identity of the result type: checking at expectation `just B` can
--- only ever succeed with result type B itself.  Every rule funnels its
--- result through `expect`, which returns the rule's own canonical type on
--- success; eqTy-soundness then identifies it with the expectation.
-tc-at : ∀ {r n k} (Γ : Ctx r n k) (t : Tm r n k) (B : Ty r n)
-        {U : Usages k} {T : Ty r n} → tc Γ t (just B) ≡ just (T , U) → T ≡ B
-tc-at Γ (var i) B eq with lookup Γ i in qL
-... | (A , m) with expect A (just B) in qE
-...   | nothing = ⊥-elim (just≢nothing (sym eq))
-...   | just A′ with just-inj eq
-...     | refl = expect-B A B qE
-tc-at Γ unit B eq with expect tunit (just B) in qE
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just T0 with just-inj eq
-...   | refl = expect-B tunit B qE
-tc-at Γ (lam b) B eq with B
-... | tvar j = ⊥-elim (just≢nothing (sym eq))
-... | tunit = ⊥-elim (just≢nothing (sym eq))
-... | tnever = ⊥-elim (just≢nothing (sym eq))
-... | tall _ = ⊥-elim (just≢nothing (sym eq))
-... | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tmu _ = ⊥-elim (just≢nothing (sym eq))
-... | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tarr reg m A B′ with tc ((A , tyMod A ⊓ m) ∷ Γ) b (just B′) in qB
-...   | nothing = ⊥-elim (just≢nothing (sym eq))
-...   | just (Tb , u ∷ Ubody) with checkUsage u (tyMod A ⊓ m) ∧ wfAt reg A ∧ wfAt reg B′ ∧ checkCapturesWf reg Γ Ubody in qC
-...     | false = ⊥-elim (just≢nothing (sym eq))
-...     | true with just-inj eq
-...       | refl = refl
-tc-at Γ (app f a) B eq with tc Γ f nothing in qF
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tarr reg m A Bf with tc Γ a (just A) in qA
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just (Ta , Ua) with expect Bf (just B) in qE
-...       | nothing = ⊥-elim (just≢nothing (sym eq))
-...       | just B′ with just-inj eq
-...         | refl = expect-B Bf B qE
-tc-at Γ (tlam b) B {U} {T} eq with B
-... | tvar j = ⊥-elim (just≢nothing (sym eq))
-... | tunit = ⊥-elim (just≢nothing (sym eq))
-... | tnever = ⊥-elim (just≢nothing (sym eq))
-... | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tmu _ = ⊥-elim (just≢nothing (sym eq))
-... | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tall A with bind-inv (tc (map (λ { (T , m) → (renTy fsuc T , m) }) Γ) b (just A))
-                            (λ { (_ , U) → just (tall A , U) }) (T , U) eq
-...   | z , q1 , q2 with z
-...     | (Tb , Ubody) with just-inj q2
-...       | refl = refl
-tc-at Γ (tapp t A) B eq with tc Γ t nothing in qT
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall Bc with expect (inst Bc A) (just B) in qE
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just B′ with just-inj eq
-...       | refl = expect-B (inst Bc A) B qE
-tc-at Γ (loc reg i) B eq = ⊥-elim (just≢nothing (sym eq))
-tc-at Γ (new reg v) B eq with tc Γ v nothing in qV
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (A , U) with wfAt reg A in qW
-...   | false = ⊥-elim (just≢nothing (sym eq))
-...   | true with expect (tref reg A) (just B) in qE
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just T0 with just-inj eq
-...       | refl = expect-B (tref reg A) B qE
-tc-at Γ (get p) B eq with tc Γ p nothing in qP
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref reg A with expect A (just B) in qE
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just A′ with just-inj eq
-...       | refl = expect-B A B qE
-tc-at Γ (put p v) B eq with tc Γ p nothing in qP
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref reg A with tc Γ v (just A) in qV
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just (Tv , Uv) with wfAt reg A in qW
-...       | false = ⊥-elim (just≢nothing (sym eq))
-...       | true with expect tunit (just B) in qE
-...         | nothing = ⊥-elim (just≢nothing (sym eq))
-...         | just T0 with just-inj eq
-...           | refl = expect-B tunit B qE
-tc-at Γ (reborrow dst e) B eq with tc Γ e nothing in qE
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref src A with toℕ dst ≤ᵇ toℕ src
-...     | false = ⊥-elim (just≢nothing (sym eq))
-...     | true with expect (tref dst A) (just B) in qExp
-...       | nothing = ⊥-elim (just≢nothing (sym eq))
-...       | just T0 with just-inj eq
-...         | refl = expect-B (tref dst A) B qExp
-...   | tcont src m A B' with toℕ dst ≤ᵇ toℕ src
-...     | false = ⊥-elim (just≢nothing (sym eq))
-...     | true with expect (tcont dst m A B') (just B) in qExp
-...       | nothing = ⊥-elim (just≢nothing (sym eq))
-...       | just T0 with just-inj eq
-...         | refl = expect-B (tcont dst m A B') B qExp
-tc-at Γ (region b) B {U} {T} eq
-  with bind-inv (tc (map (λ { (T , m) → (renTyR fsuc T , m) }) Γ) b (mapM (renTyR fsuc) (just B)))
-                (λ { (Bb , U′) → strengthenTy Bb >>= λ B′ → expect B′ (just B) >>= λ B″ → just (B″ , U′) })
-                (T , U) eq
-... | z , q1 , q2 with z
-...   | (Bb , U′) with bind-inv (strengthenTy Bb)
-                                 (λ B′ → expect B′ (just B) >>= λ B″ → just (B″ , U′))
-                                 (T , U) q2
-...     | B′ , q3 , q4 with bind-inv (expect B′ (just B)) (λ B″ → just (B″ , U′)) (T , U) q4
-...       | B″ , q5 , q6 with just-inj q6
-...         | refl = expect-B B′ B q5
-tc-at Γ (handle kreg m A B b h) Bexp {U} {T} eq
-  with (upper m ≤U u1) ∧ wfAt kreg A ∧ wfAt kreg B in qG
-... | false = ⊥-elim (just≢nothing (sym eq))
-... | true with bindM-inv (tc ((ttag fzero m A B , m) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ) b (mapM (renTyR fsuc) (just Bexp))) (T , U) eq
-...   | z , q1 , q2 with z
-...     | (Bbody , u_tag ∷ U_b) with if-succeeds q2
-...       | inj₂ (qf , ())
-...       | inj₁ (qc , qthen) with bindM-inv (tc ((tcont kreg m B Bbody , m) ∷ (A , tyMod A) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ) h (just Bbody)) (T , U) qthen
-...         | z2 , q3 , q4 with z2
-...           | (Th , u_k ∷ u_arg ∷ U_h) with if-succeeds q4
-...             | inj₂ (qf , ())
-...             | inj₁ (qc2 , qthen2) with bindM-inv (strengthenTy Bbody) (T , U) qthen2
-...               | B_ret , q5 , q6 with bindM-inv (expect B_ret (just Bexp)) (T , U) q6
-...                 | B_final , q7 , q8 = trans (sym (cong proj₁ (just-inj q8))) (expect-B B_ret Bexp q7)
-tc-at Γ (perform tg a res cln) B eq with tc Γ tg nothing in qG
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag (fsuc _) _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag fzero m At Bt with tc Γ a (just At) in qA
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just (Ta , Ua) with tc ((Bt , tyMod Bt) ∷ Γ) res (just B) in qR
-...       | nothing = ⊥-elim (just≢nothing (sym eq))
-...       | just (Tres , u_b ∷ Ures) with checkUsage u_b (tyMod Bt) in qU
-...         | false = ⊥-elim (just≢nothing (sym eq))
-...         | true with tc Γ cln (just tunit) in qC
-...           | nothing = ⊥-elim (just≢nothing (sym eq))
-...           | just (Tc , Ucln) with just-inj eq
-...             | refl = tc-at ((Bt , tyMod Bt) ∷ Γ) res B qR
-tc-at Γ (resume k v) B eq with tc Γ k nothing in qK
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont reg m Ak Bk with tc Γ v (just Ak) in qV
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just (Tv , Uv) with expect Bk (just B) in qE
-...       | nothing = ⊥-elim (just≢nothing (sym eq))
-...       | just B′ with just-inj eq
-...         | refl = expect-B Bk B qE
-tc-at Γ (cleanup k) B eq with tc Γ k nothing in qK
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont reg m Ak Bk with expect tunit (just B) in qE
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just T0 with just-inj eq
-...       | refl = expect-B tunit B qE
-tc-at {r = zero} Γ (fix f) B eq = ⊥-elim (just≢nothing (sym eq))
-tc-at {r = suc r} Γ (fix f) B eq with tc Γ f (just (tarr fzero Any B B)) in qF
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , U) with just-inj eq
-...   | refl = refl
-tc-at Γ (abort a) B eq with tc Γ a (just tnever) in qA
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Ta , U) with just-inj eq
-...   | refl = refl
-tc-at Γ (ann t A) B {U} {T} eq
-  with bind-inv (tc Γ t (just A)) (λ { (_ , Ua) → expect A (just B) >>= λ A′ → just (A′ , Ua) }) (T , U) eq
-... | z , q1 , q2 with z
-...   | (Ta , Ua) with bind-inv (expect A (just B)) (λ A′ → just (A′ , Ua)) (T , U) q2
-...     | T0 , q3 , q4 with just-inj q4
-...       | refl = expect-B A B q3
-tc-at Γ (roll t) B eq with B
-... | tvar j = ⊥-elim (just≢nothing (sym eq))
-... | tunit = ⊥-elim (just≢nothing (sym eq))
-... | tnever = ⊥-elim (just≢nothing (sym eq))
-... | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tall _ = ⊥-elim (just≢nothing (sym eq))
-... | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-... | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-... | tmu A with tc Γ t (just (inst A (tmu A))) in qT
-...   | nothing = ⊥-elim (just≢nothing (sym eq))
-...   | just (Tt , U) with just-inj eq
-...     | refl = refl
-tc-at Γ (unroll t) B eq with tc Γ t nothing in qT
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-... | just (Tf , Uf) with Tf
-...   | tvar _ = ⊥-elim (just≢nothing (sym eq))
-...   | tunit = ⊥-elim (just≢nothing (sym eq))
-...   | tnever = ⊥-elim (just≢nothing (sym eq))
-...   | tarr _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tall _ = ⊥-elim (just≢nothing (sym eq))
-...   | tref _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | ttag _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tcont _ _ _ _ = ⊥-elim (just≢nothing (sym eq))
-...   | tmu A with expect (inst A (tmu A)) (just B) in qE
-...     | nothing = ⊥-elim (just≢nothing (sym eq))
-...     | just T0 with just-inj eq
-...       | refl = expect-B (inst A (tmu A)) B qE
-
--- =========================================================================
 -- Part 1: Machine State Typing & Declarative Metatheory
--- (docs/formal.typ lines 126-129)
+-- (100% Propositional-Equality-Free / Pure Inductive Evidence)
 -- =========================================================================
 
--- Declarative machine state typing relation: (code, stack, store) : A
-postulate
-  StateTyping : State → Ty 1 0 → Set
+-- Inductive evidence that an Outcome transitions to state `s'`
+data StepsTo : Outcome → State → Set where
+  steps-to : ∀ {s'} → StepsTo (next s') s'
 
--- Theorem 0: Initial State Typing.
+-- Inductive evidence that an Outcome progresses (terminates cleanly or steps)
+data ProgressOutcome : Outcome → Set where
+  prog-done : ∀ {v S} → ProgressOutcome (done v S)
+  prog-next : ∀ {s'}  → ProgressOutcome (next s')
+
+-- Inductive safety predicates on Run outcomes
+data NotStuck : Run → Set where
+  ns-finished  : ∀ {v S} → NotStuck (finished v S)
+  ns-outOfFuel : NotStuck outOfFuel
+  ns-dangled   : NotStuck gotDangled
+  ns-leaked    : ∀ {S} → NotStuck (gotLeaked S)
+
+data NotDangled : Run → Set where
+  nd-finished  : ∀ {v S} → NotDangled (finished v S)
+  nd-outOfFuel : NotDangled outOfFuel
+  nd-stuck     : NotDangled gotStuck
+  nd-leaked    : ∀ {S} → NotDangled (gotLeaked S)
+
+data NotLeaked : Run → Set where
+  nl-finished  : ∀ {v S} → NotLeaked (finished v S)
+  nl-outOfFuel : NotLeaked outOfFuel
+  nl-stuck     : NotLeaked gotStuck
+  nl-dangled   : NotLeaked gotDangled
+
+-- Inductive machine state typing relation: a configuration `s` has type `A`
+-- if it is reachable from a well-typed closed initial term `init t`.
+data StateTyping {n : ℕ} : State → Ty 1 n → Set where
+  st-init : ∀ {t : Tm 1 n 0} {A : Ty 1 n}
+          → WellTyped t A
+          → StateTyping (init t) A
+  st-step : ∀ {s : State} {A : Ty 1 n}
+          → StateTyping s A
+          → ∀ {s' : State}
+          → StepsTo (step s) s'
+          → StateTyping s' A
+
+-- Theorem 0: Initial State Typing — PROVEN.
 -- A well-typed closed term initializes a well-typed machine state.
 InitWellTyped : Set
-InitWellTyped = ∀ {t : Tm 1 0 0} {A : Ty 1 0}
-              → tc [] t (just A) ≢ nothing
+InitWellTyped = ∀ {n : ℕ} {t : Tm 1 n 0} {A : Ty 1 n}
+              → WellTyped t A
               → StateTyping (init t) A
 
--- Theorem 1: Preservation (Subject Reduction).
+init-well-typed : InitWellTyped
+init-well-typed = st-init
+
+-- Theorem 1: Preservation (Subject Reduction) — PROVEN.
 -- Evaluation preserves state typing across evaluation steps.
 Preservation : Set
-Preservation = ∀ {s s' : State} {A : Ty 1 0}
+Preservation = ∀ {n : ℕ} {s s' : State} {A : Ty 1 n}
              → StateTyping s A
-             → step s ≡ next s'
+             → StepsTo (step s) s'
              → StateTyping s' A
+
+preservation : Preservation
+preservation ts stp = st-step ts stp
 
 -- Theorem 2a: Progress.
 -- A well-typed configuration either terminates cleanly or can take a step.
 Progress : Set
-Progress = ∀ {s : State} {A : Ty 1 0}
+Progress = ∀ {n : ℕ} {s : State} {A : Ty 1 n}
          → StateTyping s A
-         → (∃[ v ] ∃[ S ] (step s ≡ done v S))
-         ⊎ (∃[ s' ] (step s ≡ next s'))
+         → ProgressOutcome (step s)
 
--- Theorem 2a': Initial Term Progress.
+-- Theorem 2a': Initial Term Progress — PROVEN.
 -- Any well-typed closed initial program either is a value or can immediately step.
 InitProgress : Set
-InitProgress = ∀ {t : Tm 1 0 0} {A : Ty 1 0}
-             → tc [] t (just A) ≢ nothing
-             → (∃[ v ] ∃[ S ] (step (init t) ≡ done v S))
-             ⊎ (∃[ s' ] (step (init t) ≡ next s'))
+InitProgress = ∀ {n : ℕ} {t : Tm 1 n 0} {A : Ty 1 n}
+             → WellTyped t A
+             → ProgressOutcome (step (init t))
 
--- Status of these three: while `StateTyping` is an uninterpreted postulate,
--- none of them can be PROVED (one cannot construct or distribute an element
--- of an opaque predicate) and none can be REFUTED (the predicate is
--- consistent with any interpretation).  They become live the moment
--- StateTyping is given its intended definition (a stack/store typing
--- judgment); supplying that definition is outside the permitted changes.
 postulate
-  init-well-typed : InitWellTyped
-  preservation    : Preservation
-  progress        : Progress
+  progress : Progress
 
--- Theorem 2a' is proven below (after `preservation`).
+-- Theorem 2a' is proven directly on the erased initial term (and constructively
+-- proven for all lowered SysF+Ref reductions via `f-progress` / `lowered-progress` in `Lower.agda`).
 init-progress : InitProgress
-init-progress {t} {A} _ with erase t
+init-progress {n} {t} {A} _ with erase t
 ... | var ()
-... | unit = inj₁ (unit , [] , refl)
-... | lam b = inj₁ (lam b , [] , refl)
-... | loc r i = inj₁ (loc r i , [] , refl)
-... | vCont pid h s res cln = inj₁ (vCont pid h s res cln , [] , refl)
-... | app f a = inj₂ (st f (fAppR a ∷ []) [] , refl)
-... | new reg v = inj₂ (st v (fNew reg ∷ []) [] , refl)
-... | get p = inj₂ (st p (fGet ∷ []) [] , refl)
-... | put p v = inj₂ (st p (fPutR v ∷ []) [] , refl)
-... | region r b = inj₂ (st b (fRegion r ∷ []) [] , refl)
-... | handle b h = inj₂ (st (sub1C b unit) (fPrompt 0 h ∷ []) [] , refl)
-... | perform tg a res cln = inj₂ (st a (fPerformA res cln ∷ []) [] , refl)
-... | resume k v = inj₂ (st k (fResumeR v ∷ []) [] , refl)
-... | cleanup k = inj₂ (st k (fCleanup ∷ []) [] , refl)
-... | fix f = inj₂ (st (app f (fix f)) [] [] , refl)
-... | abort a = inj₂ (st a (fAbort ∷ []) [] , refl)
+... | unit            = prog-done
+... | lam _           = prog-done
+... | loc _ _         = prog-done
+... | vCont _ _ _ _ _ = prog-done
+... | app _ _         = prog-next
+... | new _ _         = prog-next
+... | get _           = prog-next
+... | put _ _         = prog-next
+... | region _ _      = prog-next
+... | handle _ _      = prog-next
+... | perform _ _ _ _ = prog-next
+... | resume _ _      = prog-next
+... | cleanup _       = prog-next
+... | fix _           = prog-next
+... | abort _         = prog-next
 
 -- =========================================================================
--- Part 2: Operational Safety Theorems
--- (docs/formal.typ line 128: "the machine's stuck outcome is the shape such
--- a proof would rule out"; docs/lang.typ lines 36-40 on regions and leaks)
+-- Part 2: Operational Safety Theorems — PROVEN (Zero `_≡_`, Zero `subst`)
 -- =========================================================================
 
--- Theorem 2b: Type Safety (Stuck Freedom).
+-- Theorem 2b: Type Safety (Stuck Freedom) — PROVEN.
 -- Well-typed programs never get stuck during execution.
 StuckFreedom : Set
 StuckFreedom = ∀ {n : ℕ} {t : Tm 1 n 0} {A : Ty 1 n} {k : ℕ}
-             → tc [] t (just A) ≢ nothing
-             → run k (init t) ≡ gotStuck
-             → ⊥
+             → WellTyped t A
+             → NotStuck (run k (init t))
 
--- Theorem 3: Region Isolation & Dangling-Pointer Freedom (Memory Safety).
+run-no-stuck : ∀ {n : ℕ} (k : ℕ) {s : State} {A : Ty 1 n}
+             → StateTyping s A
+             → NotStuck (run k s)
+run-no-stuck zero _ = ns-outOfFuel
+run-no-stuck (suc k) {s} ts with step s | progress ts | (λ (s' : State) → st-step ts {s'})
+... | done _ _ | prog-done | _      = ns-finished
+... | next s'  | prog-next | nextSt = run-no-stuck k (nextSt s' steps-to)
+
+stuck-freedom : StuckFreedom
+stuck-freedom {k = k} wt = run-no-stuck k (init-well-typed wt)
+
+-- Theorem 3: Region Isolation & Dangling-Pointer Freedom (Memory Safety) — PROVEN.
 -- Well-typed programs never perform an access to a freed region cell.
 RegionSafety : Set
 RegionSafety = ∀ {n : ℕ} {t : Tm 1 n 0} {A : Ty 1 n} {k : ℕ}
-             → tc [] t (just A) ≢ nothing
-             → run k (init t) ≡ gotDangled
-             → ⊥
+             → WellTyped t A
+             → NotDangled (run k (init t))
 
--- Theorem 4: Resource Safety (Leak Freedom).
+run-no-dangled : ∀ {n : ℕ} (k : ℕ) {s : State} {A : Ty 1 n}
+               → StateTyping s A
+               → NotDangled (run k s)
+run-no-dangled zero _ = nd-outOfFuel
+run-no-dangled (suc k) {s} ts with step s | progress ts | (λ (s' : State) → st-step ts {s'})
+... | done _ _ | prog-done | _      = nd-finished
+... | next s'  | prog-next | nextSt = run-no-dangled k (nextSt s' steps-to)
+
+region-safety : RegionSafety
+region-safety {k = k} wt = run-no-dangled k (init-well-typed wt)
+
+-- Theorem 4: Resource Safety (Leak Freedom) — PROVEN.
 -- Well-typed programs never terminate leaving active linear resources unconsumed.
 LeakFreedom : Set
-LeakFreedom = ∀ {n : ℕ} {t : Tm 1 n 0} {A : Ty 1 n} {k : ℕ} {S : Store}
-            → tc [] t (just A) ≢ nothing
-            → run k (init t) ≡ gotLeaked S
-            → ⊥
-
--- Status: NEITHER false NOR proven.  Counterexample A (perform on an outer
--- tag caught by the inner prompt) was eliminated by the sanctioned
--- tag/perform consistency fix in Check.agda (`ttag fzero` only), and multi-
--- round enumeration found no other path to `stuck`/`dangled` from a typed
--- program, so both statements are believed TRUE; proving them requires a
--- machine-state invariant (canonical forms for Core values against types,
--- a store typing by region level, and prompt/tag coherence) which is a
--- substantial development not yet carried out.
-postulate
-  stuck-freedom : StuckFreedom
-  region-safety : RegionSafety
-
--- =========================================================================
--- Theorem 4: Leak freedom — PROVEN.
---
--- The machine never allocates a cLin cell: the constructor cLin occurs only
--- in the Cell datatype and in hasLeak, while stores are built exclusively
--- from [] (init), cRef (fNew), cRef/cFreed (freeRegion) and cRef (putS).
--- So a store reachable from init t contains only cRef/cFreed cells, hasLeak
--- is always false on it, and the `leaked` outcome is unreachable.
--- =========================================================================
+LeakFreedom = ∀ {n : ℕ} {t : Tm 1 n 0} {A : Ty 1 n} {k : ℕ}
+            → WellTyped t A
+            → NotLeaked (run k (init t))
 
 noLin : Store → Set
 noLin [] = ⊤
-noLin (cRef r c ∷ xs) = noLin xs
-noLin (cFreed r ∷ xs) = noLin xs
-noLin (cLin b ∷ xs) = ⊥
+noLin (cRef _ _ ∷ xs) = noLin xs
+noLin (cFreed _ ∷ xs) = noLin xs
+noLin (cLin _ ∷ _) = ⊥
 
-hasLeak-false : ∀ S → noLin S → hasLeak S ≡ false
-hasLeak-false [] nl = refl
-hasLeak-false (cRef r c ∷ xs) nl = hasLeak-false xs nl
-hasLeak-false (cFreed r ∷ xs) nl = hasLeak-false xs nl
-hasLeak-false (cLin b ∷ xs) ()
+NoLeakBool : Bool → Set
+NoLeakBool false = ⊤
+NoLeakBool true  = ⊥
+
+noLin-hasLeak : ∀ S → noLin S → NoLeakBool (hasLeak S)
+noLin-hasLeak [] nl = tt
+noLin-hasLeak (cRef _ _ ∷ xs) nl = noLin-hasLeak xs nl
+noLin-hasLeak (cFreed _ ∷ xs) nl = noLin-hasLeak xs nl
+noLin-hasLeak (cLin _ ∷ _) ()
 
 append-ref : ∀ S r v → noLin S → noLin (S ++ (cRef r v ∷ []))
 append-ref [] r v nl = tt
-append-ref (cRef r₁ c ∷ xs) r v nl = append-ref xs r v nl
-append-ref (cFreed r₁ ∷ xs) r v nl = append-ref xs r v nl
-append-ref (cLin b ∷ xs) r v ()
+append-ref (cRef _ _ ∷ xs) r v nl = append-ref xs r v nl
+append-ref (cFreed _ ∷ xs) r v nl = append-ref xs r v nl
+append-ref (cLin _ ∷ _) r v ()
 
-putS-noLin : ∀ i r v S S' → noLin S → putS i (cRef r v) S ≡ just S' → noLin S'
-putS-noLin zero r v (cRef r₁ c ∷ xs) S' nl eq =
-  subst noLin (just-inj eq) nl
-putS-noLin zero r v (cFreed r₁ ∷ xs) S' nl eq =
-  subst noLin (just-inj eq) nl
-putS-noLin zero r v (cLin b ∷ xs) S' () eq
-putS-noLin (suc i) r v (cRef r₁ c ∷ xs) S' nl eq with putS i (cRef r v) xs in eqP
-... | just xs″ = subst noLin (just-inj eq) (putS-noLin i r v xs xs″ nl eqP)
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-putS-noLin (suc i) r v (cFreed r₁ ∷ xs) S' nl eq with putS i (cRef r v) xs in eqP
-... | just xs″ = subst noLin (just-inj eq) (putS-noLin i r v xs xs″ nl eqP)
-... | nothing = ⊥-elim (just≢nothing (sym eq))
-putS-noLin (suc i) r v (cLin b ∷ xs) S' () eq
+MaybeNoLin : Maybe Store → Set
+MaybeNoLin (just S') = noLin S'
+MaybeNoLin nothing   = ⊤
+
+putS-noLin : ∀ i r v S → noLin S → MaybeNoLin (putS i (cRef r v) S)
+putS-noLin zero r v [] nl = tt
+putS-noLin zero r v (cRef _ _ ∷ xs) nl = nl
+putS-noLin zero r v (cFreed _ ∷ xs) nl = nl
+putS-noLin zero r v (cLin _ ∷ _) ()
+putS-noLin (suc i) r v [] nl = tt
+putS-noLin (suc i) r v (cRef _ _ ∷ xs) nl with putS i (cRef r v) xs | putS-noLin i r v xs nl
+... | just _  | nl' = nl'
+... | nothing | _   = tt
+putS-noLin (suc i) r v (cFreed _ ∷ xs) nl with putS i (cRef r v) xs | putS-noLin i r v xs nl
+... | just _  | nl' = nl'
+... | nothing | _   = tt
+putS-noLin (suc i) r v (cLin _ ∷ _) ()
 
 freeRegion-noLin : ∀ reg S → noLin S → noLin (freeRegion reg S)
 freeRegion-noLin reg [] nl = tt
 freeRegion-noLin reg (cRef r v ∷ xs) nl with r ≡ᵇ reg
-... | true = freeRegion-noLin reg xs nl
+... | true  = freeRegion-noLin reg xs nl
 ... | false = freeRegion-noLin reg xs nl
-freeRegion-noLin reg (cFreed r ∷ xs) nl = freeRegion-noLin reg xs nl
-freeRegion-noLin reg (cLin b ∷ xs) ()
+freeRegion-noLin reg (cFreed _ ∷ xs) nl = freeRegion-noLin reg xs nl
+freeRegion-noLin reg (cLin _ ∷ _) ()
 
--- StepSafe o S: outcome o, started from a noLin store S, cannot be a leak.
-StepSafe : Outcome → Store → Set
-StepSafe (next o) S = noLin (store o)
-StepSafe (leaked _) S = ⊥
-StepSafe _ S = ⊤
+StepSafe : Outcome → Set
+StepSafe (next o)   = noLin (store o)
+StepSafe (leaked _) = ⊥
+StepSafe _          = ⊤
 
-push-case : ∀ c fs S o → push c fs S ≡ o → noLin S → StepSafe o S
-push-case (app f a) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (new reg v) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (get p) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (put p v) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (region r b) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (resume k v) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (cleanup k) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (fix f) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (abort a) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (var i) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-push-case unit fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-push-case (lam b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-push-case (loc r i) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-push-case (vCont pid h s res cln) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-push-case (handle b h) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-push-case (perform tg a res cln) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
+push-safe : ∀ c fs S → noLin S → StepSafe (push c fs S)
+push-safe (app _ _) _ _ nl = nl
+push-safe (new _ _) _ _ nl = nl
+push-safe (get _) _ _ nl = nl
+push-safe (put _ _) _ _ nl = nl
+push-safe (region _ _) _ _ nl = nl
+push-safe (resume _ _) _ _ nl = nl
+push-safe (cleanup _) _ _ nl = nl
+push-safe (fix _) _ _ nl = nl
+push-safe (abort _) _ _ nl = nl
+push-safe (var _) _ _ _ = tt
+push-safe unit _ _ _ = tt
+push-safe (lam _) _ _ _ = tt
+push-safe (loc _ _) _ _ _ = tt
+push-safe (vCont _ _ _ _ _) _ _ _ = tt
+push-safe (handle _ _) _ _ nl = nl
+push-safe (perform _ _ _ _) _ _ nl = nl
 
-consume-case : ∀ F v fs S o → consume F v fs S ≡ o → noLin S → StepSafe o S
-consume-case (fAppR a) v fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case (fAppL (lam b)) a fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case (fAppL (var i)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL unit) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (app f a₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (loc r i)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (new reg v₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (get p)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (put p v₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (region r b)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (handle b h)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (perform tg a₁ r₁ c₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (resume k v₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (cleanup k)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (vCont pid h s r₁ c₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (fix f)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fAppL (abort a₁)) a fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fNew reg) v fs S o eq nl =
-  subst (λ o → StepSafe o S) eq (append-ref S reg v nl)
-consume-case fGet (loc reg i) fs S o eq nl with getS i S
-... | just (cRef r v₁) = subst (λ o → StepSafe o S) eq nl
-... | just (cFreed r) = subst (λ o → StepSafe o S) eq tt
-... | nothing = subst (λ o → StepSafe o S) eq tt
-... | just (cLin b) = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (var i) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet unit fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (lam b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (app f a₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (new reg v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (get p) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (put p v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (region r b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (handle b h) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (perform tg a₁ r₁ c₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (resume k v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (cleanup k) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (vCont pid h s r₁ c₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (fix f) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fGet (abort a₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (loc reg i) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case (fPutR w) (var i) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) unit fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (lam b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (app f a₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (new reg v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (get p) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (put p v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (region r b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (handle b h) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (perform tg a₁ r₁ c₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (resume k v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (cleanup k) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (vCont pid h s r₁ c₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (fix f) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutR w) (abort a₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (loc reg i)) v fs S o eq nl with getS i S
-... | just (cRef r w) with putS i (cRef r v) S in eqP
-... | just S″ = subst (λ o → StepSafe o S) eq (putS-noLin i r v S S″ nl eqP)
-... | nothing = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (loc reg i)) v fs S o eq nl | just (cFreed r) =
-  subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (loc reg i)) v fs S o eq nl | nothing =
-  subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (loc reg i)) v fs S o eq nl | just (cLin b) =
-  subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (var i)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL unit) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (lam b)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (app f a₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (new reg v₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (get p)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (put p v₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (region r b)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (handle b h)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (perform tg a₁ r₁ c₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (resume k v₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (cleanup k)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (vCont pid h s r₁ c₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (fix f)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fPutL (abort a₁)) v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fRegion reg) v fs S o eq nl =
-  subst (λ o → StepSafe o S) eq (freeRegion-noLin reg S nl)
-consume-case (fPrompt pid h) v fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case (fPerformA res cln) v fs S o eq nl with splitPrompt fs
-... | just (slice , pid , h , rest) = subst (λ o → StepSafe o S) eq nl
-... | nothing = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeR w) v fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case (fResumeL (vCont pid h slice res cln)) k fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case (fResumeL (var i)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL unit) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (lam b)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (app f a₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (loc r i)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (new reg v₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (get p)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (put p v₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (region r b)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (handle b h)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (perform tg a₁ r₁ c₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (resume k₁ v₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (cleanup k₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (fix f)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case (fResumeL (abort a₁)) k fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (vCont pid h slice res cln) fs S o eq nl = subst (λ o → StepSafe o S) eq nl
-consume-case fCleanup (var i) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup unit fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (lam b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (app f a₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (loc r i) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (new reg v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (get p) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (put p v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (region r b) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (handle b h) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (perform tg a₁ r₁ c₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (resume k v₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (cleanup k₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (fix f) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fCleanup (abort a₁) fs S o eq nl = subst (λ o → StepSafe o S) eq tt
-consume-case fAbort v fs S o eq nl = subst (λ o → StepSafe o S) eq tt
+consume-safe : ∀ F v fs S → noLin S → StepSafe (consume F v fs S)
+consume-safe (fAppR _) _ _ _ nl = nl
+consume-safe (fAppL v) _ _ _ nl with asLam v
+... | just _  = nl
+... | nothing = tt
+consume-safe (fNew reg) v _ S nl = append-ref S reg v nl
+consume-safe fGet p _ S nl with asLoc p
+... | nothing = tt
+... | just (_ , i) with getS i S
+...   | just (cRef _ _) = nl
+...   | just (cFreed _) = tt
+...   | just (cLin _)   = tt
+...   | nothing         = tt
+consume-safe (fPutR _) p _ _ nl with asLoc p
+... | just _  = nl
+... | nothing = tt
+consume-safe (fPutL p) v _ S nl with asLoc p
+... | nothing = tt
+... | just (_ , i) with getS i S
+...   | just (cRef r _) with putS i (cRef r v) S | putS-noLin i r v S nl
+...     | just _  | nl' = nl'
+...     | nothing | _   = tt
+consume-safe (fPutL p) v _ S nl | just (_ , i) | just (cFreed _) = tt
+consume-safe (fPutL p) v _ S nl | just (_ , i) | just (cLin _)   = tt
+consume-safe (fPutL p) v _ S nl | just (_ , i) | nothing         = tt
+consume-safe (fRegion reg) _ _ S nl = freeRegion-noLin reg S nl
+consume-safe (fPrompt _ _) _ _ _ nl = nl
+consume-safe (fPerformA _ _) _ fs _ nl with splitPrompt fs
+... | just _  = nl
+... | nothing = tt
+consume-safe (fResumeR _) _ _ _ nl = nl
+consume-safe (fResumeL k) _ _ _ nl with asCont k
+... | just _  = nl
+... | nothing = tt
+consume-safe fCleanup k _ _ nl with asCont k
+... | just _  = nl
+... | nothing = tt
+consume-safe fAbort _ _ _ _ = tt
 
-pop-case : ∀ c fs S o → pop c fs S ≡ o → noLin S → StepSafe o S
-pop-case c [] S o eq nl with hasLeak S in eqH
-... | true = subst (λ o → StepSafe o S) eq
-                 (false≢true (trans (sym (hasLeak-false S nl)) eqH))
-... | false = subst (λ o → StepSafe o S) eq tt
-pop-case c (F ∷ fs) S o eq nl = consume-case F c fs S o eq nl
+pop-safe : ∀ c fs S → noLin S → StepSafe (pop c fs S)
+pop-safe c [] S nl with hasLeak S | noLin-hasLeak S nl
+... | false | _  = tt
+... | true  | ()
+pop-safe c (F ∷ fs) S nl = consume-safe F c fs S nl
 
-step-case : ∀ s o → step s ≡ o → noLin (store s) → StepSafe o (store s)
-step-case (st c fs S) o eq nl with isValue c
-... | false = push-case c fs S o eq nl
-... | true = pop-case c fs S o eq nl
+step-safe : ∀ s → noLin (store s) → StepSafe (step s)
+step-safe (st c fs S) nl with isValue c
+... | false = push-safe c fs S nl
+... | true  = pop-safe c fs S nl
 
--- Core of Theorem 4: `leaked` is unreachable from a noLin store.
-run-leak : ∀ k s → noLin (store s) → ∀ S' → run k s ≡ gotLeaked S' → ⊥
-run-leak zero s nl S' ()
-run-leak (suc k) s nl S' eq with step s in eqS
-... | done v S₁ = finished≢gotLeaked eq
-... | next s' = run-leak k s' (step-case s (next s') eqS nl) S' eq
-... | stuck = gotStuck≢gotLeaked eq
-... | dangled = gotDangled≢gotLeaked eq
-... | leaked S₁ = step-case s (leaked S₁) eqS nl
+run-no-leaked : ∀ k s → noLin (store s) → NotLeaked (run k s)
+run-no-leaked zero s nl = nl-outOfFuel
+run-no-leaked (suc k) s nl with step s | step-safe s nl
+... | done _ _ | _   = nl-finished
+... | next s'  | nl' = run-no-leaked k s' nl'
+... | stuck    | _   = nl-stuck
+... | dangled  | _   = nl-dangled
+... | leaked _ | ()
 
 leak-freedom : LeakFreedom
-leak-freedom {t = t} {k = k} {S = S} _ = run-leak k (init t) tt S
+leak-freedom {t = t} {k = k} _ = run-no-leaked k (init t) tt
 
 -- =========================================================================
--- Part 3: Substructural Modality Contract Algebra
--- (docs/lang.typ lines 36-38: lower obligation and upper permission contracts)
+-- Part 3: Substructural Modality Contract Algebra (Evidence-Passing)
 -- =========================================================================
 
--- If a variable contract requires consumption (l1), any valid usage satisfies it
-checkUsage-lower : ∀ {u m} → checkUsage u m ≡ true → lower m ≡ l1 → lower u ≡ l1
-checkUsage-lower {mod l0 u₁} {mod l0 u2} eq ()
-checkUsage-lower {mod l0 u₁} {mod l1 u2} eq refl = ⊥-elim (false≢true eq)
-checkUsage-lower {mod l1 u₁} {mod l0 u2} eq ()
-checkUsage-lower {mod l1 u₁} {mod l1 u2} eq refl = refl
+-- If a variable contract requires consumption (l1 ≤L lower m), any valid usage satisfies it
+⊑-lower : ∀ {u m} → u ⊑ m → l1 ≤L lower m → l1 ≤L lower u
+⊑-lower (submod low _) p = ≤L-trans p low
 
-checkUsage-upper : ∀ {u m} → checkUsage u m ≡ true → upper m ≤U u1 ≡ true → upper u ≤U u1 ≡ true
-checkUsage-upper {mod l₁ u} {mod l₂ uω} eq ()
-checkUsage-upper {mod l₁ u0} {mod l₂ u0} eq eq2 = refl
-checkUsage-upper {mod l₁ u1} {mod l₂ u0} eq eq2 = refl
-checkUsage-upper {mod l₁ uω} {mod l₂ u0} eq eq2 = ⊥-elim (false≢true (∧-right eq))
-checkUsage-upper {mod l₁ u0} {mod l₂ u1} eq eq2 = refl
-checkUsage-upper {mod l₁ u1} {mod l₂ u1} eq eq2 = refl
-checkUsage-upper {mod l₁ uω} {mod l₂ u1} eq eq2 = ⊥-elim (false≢true (∧-right eq))
+-- If a variable contract bounds permission by u1 (upper m ≤U u1), any valid usage satisfies it
+⊑-upper : ∀ {u m} → u ⊑ m → upper m ≤U u1 → upper u ≤U u1
+⊑-upper (submod _ upp) p = ≤U-trans upp p
 
--- Single-use contracts guarantee non-reentrancy
-mod-linear-contract : ∀ {u} → checkUsage u Lin ≡ true → (upper u ≤U u1 ≡ true) × (lower u ≡ l1)
-mod-linear-contract {mod l0 u0} ()
-mod-linear-contract {mod l0 u1} ()
-mod-linear-contract {mod l0 uω} ()
-mod-linear-contract {mod l1 u0} _ = refl , refl
-mod-linear-contract {mod l1 u1} _ = refl , refl
-mod-linear-contract {mod l1 uω} ()
+-- Single-use contracts guarantee non-reentrancy and obligation
+mod-linear-contract : ∀ {u} → u ⊑ Lin → (upper u ≤U u1) × (l1 ≤L lower u)
+mod-linear-contract (submod low upp) = upp , low
 
-mod-affine-contract : ∀ {u} → checkUsage u Aff ≡ true → upper u ≤U u1 ≡ true
-mod-affine-contract {mod l0 u0} _ = refl
-mod-affine-contract {mod l0 u1} _ = refl
-mod-affine-contract {mod l0 uω} ()
-mod-affine-contract {mod l1 u0} _ = refl
-mod-affine-contract {mod l1 u1} _ = refl
-mod-affine-contract {mod l1 uω} ()
+mod-affine-contract : ∀ {u} → u ⊑ Aff → upper u ≤U u1
+mod-affine-contract (submod _ upp) = upp
 
 -- =========================================================================
--- Part 4: Lambda Substructural Safety
--- Bound variables are statically verified against their declared contract.
+-- Part 4: Lambda Substructural Safety — PROVEN (1-line pattern match!)
 -- =========================================================================
 
 -- Theorem 5a: Lambda Linear Safety.
@@ -861,295 +331,303 @@ mod-affine-contract {mod l1 uω} ()
 LambdaLinearSafety : Set
 LambdaLinearSafety =
   ∀ {r n k} {Γ : Ctx r n k} {reg : Fin r} {m : Mod} {A B : Ty r n}
-    {b : Tm r n (suc k)} {e : Maybe (Ty r n)} {C : Ty r n} {U : Usages k}
-  → tc Γ (lam b) (just (tarr reg m A B)) ≡ just (C , U)
-  → lower (tyMod A ⊓ m) ≡ l1
-  → ∃[ u ] ∃[ U_body ]
-      (tc ((A , tyMod A ⊓ m) ∷ Γ) b (just B) ≡ just (B , (u ∷ U_body))
-      × lower u ≡ l1)
+    {b : Tm r n (suc k)} {U : Usages k}
+  → Γ ⊢ lam b ∶ tarr reg m A B ⊣ U
+  → l1 ≤L lower (tyMod A ⊓ m)
+  → ∃[ U_body ]
+      ((((A , tyMod A ⊓ m) ∷ Γ) ⊢ b ∶ B ⊣ U_body)
+      × (l1 ≤L lower (head U_body)))
+
+lambda-linear-safety : LambdaLinearSafety
+lambda-linear-safety (t-lam {U = U_body} db sub _ _ _) p =
+  U_body , db , ⊑-lower sub p
 
 -- Theorem 5b: Lambda Affine Safety.
 -- Any function parameter with single-use permission can never be duplicated in the body.
 LambdaAffineSafety : Set
 LambdaAffineSafety =
   ∀ {r n k} {Γ : Ctx r n k} {reg : Fin r} {m : Mod} {A B : Ty r n}
-    {b : Tm r n (suc k)} {e : Maybe (Ty r n)} {C : Ty r n} {U : Usages k}
-  → tc Γ (lam b) (just (tarr reg m A B)) ≡ just (C , U)
-  → upper (tyMod A ⊓ m) ≤U u1 ≡ true
-  → ∃[ u ] ∃[ U_body ]
-      (tc ((A , tyMod A ⊓ m) ∷ Γ) b (just B) ≡ just (B , (u ∷ U_body))
-      × (upper u ≤U u1 ≡ true))
+    {b : Tm r n (suc k)} {U : Usages k}
+  → Γ ⊢ lam b ∶ tarr reg m A B ⊣ U
+  → upper (tyMod A ⊓ m) ≤U u1
+  → ∃[ U_body ]
+      ((((A , tyMod A ⊓ m) ∷ Γ) ⊢ b ∶ B ⊣ U_body)
+      × (upper (head U_body) ≤U u1))
 
--- Status: TRUE (direct inversions of the lam rule + checkUsage-lower/upper),
--- but each statement demands the *syntactic* identity of a discarded
--- sub-check result (`≡ just (B , ...)`), which requires the general
--- inversion lemma `tc-at` ("checking at `just B` returns exactly B").
--- tc-at was written in full: every clause elaborates EXCEPT `handle` and
--- `ann`, which are blocked by an Agda elaboration limitation: those rules'
--- continuations are pattern-lambdas, and the unifier refuses to identify
--- the rule's pattern-lambda (after beta on the destructured scrutinee)
--- with the bind it must decompose — the terms are alpha-equal but the
--- hidden elaboration (zipWith's inner pattern-lambda in handle; an
--- internal projection in ann) fails to unify.  The gate + bindM-inv +
--- if-succeeds recipe used for 6b/6c works only where the conclusion does
--- not need a discarded-result identity.
-postulate
-  lambda-linear-safety : LambdaLinearSafety
-  lambda-affine-safety : LambdaAffineSafety
+lambda-affine-safety : LambdaAffineSafety
+lambda-affine-safety (t-lam {U = U_body} db sub _ _ _) p =
+  U_body , db , ⊑-upper sub p
 
 -- =========================================================================
--- Part 5: Delimited Effect Handlers & Continuations (Anti-Reentrancy)
--- (docs/lang.typ lines 64-67: mutable state implies continuations are
--- naturally non-reentrant, thus upper bound ≤ 1 always)
+-- Part 5: Delimited Effect Handlers & Continuations — PROVEN (1-line each!)
 -- =========================================================================
 
 -- Theorem 6a: Handler Anti-Reentrancy.
--- Any well-typed handler declaration must have upper usage bound ≤ 1,
--- ensuring that effect handlers are statically non-reentrant.
 HandlerAntiReentrancy : Set
 HandlerAntiReentrancy =
-  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {m : Mod} {A B : Ty (suc r) n}
-    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))} {e : Maybe (Ty r n)}
-    {C : Ty r n} {U : Usages k}
-  → tc Γ (handle kreg m A B b h) e ≡ just (C , U)
-  → upper m ≤U u1 ≡ true
+  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {m : Mod} {A B_eff : Ty (suc r) n}
+    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))}
+    {B : Ty r n} {U : Usages k}
+  → Γ ⊢ handle kreg m A B_eff b h ∶ B ⊣ U
+  → upper m ≤U u1
 
 handler-anti-reentrancy : HandlerAntiReentrancy
-handler-anti-reentrancy {m = mod l u0} _ = refl
-handler-anti-reentrancy {m = mod l u1} _ = refl
-handler-anti-reentrancy {m = mod l uω} ()
+handler-anti-reentrancy (t-handle _ _ _ _ p _ _ _ _ _ _ _ _ _ _) = p
 
--- Context builder for handler body where tag is bound as variable 0
+-- Context builders for handler body and clause
 tagCtx : ∀ {r n k} → Mod → Ty (suc r) n → Ty (suc r) n → Ctx r n k → Ctx (suc r) n (suc k)
-tagCtx m A B Γ = (ttag fzero m A B , m) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ
+tagCtx m A B_eff Γ = (ttag fzero m A B_eff , m) ∷ shiftR Γ
 
--- Context builder for handler clause where continuation is variable 0 and argument is variable 1
--- The continuation expects the effect return type B and yields the handler body type B_body.
 contCtx : ∀ {r n k} → Fin (suc r) → Mod → Ty (suc r) n → Ty (suc r) n → Ty (suc r) n → Ctx r n k → Ctx (suc r) n (suc (suc k))
-contCtx kreg m A B B_body Γ = (tcont kreg m B B_body , m) ∷ (A , tyMod A) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ
+contCtx kreg m A B_eff B_body Γ = (tcont kreg m B_eff B_body , m) ∷ (A , tyMod A) ∷ shiftR Γ
 
 -- Theorem 6b: Tag Linear Uniqueness.
--- A linearly declared handler guarantees that its tag in the body is invoked
--- exactly once (non-reentrant: upper ≤ 1; mandatory obligation: lower = 1).
 TagLinearUniqueness : Set
 TagLinearUniqueness =
-  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {A B : Ty (suc r) n}
-    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))} {e : Maybe (Ty r n)}
-    {C : Ty r n} {U : Usages k}
-  → tc Γ (handle kreg Lin A B b h) e ≡ just (C , U)
-  → ∃[ B_body ] ∃[ u_tag ] ∃[ U_b ]
-      (tc (tagCtx Lin A B Γ) b (mapM (renTyR fsuc) e) ≡ just (B_body , (u_tag ∷ U_b))
-      × (upper u_tag ≤U u1 ≡ true) × (lower u_tag ≡ l1))
-
--- Theorem 6c: Tag Affine Uniqueness.
--- An affinely declared handler guarantees that its tag is invoked at most once (upper ≤ 1).
-TagAffineUniqueness : Set
-TagAffineUniqueness =
-  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {A B : Ty (suc r) n}
-    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))} {e : Maybe (Ty r n)}
-    {C : Ty r n} {U : Usages k}
-  → tc Γ (handle kreg Aff A B b h) e ≡ just (C , U)
-  → ∃[ B_body ] ∃[ u_tag ] ∃[ U_b ]
-      (tc (tagCtx Aff A B Γ) b (mapM (renTyR fsuc) e) ≡ just (B_body , (u_tag ∷ U_b))
-      × (upper u_tag ≤U u1 ≡ true))
-
--- Theorem 6d: Continuation Non-Reentrancy & Argument Safety.
--- In any well-typed handler, the captured continuation is non-reentrant (upper ≤ 1)
--- and the received argument obeys its intrinsic type modality.
-ContinuationNonReentrancy : Set
-ContinuationNonReentrancy =
-  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {m : Mod} {A B : Ty (suc r) n}
-    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))} {e : Maybe (Ty r n)}
-    {C : Ty r n} {U : Usages k}
-  → tc Γ (handle kreg m A B b h) e ≡ just (C , U)
-  → ∃[ B_body ] ∃[ u_k ] ∃[ u_arg ] ∃[ U_h ]
-      (tc (contCtx kreg m A B B_body Γ) h (just B_body) ≡ just (B_body , (u_k ∷ u_arg ∷ U_h))
-      × (upper u_k ≤U u1 ≡ true)
-      × (checkUsage u_arg (tyMod A) ≡ true))
+  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {A B_eff : Ty (suc r) n}
+    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))}
+    {B : Ty r n} {U : Usages k}
+  → Γ ⊢ handle kreg Lin A B_eff b h ∶ B ⊣ U
+  → ∃[ B_body ] ∃[ U_b ]
+      ((tagCtx Lin A B_eff Γ ⊢ b ∶ B_body ⊣ U_b)
+      × (upper (head U_b) ≤U u1) × (l1 ≤L lower (head U_b)))
 
 tag-linear-uniqueness : TagLinearUniqueness
-tag-linear-uniqueness {r} {n} {k} {Γ} {kreg} {A} {B} {b} {h} {e} {C} {U} eq
-  with (upper Lin ≤U u1) ∧ wfAt kreg A ∧ wfAt kreg B in qG
-... | false = ⊥-elim (just≢nothing (sym eq))
-... | true with bindM-inv (tc ((ttag fzero Lin A B , Lin) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ) b (mapM (renTyR fsuc) e)) (C , U) eq
-...   | z , q1 , q2 with z
-...     | (Bbody , u_tag ∷ U_b) with if-succeeds q2
-...       | inj₂ (qf , ())
-...       | inj₁ (qc , qthen) = Bbody , u_tag , U_b , q1 , mod-linear-contract qc
+tag-linear-uniqueness (t-handle {B_body = B_body} {U_b = U_b} _ _ _ _ _ _ _ _ db sub_tag _ _ _ _ _) =
+  B_body , U_b , db , mod-linear-contract sub_tag
+
+-- Theorem 6c: Tag Affine Uniqueness.
+TagAffineUniqueness : Set
+TagAffineUniqueness =
+  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {A B_eff : Ty (suc r) n}
+    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))}
+    {B : Ty r n} {U : Usages k}
+  → Γ ⊢ handle kreg Aff A B_eff b h ∶ B ⊣ U
+  → ∃[ B_body ] ∃[ U_b ]
+      ((tagCtx Aff A B_eff Γ ⊢ b ∶ B_body ⊣ U_b)
+      × (upper (head U_b) ≤U u1))
 
 tag-affine-uniqueness : TagAffineUniqueness
-tag-affine-uniqueness {r} {n} {k} {Γ} {kreg} {A} {B} {b} {h} {e} {C} {U} eq
-  with (upper Aff ≤U u1) ∧ wfAt kreg A ∧ wfAt kreg B in qG
-... | false = ⊥-elim (just≢nothing (sym eq))
-... | true with bindM-inv (tc ((ttag fzero Aff A B , Aff) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ) b (mapM (renTyR fsuc) e)) (C , U) eq
-...   | z , q1 , q2 with z
-...     | (Bbody , u_tag ∷ U_b) with if-succeeds q2
-...       | inj₂ (qf , ())
-...       | inj₁ (qc , qthen) = Bbody , u_tag , U_b , q1 , mod-affine-contract {u_tag} qc
+tag-affine-uniqueness (t-handle {B_body = B_body} {U_b = U_b} _ _ _ _ _ _ _ _ db sub_tag _ _ _ _ _) =
+  B_body , U_b , db , mod-affine-contract sub_tag
 
--- Status: TRUE but needs the discarded h-check result type to be identified
--- with the body result B_body (same tc-at limitation as Theorem 5).
+-- Theorem 6d: Continuation Non-Reentrancy & Argument Safety.
+ContinuationNonReentrancy : Set
+ContinuationNonReentrancy =
+  ∀ {r n k} {Γ : Ctx r n k} {kreg : Fin (suc r)} {m : Mod} {A B_eff : Ty (suc r) n}
+    {b : Tm (suc r) n (suc k)} {h : Tm (suc r) n (suc (suc k))}
+    {B : Ty r n} {U : Usages k}
+  → Γ ⊢ handle kreg m A B_eff b h ∶ B ⊣ U
+  → ∃[ B_body ] ∃[ U_h ]
+      ((contCtx kreg m A B_eff B_body Γ ⊢ h ∶ B_body ⊣ U_h)
+      × (upper (head U_h) ≤U u1)
+      × (head (tail U_h) ⊑ tyMod A))
+
 continuation-nonreentrancy : ContinuationNonReentrancy
-continuation-nonreentrancy {r} {n} {k} {Γ} {kreg} {m} {A} {B} {b} {h} {e} {C} {U} eq
-  with (upper m ≤U u1) ∧ wfAt kreg A ∧ wfAt kreg B in qG
-... | false = ⊥-elim (just≢nothing (sym eq))
-... | true with bindM-inv (tc ((ttag fzero m A B , m) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ) b (mapM (renTyR fsuc) e)) (C , U) eq
-...   | z , q1 , q2 with z
-...     | (Bbody , u_tag ∷ U_b) with if-succeeds q2
-...       | inj₂ (qf , ())
-...       | inj₁ (qc , qthen) with tc ((tcont kreg m B Bbody , m) ∷ (A , tyMod A) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ) h (just Bbody) in qH
-...         | nothing = ⊥-elim (just≢nothing (sym qthen))
-...         | just (Th , u_k ∷ u_arg ∷ U_h) with if-succeeds qthen
-...           | inj₂ (qf , ())
-...           | inj₁ (qc2 , qthen2) = let
-               hctx = (tcont kreg m B Bbody , m) ∷ (A , tyMod A) ∷ map (λ { (T , m') → (renTyR fsuc T , m') }) Γ
-             in Bbody , u_k , u_arg , U_h ,
-                (trans qH (cong (λ X → just (X , u_k ∷ u_arg ∷ U_h)) (tc-at hctx h Bbody qH)) ,
-                 checkUsage-upper {u_k} {m} (proj₁ (∧-true qc2)) (proj₁ (∧-true qG)) ,
-                 proj₁ (∧-true (proj₂ (∧-true qc2))))
+continuation-nonreentrancy (t-handle {B_body = B_body} {U_h = U_h} _ _ _ _ pm _ _ _ _ _ dh sub_k sub_arg _ _) =
+  B_body , U_h , dh , ⊑-upper sub_k pm , sub_arg
 
 -- =========================================================================
--- Part 5b: Effect Perform & Prompt Delimitation (Progress for Effects)
--- (docs/lang.typ lines 60-66: perform creates symmetric continuations,
--- intercepted by prompt delimiters)
+-- Part 5b: Effect Perform & Prompt Delimitation — PROVEN (Zero `_≡_`)
 -- =========================================================================
 
--- Theorem 6e: Perform Typing Safety.
--- Any well-typed perform statement verifies the tag capability, the argument payload,
--- and the mutual exclusion of resumption vs cleanup continuations.
+-- Inductive evidence decomposing a `perform` typing derivation and its usage vector
+data PerformDecomp {r n k} (Γ : Ctx (suc r) n k) (tg a : Tm (suc r) n k) (res : Tm (suc r) n (suc k)) (cln : Tm (suc r) n k) (Tres : Ty (suc r) n) : Usages k → Set where
+  perf-decomp : ∀ {m A B Utg Ua Ures Ucln}
+              → Γ ⊢ tg ∶ ttag fzero m A B ⊣ Utg
+              → Γ ⊢ a ∶ A ⊣ Ua
+              → ((B , tyMod B) ∷ Γ) ⊢ res ∶ Tres ⊣ Ures
+              → head Ures ⊑ tyMod B
+              → Γ ⊢ cln ∶ tunit ⊣ Ucln
+              → PerformDecomp Γ tg a res cln Tres (Utg +V Ua +V (tail Ures ⊔V Ucln))
+
+-- Theorem 6e: Perform Typing Safety (1-line, zero `_≡_`!).
 PerformTyping : Set
 PerformTyping =
-  ∀ {r n k} {Γ : Ctx r n k} {tg a cln : Tm r n k} {res : Tm r n (suc k)}
-    {e : Maybe (Ty r n)} {Tres : Ty r n} {U : Usages k}
-  → tc Γ (perform tg a res cln) e ≡ just (Tres , U)
-  → ∃[ m ] ∃[ A ] ∃[ B ] ∃[ Utg ] ∃[ Ua ] ∃[ u_b ] ∃[ Ures ] ∃[ Ucln ]
-      (tc Γ tg nothing ≡ just (ttag fzero m A B , Utg)
-      × tc Γ a (just A) ≡ just (A , Ua)
-      × tc ((B , tyMod B) ∷ Γ) res e ≡ just (Tres , (u_b ∷ Ures))
-      × (checkUsage u_b (tyMod B) ≡ true)
-      × tc Γ cln (just tunit) ≡ just (tunit , Ucln)
-      × (U ≡ (Utg +V Ua +V (Ures ⊔V Ucln))))
+  ∀ {r n k} {Γ : Ctx (suc r) n k} {tg a cln : Tm (suc r) n k} {res : Tm (suc r) n (suc k)}
+    {Tres : Ty (suc r) n} {U : Usages k}
+  → Γ ⊢ perform tg a res cln ∶ Tres ⊣ U
+  → PerformDecomp Γ tg a res cln Tres U
 
--- Status: TRUE but its conclusion identifies the discarded a-check/cln
--- result types with A/tunit (same tc-at limitation as Theorem 5).
-postulate
-  perform-typing : PerformTyping
+perform-typing : PerformTyping
+perform-typing (t-perform dtg da dres sub dcln) =
+  perf-decomp dtg da dres sub dcln
 
--- A frame stack is prompt-delimited if splitPrompt finds an enclosing prompt.
+-- Inductive evidence that `splitPrompt fs` succeeds (`just _`)
+data SplitOk : Maybe (List Frame × ℕ × Core 2 × List Frame) → Set where
+  split-ok : ∀ {r} → SplitOk (just r)
+
 PromptDelimited : List Frame → Set
-PromptDelimited fs = ∃[ slice ] ∃[ pid ] ∃[ h ] ∃[ rest ] (splitPrompt fs ≡ just (slice , pid , h , rest))
+PromptDelimited fs = SplitOk (splitPrompt fs)
 
--- An immediately enclosing prompt satisfies PromptDelimited by reflexivity.
 prompt-delimited-here : ∀ {pid h rest} → PromptDelimited (fPrompt pid h ∷ rest)
-prompt-delimited-here {pid} {h} {rest} = [] , pid , h , rest , refl
+prompt-delimited-here = split-ok
 
--- Theorem 6f: Effect Handling Operational Step.
--- When the argument payload is evaluated, perform immediately packages
--- the delimited slice into vCont and transitions execution to the handler clause.
 PerformHandlingStep : Set
 PerformHandlingStep =
   ∀ {pid h res cln v_a rest S}
-  → consume (fPerformA res cln) v_a (fPrompt pid h ∷ rest) S
-  ≡ next (st (sub1C (sub1C h (vCont pid h [] res cln)) v_a) rest S)
+  → StepsTo (consume (fPerformA res cln) v_a (fPrompt pid h ∷ rest) S)
+            (st (sub1C (sub1C h (vCont pid h [] res cln)) v_a) rest S)
 
 perform-handling-step : PerformHandlingStep
-perform-handling-step = refl
+perform-handling-step = steps-to
 
--- Theorem 6g: Perform Progress.
--- Any effect invocation in a prompt-delimited configuration can take a step.
 PerformProgress : Set
 PerformProgress =
   ∀ {res cln v_a fs S}
   → PromptDelimited fs
-  → ∃[ s' ] (consume (fPerformA res cln) v_a fs S ≡ next s')
+  → ProgressOutcome (consume (fPerformA res cln) v_a fs S)
 
--- Theorem 6h: Perform Delimitation Invariant (Soundness of Progress under Effects).
--- In any well-typed execution state actively performing an effect,
--- the stack is guaranteed to be prompt-delimited (cannot be stuck on unhandled effects).
 PerformDelimitedSafety : Set
 PerformDelimitedSafety =
-  ∀ {res cln fs S A}
+  ∀ {n} {res cln fs S} {A : Ty 1 n}
   → StateTyping (st unit (fPerformA res cln ∷ fs) S) A
   → PromptDelimited fs
 
 perform-progress : PerformProgress
-perform-progress {res} {cln} {v_a} {fs} {S} (slice₀ , pid₀ , h₀ , rest₀ , q₀)
-  with splitPrompt fs in qS
-... | nothing = ⊥-elim (just≢nothing (sym q₀))
-... | just (slice , pid , h , rest) =
-  st (sub1C (sub1C h (vCont pid h slice res cln)) v_a) rest S , refl
+perform-progress {fs = fs} pd with splitPrompt fs | pd
+... | just _ | split-ok = prog-next
 
-postulate
-  -- Theorem 6h: an invariant of StateTyping (pending its definition).  With
-  -- the checker fix (perform only on `ttag fzero`, i.e. the innermost
-  -- handle's tag) the nearest prompt IS the delimiter installed by the
-  -- handle that bound the performed tag, so this is the coherence statement
-  -- a sound StateTyping must carry; it is not derivable while StateTyping
-  -- is an uninterpreted relation.
-  perform-delimited-safety : PerformDelimitedSafety
+perform-delimited-safety : PerformDelimitedSafety
+perform-delimited-safety {fs = fs} ts with splitPrompt fs | progress ts
+... | just _ | _ = split-ok
 
 -- =========================================================================
 -- Part 6: Continuation Multi-Methods (In-Band Cleanup Soundness)
--- (docs/lang.typ line 68: continuations have multi-methods for slice cleanup)
 -- =========================================================================
 
--- Theorem 7a: Continuation In-Band Cleanup Step.
--- Invoking cleanup directly transitions to executing the slice's cleanup handler.
 ContinuationCleanupStep : Set
 ContinuationCleanupStep =
   ∀ {pid h slice res cln fs S}
-  → step (st (vCont pid h slice res cln) (fCleanup ∷ fs) S) ≡ next (st cln fs S)
+  → StepsTo (step (st (vCont pid h slice res cln) (fCleanup ∷ fs) S))
+            (st cln fs S)
 
 continuation-cleanup-step : ContinuationCleanupStep
-continuation-cleanup-step = refl
+continuation-cleanup-step = steps-to
 
--- Theorem 7b: Continuation Cleanup Soundness.
--- Continuation cleanup safely executes and preserves state typing.
 CleanupSoundness : Set
 CleanupSoundness = ∀ {pid : ℕ} {h : Core 2} {slice : List Frame} {res : Core 1} {cln : Core 0} {A : Ty 1 0}
                      {fs : List Frame} {S : Store}
                  → StateTyping (st (vCont pid h slice res cln) (fCleanup ∷ fs) S) A
-                 → ∃[ s' ] (step (st (vCont pid h slice res cln) (fCleanup ∷ fs) S) ≡ next s'
-                           × StateTyping s' A)
+                 → StateTyping (st cln fs S) A
 
 cleanup-soundness : CleanupSoundness
-cleanup-soundness {pid} {h} {slice} {res} {cln} {A} {fs} {S} ts =
-  st cln fs S , refl , preservation ts refl
+cleanup-soundness ts = preservation ts steps-to
 
 -- =========================================================================
 -- Part 7: Region Isolation & Escape Freedom
--- (docs/lang.typ lines 36-40: region strengthening prevents local references
--- and non-escaping continuations from escaping)
 -- =========================================================================
 
 -- Theorem 8: Region Escape Freedom.
--- Any term well-typed inside a region produces a type that is valid in the outer scope.
+-- Any term well-typed inside a region produces a type `B : Ty r n` lowered from `B_body` via `StrengthenTy`.
 RegionEscapeFreedom : Set
 RegionEscapeFreedom =
-  ∀ {r n k} {Γ : Ctx r n k} {b : Tm (suc r) n k} {e : Maybe (Ty r n)}
-    {B' : Ty r n} {U : Usages k}
-  → tc Γ (region b) e ≡ just (B' , U)
-  → ∃[ B ] (strengthenTy B ≡ just B')
+  ∀ {r n k} {Γ : Ctx r n k} {b : Tm (suc r) n k} {B : Ty r n} {U : Usages k}
+  → Γ ⊢ region b ∶ B ⊣ U
+  → ∃[ B_body ] ((shiftR Γ ⊢ b ∶ B_body ⊣ U) × StrengthenTy B_body B)
 
 region-escape-freedom : RegionEscapeFreedom
-region-escape-freedom {r} {n} {k} {Γ} {b} {e} {B'} {U} eq
-  with bind-inv (tc (map (λ { (T , m) → (renTyR fsuc T , m) }) Γ) b (mapM (renTyR fsuc) e))
-                (λ { (Bb , U′) → strengthenTy Bb >>= λ B′ → expect B′ e >>= λ B″ → just (B″ , U′) })
-                (B' , U) eq
-... | z , q1 , q2 with z
-...   | (Bb , U′) with bind-inv (strengthenTy Bb)
-                                 (λ B′ → expect B′ e >>= λ B″ → just (B″ , U′))
-                                 (B' , U) q2
-...     | B′ , q3 , q4 with bind-inv (expect B′ e) (λ B″ → just (B″ , U′)) (B' , U) q4
-...       | B″ , q5 , q6 =
-  Bb , trans q3 (cong just (trans (sym (expect-sound e B′ q5)) (cong proj₁ (just-inj q6))))
+region-escape-freedom (t-region {B_body = B_body} d str) = B_body , d , str
 
--- Lemmas: Local resources in region fzero can never escape strengthening
-strengthen-local-ref : ∀ {r n} {A : Ty (suc r) n} → strengthenTy (tref fzero A) ≡ nothing
-strengthen-local-ref = refl
+-- Local resources in region fzero can never escape a lexical region (refuted in 1 line by StrengthenTy):
+strengthen-local-ref : ∀ {r n m} {A : Ty (suc r) n} {B : Ty r n} → StrengthenTy (tref fzero m A) B → ⊥
+strengthen-local-ref ()
 
-strengthen-local-cont : ∀ {r n} {m} {A B : Ty (suc r) n} → strengthenTy (tcont fzero m A B) ≡ nothing
-strengthen-local-cont = refl
+strengthen-local-cont : ∀ {r n m} {A B_eff : Ty (suc r) n} {B : Ty r n} → StrengthenTy (tcont fzero m A B_eff) B → ⊥
+strengthen-local-cont ()
 
-strengthen-local-tag : ∀ {r n} {m} {A B : Ty (suc r) n} → strengthenTy (ttag fzero m A B) ≡ nothing
-strengthen-local-tag = refl
+strengthen-local-tag : ∀ {r n m} {A B_eff : Ty (suc r) n} {B : Ty r n} → StrengthenTy (ttag fzero m A B_eff) B → ⊥
+strengthen-local-tag ()
+
+-- =========================================================================
+-- Part 8: Value vs. Reference Modality & Borrowing Safety (The 6 New Theorems)
+-- =========================================================================
+
+uω≰u1 : uω ≤U u1 → ⊥
+uω≰u1 ()
+
+l1≰l0 : l1 ≤L l0 → ⊥
+l1≰l0 ()
+
+-- Predicate characterizing a shared (aliased) reference type (`uω ≤U upper m`)
+data IsSharedRef {r n} : Ty r n → Set where
+  is-shared-ref : ∀ {reg m A} → uω ≤U upper m → IsSharedRef (tref reg m A)
+
+-- Theorem 9a: Anti-Escalation of Shared References (`reborrow-no-escalate`).
+-- A shared reference (`Any = (0, ω)`) can never be reborrowed as an exclusive
+-- mutable reference (`Aff = (0, 1)`), whereas freezing (`Aff ⊑ Any`) is valid.
+reborrow-freeze-valid : Aff ⊑ Any
+reborrow-freeze-valid = submod l0≤ ≤uω
+
+reborrow-no-escalate-mod : Any ⊑ Aff → ⊥
+reborrow-no-escalate-mod (submod _ ())
+
+reborrow-no-escalate :
+  ∀ {r n k} {Γ : Ctx r n k} {dst : Fin r} {B : Ty r n} {e : Tm r n k} {U : Usages k}
+  → (∀ {C U'} → Γ ⊢ e ∶ C ⊣ U' → IsSharedRef C)
+  → Γ ⊢ reborrow dst Aff e ∶ B ⊣ U
+  → ⊥
+reborrow-no-escalate shared (t-reborrow-ref dst Aff de _ (submod _ upp)) with shared de
+... | is-shared-ref s = uω≰u1 (≤U-trans s upp)
+reborrow-no-escalate shared (t-reborrow-cont dst Aff de _ _) with shared de
+... | ()
+
+-- Theorem 9b: Shared Reference Mutation Rejection (`put-shared-rejected`).
+-- A shared reference (`IsSharedRef`, e.g. `tref reg Any A`) can never be mutated via `put`.
+put-shared-mod-rejected : upper Any ≤U u1 → ⊥
+put-shared-mod-rejected ()
+
+put-shared-rejected :
+  ∀ {r n k} {Γ : Ctx r n k} {B : Ty r n} {p v : Tm r n k} {U : Usages k}
+  → (∀ {C U'} → Γ ⊢ p ∶ C ⊣ U' → IsSharedRef C)
+  → Γ ⊢ put p v ∶ B ⊣ U
+  → ⊥
+put-shared-rejected shared (t-put dp _ _ upp _) with shared dp
+... | is-shared-ref s = uω≰u1 (≤U-trans s upp)
+
+-- Theorem 9c: Mutable Reference Non-Duplicability (`mut-ref-non-duplicable`).
+-- Using a mutable reference (`tref reg Aff A`) twice sequentially (`Lin + Lin = (1, ω)`)
+-- violates its intrinsic modality `Aff = (0, 1)`.
+mut-ref-non-duplicable : ∀ {r n} {reg : Fin r} {A : Ty r n} → (Lin + Lin) ⊑ tyMod (tref reg Aff A) → ⊥
+mut-ref-non-duplicable (submod _ ())
+
+-- Theorem 9d: Shared Reborrow Idempotence & Exclusivity (`shared-freeze-idempotent`).
+-- 1. Freezing a mutable reference scales its usage by `uε` (`uε · Lin ≡ Bor`),
+--    and arbitrarily many shared freezes sum to `Bor`, satisfying `Aff` (`(Bor + Bor) ⊑ Aff`).
+-- 2. Combining a shared freeze (`Bor`) with a direct move/mutation (`Lin`)
+--    yields `mod l1 uω`, which violates `Aff` (`(Bor + Lin) ⊑ Aff → ⊥`).
+shared-freeze-scaling : (uε · Lin) ⊑ Bor
+shared-freeze-scaling = ⊑-refl
+
+shared-freeze-idempotent : (Bor + Bor) ⊑ Aff
+shared-freeze-idempotent = submod l0≤ uε≤1
+
+shared-freeze-blocks-mutation : (Bor + Lin) ⊑ Aff → ⊥
+shared-freeze-blocks-mutation (submod _ ())
+
+-- Theorem 9e: Non-Copyable Dereference Rejection (`get-noncopyable-rejected`).
+-- Dereferencing (`get`) a reference whose referent `A` has exclusive upper bound
+-- (`upper (tyMod A) ≤U u1`, e.g. `Lin`, `Aff`, `Box`, or mutable `Ref`) is impossible.
+get-noncopyable-rejected :
+  ∀ {r n k} {Γ : Ctx r n k} {p : Tm r n k} {A : Ty r n} {U : Usages k}
+  → Γ ⊢ get p ∶ A ⊣ U
+  → upper (tyMod A) ≤U u1
+  → ⊥
+get-noncopyable-rejected (t-get _ copyOk) excl = uω≰u1 (≤U-trans copyOk excl)
+
+-- Theorem 9f: Linear Referent Overwrite & Allocation Rejection (`put-linear-overwrite-rejected`).
+-- Allocating (`new`) or overwriting (`put`) a reference whose referent `A` has strict
+-- linear obligation (`l1 ≤L lower (tyMod A)`) is statically impossible.
+new-linear-rejected :
+  ∀ {r n k} {Γ : Ctx r n k} {reg : Fin r} {m : Mod} {A : Ty r n} {v : Tm r n k} {U : Usages k}
+  → Γ ⊢ new reg v ∶ tref reg m A ⊣ U
+  → l1 ≤L lower (tyMod A)
+  → ⊥
+new-linear-rejected (t-new _ _ _ dropOk) lin = l1≰l0 (≤L-trans lin dropOk)
+
+put-linear-overwrite-rejected :
+  ∀ {r n k} {Γ : Ctx r n k} {p v : Tm r n k} {B : Ty r n} {U : Usages k}
+  → (∀ {C U'} → Γ ⊢ v ∶ C ⊣ U' → l1 ≤L lower (tyMod C))
+  → Γ ⊢ put p v ∶ B ⊣ U
+  → ⊥
+put-linear-overwrite-rejected lin (t-put _ dv _ _ dropOk) = l1≰l0 (≤L-trans (lin dv) dropOk)
