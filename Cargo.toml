@@ -3,5 +3,11 @@ name = "irinquia-boot"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+# The native (LLVM) world. Disabled by default so the GC image runtime can be
+# built and tested without an LLVM 21 toolchain.
+native = ["dep:inkwell"]
+
 [dependencies]
-inkwell = { version = "0.11", features = ["llvm21-1"] }
+inkwell = { version = "0.11", features = ["llvm21-1"], optional = true }
