@@ -42,16 +42,20 @@ u in "Upper" &::= u_0 quad "(erased / cannot be used, permission 0)" \
              &| thick u_omega quad "(unrestricted / aliased use, permission" thin omega")"
 $
 
-The contract space contains 6 canonical discrete modalities:
+The contract space forms a complete $2 times 4 = 8$ product lattice over $"Lower" times "Upper"$:
 
 $
-"Zero" &:= (l_0, u_0)        quad "(erased)" \
-"Bor"  &:= (l_0, u_epsilon) quad "(shared borrow usage: idempotent fractional share)" \
-"Lin"  &:= (l_1, u_1)        quad "(linear: must be consumed exactly once)" \
+"Zero" &:= (l_0, u_0)        quad "(erased / moved / deprived-affine: no obligation, no permission)" \
+"Bor"  &:= (l_0, u_epsilon) quad "(shared borrow handle / degraded-affine: fractional read share)" \
 "Aff"  &:= (l_0, u_1)        quad "(affine / exclusive: at most once, can be dropped)" \
-"Rel"  &:= (l_1, u_omega)    quad "(relevant: at least once, can be duplicated)" \
-"Any"  &:= (l_0, u_omega)    quad "(unrestricted / shared: arbitrary use)"
+"Any"  &:= (l_0, u_omega)    quad "(unrestricted / shared: copyable, arbitrary use)" \
+"Dep"  &:= (l_1, u_0)        quad "(deprived-linear: suspended linear obligation during active exclusive borrow)" \
+"Deg"  &:= (l_1, u_epsilon) quad "(degraded-linear: suspended linear obligation during active shared borrow)" \
+"Lin"  &:= (l_1, u_1)        quad "(linear: must be consumed exactly once)" \
+"Rel"  &:= (l_1, u_omega)    quad "(relevant: at least once, can be duplicated)"
 $
+
+The modalities $"Dep" = (l_1, u_0)$ and $"Deg" = (l_1, u_epsilon)$ represent ephemeral effective capability contracts assigned to linear variables in context $Gamma$ during active borrow scopes: while the variable's permission is suspended by an active reference lens (`lease` or `view`), its linear consumption obligation ($l_1$) remains pending and strictly enforced.
 
 == Algebraic Operations
 
@@ -107,6 +111,17 @@ A fundamental asymmetry governs the access operations on references:
    Conventional mutation (`put`) is not a primitive; it is derived as discarding the old value extracted by replacement:
    $ e_1 := e_2 quad eq.def quad (lambda \_. thin ()) thin ("replace"(e_1, e_2)) $
    Because the discarded old value is dropped, `e_1 := e_2` is well-typed if and only if the referent is droppable: $"lower"("tyMod"(A)) <=_L l_0$.
+
+=== Variable Borrowing vs. Standalone Cell Allocation
+
+A fundamental distinction separates variable borrowing from standalone reference allocation:
+1. *Standalone Cell Allocation* (`ref_r e`):
+   Evaluates an expression $e$ and allocates an owned storage cell in region $r$. Because the reference handle carries intrinsic lower obligation $l_0$ and can be dropped without warning, the referent must be droppable ($"lower"("tyMod"(A)) <=_L l_0$) to prevent memory or capability leaks upon handle deallocation.
+2. *Variable Borrowing* (`view` / `lease`):
+   Forms a coalgebraic lens pointing to an existing binding $x : (A, m_x)$ resident in the typing environment $Gamma$. The linear cleanup obligation ($l_1$) remains housed in the host binding on the stack and is *never* transferred to the reference. Consequently, variable borrowing imposes *no droppability restriction on $A$*:
+   - *Exclusive Borrow* (`lease`): Attenuates $x$'s available permission to $u_0$. If $x$ is linear, its effective contract is suspended to $"Dep" = (l_1, u_0)$, preventing any concurrent access while the lens is active.
+   - *Shared Borrow* (`view`): Attenuates $x$'s available permission to $u_epsilon$. If $x$ is linear, its effective contract is suspended to $"Deg" = (l_1, u_epsilon)$, allowing concurrent shared observations while forbidding mutation and moves.
+   - *Deterministic Restoration*: The reference's lifetime is confined to the immediately enclosing application form (region $r$). By inductive type strengthening ($"StrengthenTy"$), no reference tied to region $r$ can outlive the region boundary. When region $r$ exits, the loan expires and $x$ unconditionally recovers its intrinsic contract $"tyMod"(A)$ in the outer continuation.
 
 = Syntax
 
@@ -206,6 +221,7 @@ e ::= & x \
       & | thick Lambda (alpha <= Sigma). thin e \
       & | thick e thin [A] \
       & | thick "ref"_r thin e \
+      & | thick "borrow"_r^m thin x \
       & | thick !e \
       & | thick "replace"(e_1, e_2) \
       & | thick "reborrow"_r^m thin e \
@@ -289,7 +305,7 @@ $ Delta ::= (Delta_alpha, Delta_r, Delta_m, Delta_Sigma) $
 )
 
 === 1. Modality Lattice Entailment ($Delta tack.rr m_1 sqsubseteq m_2$)
-Modality constraints verify that actual resource obligations and permissions satisfy declared contracts. Because the lattice $"Lower" times "Upper"$ contains only $2 times 4 = 8$ elements (with 6 canonical points), entailment is verified in a single CPU cycle via bitwise masking:
+Modality constraints verify that actual resource obligations and permissions satisfy declared contracts. Because the lattice $"Lower" times "Upper"$ forms a complete 8-element product lattice ($2 times 4 = 8$), entailment is verified in a single CPU cycle via bitwise masking:
 $
 (l_1, u_1) sqsubseteq (l_2, u_2) quad <==> quad (l_2 <=_L l_1) times (u_1 <=_U u_2)
 $
@@ -373,6 +389,15 @@ The inductive typing judgment $Gamma tack.r e : A tack.l U$ relates a context $G
 #rule($Gamma tack.r e : A tack.l U quad "WfAt"(r, A) quad "lower"("tyMod"(A)) <=_L l_0$,
       $Gamma tack.r "ref"_r thin e : "ref"_r^m thin A tack.l U$,
       label: "t-new")
+
+#rule($x_i : (A_i, m_i) in Gamma quad u_"borrow" <=_U "upper"(m_i) quad m_"ref" = (l_0, u_"borrow") quad "WfAt"(r, A_i)$,
+      $Gamma tack.r "borrow"_r^(m_"ref") thin x_i : "ref"_r^(m_"ref") thin A_i tack.l "oneHot"(i, (l_0, u_"borrow"))$,
+      label: "t-borrow-var")
+
+#v(2pt)
+#text(size: 0.85em)[
+  *Variable Borrowing (`view` / `lease`)*: Rule `t-borrow-var` leases an optic lens of modality $m_"ref" = (l_0, u_"borrow")$ from an existing variable $x_i in Gamma$. Unlike `t-new`, borrowing does *not* require droppability ($l_0$) of $A_i$ because the linear cleanup obligation ($l_1$) remains with the variable binding $x_i$, which is suspended to $"Dep"$ (exclusive lease) or $"Deg"$ (shared view) and restored upon exiting the enclosing application region $r$.
+]
 
 #rule($Gamma tack.r e : "ref"_r^m thin A tack.l U quad u_omega <=_U "upper"("tyMod"(A))$,
       $Gamma tack.r !e : A tack.l U$,
@@ -469,10 +494,10 @@ $
 |e thin e'| &= |e| thin |e'| quad & |Lambda a. thin e| &= |e| quad & |e thin A| &= |e| \
 |Lambda (rho <=_F "bound"). thin e| &= |e| quad & |e thin ["reg"]| &= |e| quad & |"reborrow"_r^m thin e| &= |e| \
 |Lambda (m_1 sqsubseteq m_2). thin e| &= |e| quad & |e thin [m]| &= |e| quad & |Lambda (alpha <= Sigma). thin e| &= |e| \
-|e thin [A]| &= |e| quad & |"ref"_r thin e| &= "new"_("regId"(r)) thin |e| quad & |!e| &= "get" thin |e| \
-|"replace"(e_1, e_2)| &= "replace" thin |e_1| thin |e_2| quad & |"region" thin e| &= "region"_r thin |e| quad & |(e : A)| &= |e| \
-|"fix" thin e| &= "fix" thin |e| quad & |"absurd" thin e| &= "abort" thin |e| quad & |"roll" thin e| &= |e| \
-|"unroll" thin e| &= |e|
+|e thin [A]| &= |e| quad & |"ref"_r thin e| &= "new"_("regId"(r)) thin |e| quad & |"borrow"_r^m thin x| &= "borrow"_("regId"(r)) thin x \
+|!e| &= "get" thin |e| quad & |"replace"(e_1, e_2)| &= "replace" thin |e_1| thin |e_2| quad & |"region" thin e| &= "region"_r thin |e| \
+|(e : A)| &= |e| quad & |"fix" thin e| &= "fix" thin |e| quad & |"absurd" thin e| &= "abort" thin |e| \
+|"roll" thin e| &= |e| quad & |"unroll" thin e| &= |e|
 $
 Handlers erase prompt tags and simplify to core delimiters:
 $
@@ -535,6 +560,8 @@ When the focused term is a value $v$, the machine consumes the top frame:
 #rule($$, $chevron.l v, (lambda x. thin b) thin square :: E, S chevron.r arrow.r.long chevron.l b[v/x], E, S chevron.r$, label: "step:pop-app-fun")
 
 #rule($$, $chevron.l v, "new"_r thin square :: E, S chevron.r arrow.r.long chevron.l ell_r^(|S|), E, S ++ ["cRef"(r, v)] chevron.r$, label: "step:pop-new")
+
+#rule($x = ell_(r')^i$, $chevron.l "borrow"_r thin x, E, S chevron.r arrow.r.long chevron.l ell_r^i, E, S chevron.r$, label: "step:eval-borrow")
 
 #rule($S(i) = "cRef"(r, v)$,
       $chevron.l ell_r^i, !square :: E, S chevron.r arrow.r.long chevron.l v, E, S chevron.r$,
