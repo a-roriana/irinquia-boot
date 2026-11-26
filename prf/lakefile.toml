@@ -1,0 +1,27 @@
+name = "irinquia"
+defaultTargets = ["Irinquia"]
+
+[[lean_lib]]
+name = "Irinquia"
+roots = [
+  "Irinquia",
+  "Modality",
+  "Region",
+  "Protocol",
+  "Types",
+  "Usage",
+  "Syntax",
+  "Typing",
+  "Semantics",
+  "Runtime",
+  "ModalityRuntime",
+  "Theorems",
+  "Proofs.Modality",
+  "Proofs.Region",
+  "Proofs.Types",
+  "Proofs.Usage",
+  "Proofs.Metatheory",
+  "Proofs.Soundness",
+  "Proofs.Bridge",
+  "Proofs.ModalitySoundness"
+]

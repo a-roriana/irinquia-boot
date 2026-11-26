@@ -3,10 +3,15 @@ name = "irinquia-boot"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "irq"
+path = "src/main.rs"
+
 [features]
-default = []
-# The native (LLVM) world. Disabled by default so the GC image runtime can be
-# built and tested without an LLVM 21 toolchain.
+# The native (LLVM) world is the only world now: the GC image runtime was
+# retired together with the image backend.  `native` stays as a no-op feature so
+# old command lines keep working.
+default = ["native"]
 native = ["dep:inkwell"]
 
 [dependencies]

@@ -1,0 +1,78 @@
+;; A miniature bootstrap frontend.
+;;
+;;  * a 4-state bipartite `Parse` protocol (2 primal + 2 dual states),
+;;  * generic `Option` / `Result` and a generic helper function,
+;;  * a 2-state `#:effect` (`fail`) that leaves `with-alg` from deep inside a
+;;    handler instead of resuming,
+;;  * a C-ABI `extern`, keyword arguments and a destructuring `let`.
+
+(define-type Pair (Pair [left Int] [right Int]))
+
+(define-type #:forall (T) Option
+  (None)
+  (Some [value T]))
+
+(define-type #:forall (T E) Result
+  (Ok [value T])
+  (Err [error E]))
+
+(extern #:abi C
+  [(strlen [s String]) Int])
+
+(define-sig Parse
+  #:cont ParseTag
+  [#:effect (fail [at Int]) Bot]
+  (primal ready
+    [(begin-parse [src String]) scanning])
+  (dual scanning
+    [(chunk) #:ret Int]
+    [(finish) wrapping])
+  (primal wrapping
+    [(wrap [size Int]) finished])
+  (dual finished))
+
+(define-alg (Parse) #:as parse-alg
+  (node scanning
+    ;; Answer `begin-parse` in place with the source length, or fail out of the
+    ;; whole `with-alg` when the input is too short.
+    ((begin-parse [src String] #:cont k)
+      (if (< (strlen src) 2)
+          (fail 0)
+          (continue k #:resume (strlen src)))))
+  (node finished
+    ((wrap [size Int] #:cont k) (continue k #:fin (Ok size))))
+  (define #:effect (fail [at Int] #:cont k)
+    (Err (- 0 at))))
+
+(define #:forall (T) (or-else [value (Option T)] [fallback T]) T
+  (elim value
+    ((None) fallback)
+    ((Some v) v)))
+
+(define (scan [src String]) (Result Int Int)
+  (with-alg (parse-alg)
+    (call/alg Parse #:start (ready src)
+      (node (ready [text String])
+        (call/alg (begin-parse text) ((size) (continue k wrapping size))))
+      (node (wrapping [size Int])
+        (call/alg (wrap size) ((v) (continue k #:fin v)))))))
+
+(define (scan-safe [src String]) (Result Int Int)
+  (elim (scan src)
+    ((Ok value) (Ok value))
+    ((Err code) (Err code))))
+
+(define (report [r (Result Int Int)]) Int
+  (elim r
+    ((Ok value) (begin (println (str-concat "ok " (int->str value))) value))
+    ((Err code) (begin (println (str-concat "err " (int->str code))) 0))))
+
+(define (main) Int
+  (begin
+    (report (scan "hello"))
+    (report (scan-safe "x"))
+    (let (((Pair l r) (Pair 20 22)))
+      (println (str-concat "pair " (int->str (+ l r)))))
+    (println (str-concat "or-else " (int->str (or-else (None) 99))))
+    (println (str-concat "len " (int->str (strlen "abcd"))))
+    (exit 0)))

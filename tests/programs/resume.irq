@@ -1,0 +1,27 @@
+(define-sig Counter
+  [#:effect (next-step [step Int]) Int])
+
+(define (twice [step Int]) Int
+  (+ (call/alg (next-step step) ((k v) v))
+     (call/alg (next-step step) ((k v) v))))
+
+(define (rec [n Int]) Int
+  (if (= n 0) 0 (+ n (rec (- n 1)))))
+
+(define (with-slot) Int
+  (let (([slot (Ref Int)] (.&! 41)))
+    (begin
+      (println (int->str (replace (&* slot) 42)))
+      (println (int->str (get (&* slot))))
+      (get (&* slot)))))
+
+(define (main) Int
+  (begin
+    (println (int->str
+      (with-alg ((algebra (Counter)
+                   (define #:effect (next-step [step Int] #:cont k)
+                     (continue k (* step 10)))))
+        (twice 3))))
+    (println (int->str (rec 5)))
+    (println (int->str (with-slot)))
+    (exit 0)))

@@ -1,10 +1,11 @@
-// irinquia, formal language.
+// irinquia, formal language (ANF Core with Lexical Let-Regions & Bipartite Protocols).
 //
 // Build: typst compile --font-path <fonts> docs/formal.typ formal.pdf
 
 #set document(title: "irinquia, formal language")
 
 #let sqsubseteq = math.subset.eq.sq
+#let bot = math.bot
 
 #let rule(pre, concl, label: none) = layout(avail => {
   let body = $ frac(#pre, #concl) $
@@ -22,12 +23,17 @@
 
 = Overview
 
-`irinquia` is a core typed calculus combining:
-1. *Substructural Modality Contract Lattice*: Variable usage, concrete type obligations, and reference aliasing/mutability are governed by two-dimensional modalities $m = (l, u) in "Lower" times "Upper"$ over the extended upper-bound semiring $\{u_0 < u_epsilon < u_1 < u_omega\}$, enforcing linear, affine, relevant, shared-borrow, and unrestricted contracts.
-2. *Lexical Region Isolation & Bounded Region Quantification*: References $"ref"_r^m thin A$ and function closures $A ->_r^m B$ are scoped to lexical regions $r in NN$. Inductive type strengthening ($"StrengthenTy"$) statically prevents local resources from escaping on region deallocation. Explicit bounded region quantification $forall (rho <=_F "bound"). A$ enables generic lifetime parameterization bounded by outer lifetimes or top static region $"topReg"$.
-3. *Delimited Effect Handlers & Bipartite Session Protocols*: Handlers install prompt delimiters governing alternating turn-based dialogue games between Body states $Q_B$ and Handler states $Q_H$ on a bipartite DFA $G = (Q_B, Q_H, q_0, Sigma_"act", delta, Omega)$. Captured stack slices form single-shot non-reentrant continuations $"cont"_r^m (G, q, B)$ equipped with dual eliminators: resumption (`resume`) and in-band slice cleanup (`cleanup`), statically eliminating deadlocks and race conditions.
-4. *Stratified Constraint Environment & Elimination of Ad-hoc Polymorphism*: Generic type constraints are stratified into order-theoretic bounds over posets and lattices (modality bounds $m_1 sqsubseteq m_2$, region outliving $r_1 <=_F r_2$), syntactic Rémy-flag row unification ($rho_1 equiv rho_2$), and ML-style module signatures with definitional type sharing ($Sigma "with type" alpha = tau$). Constraints are solved via $O(1)$ bitwise comparisons, scalar depth comparisons, and Union-Find equivalence classes, completely eliminating Rust/Haskell-style global Horn-clause proof search engines (Chalk/Prolog).
-5. *Operational Machine Semantics*: An executable CEK-style abstract machine evaluates type-erased terms over frame stacks and a multi-region store, with explicit runtime traps for use-after-free (`dangled`) and resource leaks (`leaked`).
+`irinquia` is grounded in a lean call-by-value *ANF Core Calculus* (`Val` + `Expr`) combining substructural resource contracts, `let`-bound lexical lifetimes, unified recursive closures, and bipartite delimited control:
+
+1. *Substructural Modality Contract Lattice*: Variable obligations, permissions, and reference aliasing/mutability are governed by a $2 times 4 = 8$-element product lattice $m = (l, u) in "Lower" times "Upper"$ over lower obligation $\{l_0 < l_1\}$ and upper permission semiring $\{u_0 < u_epsilon < u_1 < u_omega\}$.
+2. *ANF Core & `let`-Bound Lexical Regions*: Every sequential binding `let x = e_1 in e_2` pushes lexical region `0` for `e_2` (`shift_R`) and pops it on exit via inductive type strengthening (`StrengthenTy`), preventing local references, downward/upward protocol continuations, and $r = 0$ closures from escaping without needing a separate `region` primitive.
+3. *Stratified Usage & Cut Tuple $(U, K, B, C)$*: Judgments track persistent consumptions and escaping captures ($U$), region-indexed active borrows and confined closures ($K : NN -> "Upper"$), completed synchronous borrows ($B$), and cut-region sets $C = (C_"may", C_"must")$. Folding synchronous borrows $B$ back into closure captures $K'$ via `"closeUsage"` prevents delayed closures (`lambda` / `fix`) from hiding outer borrows; ordered sequential checking blocks `move ; borrow` races and rejects post-merge accesses to manually terminated regions (`end-reg`), treating shared (`Any`) and exclusive (`Aff`) borrows uniformly without per-variable `Lock` heuristics.
+4. *Join-Point Recursion (`named let` & `letrec` Encoding)*: Surface `named let` and `letrec` bindings are non-first-class and tail-call only: they lower cleanly without privileged Core loop constructs via an enclosing downward `with-alg_0` (`exit_k` handlers to $Q_(D,"fin")$) around a `bot`-returning `fix` (whose shared `"Any"` capture scaling blocks escaping linear/exclusive borrows while permitting shared borrows), compiling directly to pure CFG basic-block jumps with Rank-1 `let`-generalization into the body.
+5. *Bipartite Protocols (`with-alg` / `call/sig` / `resume`) & Algebras-as-Objects*: Active protocols alternate between Primal ($Q_P$) and Dual ($Q_D$) turns over $G = (Q_P, Q_D, q_0, Q_(P,"fin"), Q_(D,"fin"), Sigma_"act", delta, Omega, "Payload")$. Dual terminal exits ($Q_(D,"fin")$) unify at a single handler return type $B_"ret"$, whereas Primal terminal exits ($Q_(P,"fin")$) partition by call transition $(q_P, alpha)$, letting distinct `[#:effect (op_i A_i) R_i]` cut-edge bridges carry distinct return types. Symmetric `#:drop` bridges unwind cleanly as unprivileged effectful transitions on both sides. First-class algebras (`algPass`, `algAct`) act as closure-like object values (`with-alg(v_alg)`); surface `opaque` return types desugar as compile-time module/function abstraction (RPIT, zero runtime packing), while `"dyn" Sigma` inhabits kind `Unsized` and is accessed strictly behind pointers (`ref_r^m ("dyn" Sigma)` via `to-dyn`).
+
+#block(inset: 6pt, stroke: (left: 1.5pt + luma(140)), fill: luma(248))[
+  *Calculus vs. Implementation Separation*: This ANF Core calculus, protocol lowering, and abstract machine provide a minimal foundation for proving type safety, region/borrow soundness, and linearity preservation. Backends may optimize freely via flat state machines (`#:mode #:flat`), loop CFG lowering, stacklet `sliceRegions`, or monomorphization provided observable behavior refines the calculus.
+]
 
 = Modality Contract Lattice
 
@@ -49,248 +55,163 @@ $
 "Bor"  &:= (l_0, u_epsilon) quad "(shared borrow handle / degraded-affine: fractional read share)" \
 "Aff"  &:= (l_0, u_1)        quad "(affine / exclusive: at most once, can be dropped)" \
 "Any"  &:= (l_0, u_omega)    quad "(unrestricted / shared: copyable, arbitrary use)" \
-"Dep"  &:= (l_1, u_0)        quad "(deprived-linear: suspended linear obligation during active exclusive borrow)" \
-"Deg"  &:= (l_1, u_epsilon) quad "(degraded-linear: suspended linear obligation during active shared borrow)" \
+"Dep"  &:= (l_1, u_0)        quad "(deprived-linear: suspended linear obligation during exclusive borrow)" \
+"Deg"  &:= (l_1, u_epsilon) quad "(degraded-linear: suspended linear obligation during shared borrow)" \
 "Lin"  &:= (l_1, u_1)        quad "(linear: must be consumed exactly once)" \
 "Rel"  &:= (l_1, u_omega)    quad "(relevant: at least once, can be duplicated)"
 $
 
-The modalities $"Dep" = (l_1, u_0)$ and $"Deg" = (l_1, u_epsilon)$ represent ephemeral effective capability contracts assigned to linear variables in context $Gamma$ during active borrow scopes: while the variable's permission is suspended by an active reference lens (`lease` or `view`), its linear consumption obligation ($l_1$) remains pending and strictly enforced.
-
-== Algebraic Operations
+== Complete Semiring and Lattice Operations
 
 1. *Sequential Accumulation* ($m_1 + m_2$):
    $ (l_1, u_1) + (l_2, u_2) := (l_1 +_L l_2, u_1 +_U u_2) $
-   where $l_0 +_L l_0 = l_0$, otherwise $l_1$; and $u_0 +_U u = u$, $u +_U u_0 = u$, $u_epsilon +_U u_epsilon = u_epsilon$ (idempotent shared read), and $u_1 +_U u_2 = u_omega$ for all other non-zero pairs (in particular, $u_epsilon +_U u_1 = u_omega$, so concurrent shared borrow and mutation conflict).
+   where $l_0 +_L l_0 = l_0$, otherwise $l_1$; and for all $u, u' in "Upper"$:
+   $ u_0 +_U u = u +_U u_0 = u, quad u_epsilon +_U u_epsilon = u_epsilon, quad u_1 +_U u_2 = u_omega "otherwise" $
+   In particular, $u_epsilon +_U u_1 = u_omega$, blocking concurrent shared reading and exclusive mutation/moves.
 
-2. *Closure & Borrow Scaling* ($u dot m$):
-   Scaling captured or borrowed variables by an upper permission $u in "Upper"$:
-   $ u dot (l, u') := (u dot_L l, u dot_U u') $
-   where $u_0 dot_L l = l_0$, $u_epsilon dot_L l = l_0$ (a shared borrow inspects without consuming linear obligation), $u dot_L l_0 = l_0$, and $u dot_L l_1 = l_1$ for $u in \{u_1, u_omega\}$; for upper bounds, $u_0 dot_U u' = u_0$, $u_1 dot_U u' = u'$, $u_epsilon dot_U u' = u_epsilon$ (for $u' != u_0$), and $u_omega dot_U u_omega = u_omega$.
+2. *Multiplicative Action / Scaling* ($m_1 dot m_2$ and $u dot_U u'$):
+   Scaling inner resource usages by outer closure or borrow modality $m = (l, u)$:
+   $ (l_1, u_1) dot (l_2, u_2) := (l_1 dot_L l_2, u_1 dot_U u_2) $
+   where $l_1 dot_L l_2 = l_1$ iff $l_1 = l_1$ and $l_2 = l_1$, otherwise $l_0$; and $dot_U$ forms an associative, $+_U$-distributive semiring multiplication with identity $u_1$ and annihilator $u_0$:
+   $
+   u_0 dot_U u' &= u_0 &
+   u_1 dot_U u' &= u' \
+   u_epsilon dot_U u' &= cases(u_0 & "if" u' = u_0, u_epsilon & "otherwise") &
+   u_omega dot_U u' &= cases(u_0 & "if" u' = u_0, u_epsilon & "if" u' = u_epsilon, u_omega & "if" u' in \{u_1, u_omega\})
+   $
+   Because $u_omega dot_U u_epsilon = u_epsilon$, unrestricted (`Any`) closures and `fix` bodies may safely hold shared borrows, whereas moves or mutable borrows scale to $u_omega dot_U u_1 = u_omega$ and are rejected.
 
 3. *Branching Join* ($m_1 union.sq m_2$):
-   Tracking resource consumption across alternative branches (e.g. resumption vs cleanup):
-   $ (l_1, u_1) union.sq (l_2, u_2) := (l_1 union.sq_L l_2, u_1 union.sq_U u_2) $
-   where $l_1 union.sq_L l_1 = l_1$, otherwise $l_0$ (obligations must be satisfied on *every* branch); and $u$ takes the least upper bound in the total order $u_0 < u_epsilon < u_1 < u_omega$.
+   $ (l_1, u_1) union.sq (l_2, u_2) := (l_1 inter.sq_L l_2, u_1 union.sq_U u_2) $
+   where $l_1 inter.sq_L l_1 = l_1$, otherwise $l_0$, and $u_1 union.sq_U u_2$ takes the least upper bound in $u_0 < u_epsilon < u_1 < u_omega$.
 
 4. *Contract Meet* ($m_1 inter.sq m_2$):
-   The strictest contract (greatest obligation, least permission):
-   $ (l_1, u_1) inter.sq (l_2, u_2) := (l_1 inter.sq_L l_2, u_1 inter.sq_U u_2) $
-   where $l_1 inter.sq_L l = l_1$, $l_0 inter.sq_L l_0 = l_0$; and $u_1 inter.sq_U u_2$ takes the greatest lower bound in $u_0 < u_epsilon < u_1 < u_omega$.
+   $ (l_1, u_1) inter.sq (l_2, u_2) := (l_1 +_L l_2, u_1 inter.sq_U u_2) $
+   where $u_1 inter.sq_U u_2$ takes the greatest lower bound in $u_0 < u_epsilon < u_1 < u_omega$.
 
-5. *Inductive Contract Satisfaction Preorder* ($m_1 sqsubseteq m_2$):
-   Actual usage $m_1 = (l_1, u_1)$ satisfies declared contract $m_2 = (l_2, u_2)$ if and only if there is inductive evidence that it fulfills at least the declared obligation and does not exceed declared permissions:
+5. *Satisfaction Preorder* ($m_1 sqsubseteq m_2$):
    $ (l_1, u_1) sqsubseteq (l_2, u_2) <==> (l_2 <=_L l_1) times (u_1 <=_U u_2) $
-   In particular, $"Bor" sqsubseteq "Aff"$ ($u_epsilon <=_U u_1$) and $"Aff" sqsubseteq "Any"$ ($u_1 <=_U u_omega$), whereas $"Any" sqsubseteq "Aff"$ is uninhabited ($u_omega <=.not_U u_1$).
 
-== Duality of Modalities on Values vs. References
+== References: Deref vs. Replace, Alloc vs. Borrow
 
-The modality lattice serves dual roles on values/closures versus references:
-- On *values and closures* ($v : A$, $A ->_r^m B$), $m = (l, u)$ represents an algebraic *consumption demand*:
-  - Lower bound $l in {l_0, l_1}$ is an *obligation* (the environment must consume the resource at least $l$ times).
-  - Upper bound $u in {u_0, u_epsilon, u_1, u_omega}$ is a *permission* (the environment may access the resource at most $u$ times).
-- On *references* ($"ref"_r^m thin A$), a reference is a coalgebraic *temporal access lens / observer*:
-  - The reference *handle* itself has intrinsic lower obligation $l_0$ (it is droppable at will without cleanup, because the referent remains housed in the host cell).
-  - Upper bound $m$ specifies the aliasing and state-transition protocol:
-    - $"ref"_r^"Aff" thin A$: Exclusive mutable lens ($u_1$). Allows both privileged reading (`!e`) and unitary state replacement (`replace(p, v)`). Cannot be duplicated ($"Lin" + "Lin" = (l_1, u_omega) sqsubseteq.not "Aff"$).
-    - $"ref"_r^"Any" thin A$: Shared read-only lens ($u_omega$). Can be freely aliased and duplicated; allows privileged reading (`!e`) but forbids mutation/replacement.
-    - Freezing an exclusive reference $"ref"_(r_"src")^"Aff" thin A$ into a shared reference $"ref"_(r_"dst")^"Any" thin A$ via `"reborrow"` checks $"Aff" sqsubseteq "Any"$ and scales the source variable's usage by $u_epsilon$ ($u_epsilon dot "Lin" = "Bor"$). By idempotence ($"Bor" + "Bor" = "Bor" sqsubseteq "Aff"$), an exclusive reference may be frozen into multiple concurrent shared references while remaining protected against concurrent mutation ($"Bor" + "Lin" = (l_1, u_omega) sqsubseteq.not "Aff"$).
+- On values/closures ($A ->_r^m B$, $forall_r^m$), $m = (l, u)$ specifies a consumption contract. On references ($"ref"_r^m thin A$), the handle is droppable ($l_0$) and $m$ governs aliasing ($"Aff"$ = exclusive mutable $u_1$, $"Any"$ = shared read-only $u_omega$).
+- *Privileged Dereference* (`!v`): Duplicates referent values ($S -> S times A$), requiring $u_epsilon <=_U "upper"(m_"ref")$ and $u_omega <=_U "upper"("tyMod"(A))$.
+- *Universal Exchange* (`replace(v_1, v_2)`): Unitary tensor exchange ($S times A -> S times A$) requiring *no* droppability or copyability constraints on $A$. Destructive assignment $v_1 := v_2$ derives via discarding the old value (`"lower"("tyMod"(A)) <=_L l_0`).
+- *Standalone Allocation (`ref_r v`) vs. Borrowing (`borrow`)*: `ref_r v` returns a droppable handle (`"lower"("tyMod"(A)) <=_L l_0` required), whereas `borrow` forms a lens to a stack binding whose linear cleanup remains hosted in the binding (`no` droppability restriction on $A$).
 
-=== The Privileged Dereference (`!e`) vs. Universal Replacement (`replace`)
+= Bipartite Protocol Graphs and Lowering
 
-A fundamental asymmetry governs the access operations on references:
-1. *Privileged Dereference* (`!e`):
-   Reading the value through a reference without consuming the reference cell is a *privileged comonoid projection* ($S -> S times A$). It duplicates the underlying value $A$ while leaving the cell intact. Therefore, dereferencing strictly requires the referent type $A$ to be copyable / duplicable:
-   $ u_omega <=_U "upper"("tyMod"(A)) $
-   Types carrying linear ($l_1$) or exclusive affine ($u_1$) modalities (such as unmanaged resources, linear `Box`, or active closures) *cannot* be dereferenced with `!e`.
-2. *Universal State Replacement* (`replace(e_1, e_2)`):
-   Mutating an exclusive reference cell is fundamentally a *unitary tensor exchange* ($S times A -> S times A$):
-   $ "replace" : "ref"_r^"Aff" thin A -> A -> A $
-   It transfers a new value into the cell and extracts the previous value out, maintaining exact 1-in-1-out resource conservation. Because no resource is duplicated or destroyed, `replace` requires *no droppability or copyability constraints on $A$* and works uniformly for arbitrary modalities (including strict linear resources).
-3. *Derived Destructive Assignment* (`e_1 := e_2`):
-   Conventional mutation (`put`) is not a primitive; it is derived as discarding the old value extracted by replacement:
-   $ e_1 := e_2 quad eq.def quad (lambda \_. thin ()) thin ("replace"(e_1, e_2)) $
-   Because the discarded old value is dropped, `e_1 := e_2` is well-typed if and only if the referent is droppable: $"lower"("tyMod"(A)) <=_L l_0$.
+A session/effect protocol is a finite bipartite transition system:
+$ G = (Q_P, Q_D, q_0, Q_(P,"fin"), Q_(D,"fin"), Sigma_"act", delta, Omega, "Payload") $
+where:
+- $Q_P$ and $Q_D$ are disjoint sets of active *Primal* (caller) and *Dual* (handler) states, with initial Primal state $q_0 in Q_P$.
+- $Q_(D,"fin")$ are *Dual terminal exits* returning uniformly to the enclosing `with-alg` caller at *one shared answer type $B_"ret"$* (because `with-alg` does not statically know which starting edge $alpha_0 in Sigma_"act"(q_0)$ Primal takes).
+- $Q_(P,"fin")$ are *Primal terminal exits* returned by `resume` back to a `call/sig` site. Because every `call/sig` statically specifies $(q_P, alpha)$, *Primal terminal types partition per call transition $(q_P, alpha)$* rather than unifying globally across $G$.
+- Active states carry local alphabets $Sigma_"act"(q)$ and payload types $"Payload"(q, alpha)$ with transitions:
+  $ delta : sum_(q_P in Q_P) Sigma_"act"(q_P) -> Q_D union Q_(D,"fin"), quad delta : sum_(q_D in Q_D) Sigma_"act"(q_D) -> Q_P union Q_(P,"fin") $
+- Obligation map $Omega : Q_P union Q_D -> \{"MustCleanup", "Droppable"\}$ marks surface auto-drop availability on both sides.
 
-=== Variable Borrowing vs. Standalone Cell Allocation
+*Entry Interfaces and No-Optic Session Boundary*: A signature defines a pointed polynomial/dialogue schema $(G, q_0)$ rather than a spatial data struct. At module and `Row` boundaries (including dynamic existential packages `(dyn Sigma)`), an algebra exposes only the basepoint entry interface $Sigma_"pass" union.sq Sigma_"act"(q_0)$ (interpreted as a CPS effect algebra $F(X) -> X$, coinciding via linear Yoneda with coalgebraic step interfaces when Dual resumes linearly without jumping to $Q_(D,"fin")$). Once entered, a running protocol admits *no runtime optic* (`"ref"`, `"borrow"`, `"proj-ref"`): intermediate Primal and Dual turns live strictly as linear bipartite continuations (`"cont"_r^m(G, q)`) confined to their delimited scope until reaching termination ($Q_(P,"fin") union Q_(D,"fin")$) or returning to $q_0$.
 
-A fundamental distinction separates variable borrowing from standalone reference allocation:
-1. *Standalone Cell Allocation* (`ref_r e`):
-   Evaluates an expression $e$ and allocates an owned storage cell in region $r$. Because the reference handle carries intrinsic lower obligation $l_0$ and can be dropped without warning, the referent must be droppable ($"lower"("tyMod"(A)) <=_L l_0$) to prevent memory or capability leaks upon handle deallocation.
-2. *Variable Borrowing* (`view` / `lease`):
-   Forms a coalgebraic lens pointing to an existing binding $x : (A, m_x)$ resident in the typing environment $Gamma$. The linear cleanup obligation ($l_1$) remains housed in the host binding on the stack and is *never* transferred to the reference. Consequently, variable borrowing imposes *no droppability restriction on $A$*:
-   - *Exclusive Borrow* (`lease`): Attenuates $x$'s available permission to $u_0$. If $x$ is linear, its effective contract is suspended to $"Dep" = (l_1, u_0)$, preventing any concurrent access while the lens is active.
-   - *Shared Borrow* (`view`): Attenuates $x$'s available permission to $u_epsilon$. If $x$ is linear, its effective contract is suspended to $"Deg" = (l_1, u_epsilon)$, allowing concurrent shared observations while forbidding mutation and moves.
-   - *Deterministic Restoration*: The reference's lifetime is confined to the immediately enclosing application form (region $r$). By inductive type strengthening ($"StrengthenTy"$), no reference tied to region $r$ can outlive the region boundary. When region $r$ exits, the loan expires and $x$ unconditionally recovers its intrinsic contract $"tyMod"(A)$ in the outer continuation.
+== Bridges, Symmetric Unprivileged `#:drop`, and `named let` Encoding
+
+1. *Effects as Cut-Edge Bridges*:
+   Each `[#:effect (op_i A_i) R_i]` on $q_0$ lowers to a cut-edge detour pair $q_0 arrow.r^(op_i : A_i) q_(D, op_i) arrow.r^(op_i"-ret" : R_i) q_0$. Removing the bridge disconnects $q_(D, op_i)$ from the rest of $G$; distinct starting edges may return distinct types $R_i != R_j$ while keeping Primal's `cont` intact at $q_0$. Cut-vertices hold no state (cross-call state resides in outer `let` bindings or store cells).
+2. *Symmetric Unprivileged `#:drop` Bridges*:
+   Teardown carries *zero special privilege* and is symmetric on both sides ($s in \{P, D\}$, peer $macron(s)$):
+   $ q_s arrow.r^("drop" : 1) q_(macron(s),"drop") arrow.r^("drop-ret" : 1) q_(s,"drop-ret") in Q_s union Q_(s,"fin") $
+   - On *Dual* dropping `k`: `"resume"(k, "drop", ())` transfers along `(q_D, "drop")` into Primal's machine-constructed cleanup closure `"dropCln"` over ordinary stack frames, returning `()` along `"drop-ret"` to $q_(D,"drop-ret")$ (`with-alg` exits at $B_"ret"$).
+   - On *Primal* dropping an active `k_P`: `"call/sig"(k_P, "drop", ())` transfers along `(q_P, "drop")` into Dual's unprivileged `on q_(D,"drop")` cleanup handler, returning `()` along `"drop-ret"` to $q_(P,"drop-ret")$.
+   In Core, continuations on both sides are strictly linear when cleanup is required; surface `"Droppable"` scopes desugar by inserting explicit `"drop"` transfers at scope exit.
+3. *Symmetric `#:ret` Self-Loops & Passive `with-alg`*:
+   `#:ret` compiles as synchronous same-node methods (`D_self(q_P)`, `D_dual(q_D)`). Passive algebras inject dictionaries directly into the ambient Row without prompt delimiters.
+4. *`named let` & `letrec` Join-Point Encoding Without Core Loop Primitives*:
+   A surface loop `(let loop ([x init]) body)` (or mutually recursive tail-only `letrec`) with exit paths $E_1, dots, E_m$ and outer loop-carried state `st` elaborates in the calculus using standard `with-alg_0` + `fix` with zero Core loop primitives:
+   - `with-alg_0` binds an abort-only protocol $G_"exit"$ (`exit_k : "Payload"_k -> Q_(D,"fin")` returning unified $B_"ret"$) around `fix loop. lambda_0^("Any") (st, x). ... : bot` (or a tagged multi-entry `fix` dispatch for mutual `letrec` join blocks).
+   - Back-edges / tail jumps invoke `loop (st, next_x) : bot` strictly in tail position without first-class escaping (any iteration-local `borrow_0` has already expired into `B(st)` inside `lambda (st, x)`, never leaking into `fix`'s $u_omega$ scaling), lowering directly to pure basic blocks and enabling standard Rank-1 `let`-generalization across `letrec` call sites.
+   - The $k$-th exit path calls `call/sig(k_0, exit_k, (st, locals_k)) : bot`, transferring `st` into `on exit_k (_k, (st, locals_k)) => E_k` where each $E_k$ consumes or drops outer resources independently without unifying across exit branches.
 
 = Syntax
 
-Types $A, B$ are indexed by region nesting level $r in NN$ and type variable level $n in NN$. The innermost lexical region is $0$; outer enclosing regions have indices $1, 2, dots$.
+Types $A, B$ are classified by representation kinds $kappa ::= "Type" mid "Unsized"$ (with subkinding $"Type" <=_K "Unsized"$) and indexed by region depth $r in NN$ ($0$ = innermost `let` frame):
 
 $
-A, B ::= & a \
-         & | thick 1 \
-         & | thick bot \
+kappa &::= "Type" quad "(statically sized values & pointers)" mid quad "Unsized" quad "(dynamically sized DSTs)" \
+A, B &::= & a quad mid quad 1 quad mid quad bot quad mid quad A times B quad mid quad A + B quad mid quad mu a. thin A \
          & | thick A ->_r^m B \
-         & | thick forall a. thin A \
-         & | thick forall (rho <=_F "bound"). thin A \
-         & | thick forall (m_1 sqsubseteq m_2). thin A \
-         & | thick forall (alpha <= Sigma). thin A \
+         & | thick forall (a :: kappa). thin A quad mid quad forall_r^m (rho <=_F "bound"). thin A \
+         & | thick forall (m_1 sqsubseteq m_2). thin A quad mid quad forall (alpha <= Sigma). thin A \
+         & | thick "algPass"_r^m (Sigma, "id") quad mid quad "algAct"_r^m (G, B_"ret", "id") \
+         & | thick "dyn"(Sigma, B_"ret") \
          & | thick "ref"_r^m thin A \
-         & | thick mu a. thin A \
-         & | thick "tag"_r^m (G, q) \
-         & | thick "cont"_r^m (G, q, B) \
-         & | thick "tag"_r^m (A, B) \
-         & | thick "cont"_r^m (A, B) \
-         & | thick chevron.l ell : A mid rho chevron.r
+         & | thick "cont"_r^m (G, q_P) quad mid quad "cont"_r^m (G, q_D, B_"ret") \
+         & | thick chevron.l ell : (A_"alg", "flag") mid rho chevron.r
 $
 
-The region index $r$ distinguishes *downward* (local) entities from *escaping* entities:
-- $A ->_r^m B$: Function closure tied to region $r$ with usage contract $m$. When $r = 0$, the closure is downward and strictly confined to the local activation; when $r > 0$, it can escape to outer region $r - 1$.
-- $forall (rho <=_F "bound"). thin A$: Bounded region quantification, parameterizing over an inner region $rho$ constrained to outlive at most $"bound"$.
-- $forall (m_1 sqsubseteq m_2). thin A$: Bounded modality quantification, parameterizing over usage/obligation contracts.
-- $forall (alpha <= Sigma). thin A$: Bounded signature quantification, parameterizing over structural signatures with sharing constraints.
-- $"ref"_r^m thin A$: Reference cell allocated in region $r$ with aliasing/mutability modality $m$ ($"Aff"$ for mutable, $"Any"$ for shared).
-- $"tag"_r^m (G, q)$: Delimited handler prompt capability in region $r$, bound to bipartite protocol $G$ at Body state $q in Q_B$.
-- $"cont"_r^m (G, q, B)$: Single-shot delimited continuation tied to region $r$, suspended in Handler state $q in Q_H$ and yielding final answer $B$.
-- $"tag"_r^m (A, B)$ and $"cont"_r^m (A, B)$: Canonical 2-state single-method projections of protocol tags and continuations.
-- $chevron.l ell : A mid rho chevron.r$: Row-polymorphic record or variant field.
+Bare type binders $a$ default to $"Type"$ (`Sized`), while `"dyn"(Sigma, B_"ret") :: "Unsized"` (abbreviated `"dyn"(Sigma)` when passive or answer-polymorphic via $forall b$) and cannot inhabit variable binders (`x : A`), closures, products/sums, or `!v`; pointer constructors such as `"ref"_r^m thin A` accept $A :: "Unsized"$ and produce sized fat pointers of kind `"Type"` (`data_ptr`, `vtable_ptr`). Surface `(opaque ...)` return types elaborate directly as compile-time module/monomorphization abstractions over concrete singleton/algebra types (RPIT style, requiring no runtime existential `pack`/`unpack` terms).
 
-== Bipartite Protocol Graphs ($G$)
+Both protocol sides share one bipartite continuation family: `"cont"_r^m(G, q_P)` is Primal's prompt-entry continuation into the enclosing algebra (independent of $B_"ret"$), while `"cont"_r^m(G, q_D, B_"ret")` is Dual's resumption continuation carrying answer type $B_"ret"$ (`"cont"_r^m(A, B)` abbreviates the 2-state $G_2$ projection).
 
-A bipartite session protocol is defined by a 6-tuple $G = (Q_B, Q_H, q_0, Sigma_"act", delta, Omega)$:
-1. *Bipartite Disjoint States*: $Q_B$ is a finite set of Body states and $Q_H$ is a finite set of Handler states, with $Q_B inter Q_H = emptyset$.
-2. *Initial State*: $q_0 in Q_B$ is the designated entry state for the body.
-3. *State-Scoped Action Alphabets*: For each state $q in Q_B union Q_H$, $Sigma_"act"(q)$ denotes the finite set of valid outgoing action labels available in state $q$. Each action $alpha in Sigma_"act"(q)$ carries a payload type $"Payload"(q, alpha)$.
-4. *Alternating Transition Function*:
-   $ delta : (forall q in Q_B, alpha in Sigma_"act"(q). thin Q_H) union (forall q in Q_H, beta in Sigma_"act"(q). thin Q_B) $
-   Every action performed by the Body ($alpha in Sigma_"act"(q_B)$) transitions deterministically to a Handler state $delta(q_B, alpha) in Q_H$. Conversely, every resumption performed by the Handler ($beta in Sigma_"act"(q_H)$) transitions deterministically back to a Body state $delta(q_H, beta) in Q_B$.
-5. *Terminal Droppability & Cleanup Predicate*:
-   $ Omega : (Q_B union Q_H) -> {"Droppable", "MustCleanup"} $
-   When $Omega(q) = "MustCleanup"$, a continuation suspended at state $q$ has an intrinsic lower obligation $l_1$, requiring execution of an explicit cleanup path before deallocation. When $Omega(q) = "Droppable"$, the slice carries lower obligation $l_0$ and can be safely dropped without leak.
-6. *Canonical 2-State Projection*:
-   The conventional scalar delimited effect tag $"tag"_r^m (A, B)$ corresponds to the minimal bipartite graph $G_2$ with $Q_B = {q_0}$, $Q_H = {q_1}$, $Sigma_"act"(q_0) = {"op"}$, $Sigma_"act"(q_1) = {"resume"}$, $"Payload"(q_0, "op") = A$, and $"Payload"(q_1, "resume") = B$.
+== Intrinsic Type Modalities
 
-== Region Ordering, Top Region, and Type Well-Formedness
-
-Regions form an inductive lifetime preorder $i <=_F j$, witnessing that region $j$ outlives (has lifetime $>=_F$) region $i$.
-- *Top Region* ($"topReg"$): The outermost region $"topReg" in "Fin"(r + 1)$ represents the non-exiting static lifetime. By theorem $"topRegion-outlives"$, every region $i$ satisfies $i <=_F "topReg"$.
-- *Unconstrained Quantification*: Plain region abstraction is the special case bounded by top: $forall rho. thin A quad eq.def quad forall (rho <=_F "topReg"). thin A$.
-- *Type Well-Formedness*: The inductive predicate $"WfAt"(r, A)$ witnesses that every region index $r'$ occurring anywhere in $A$ satisfies $r <=_F r'$. In particular, $"WfAt"(0, A)$ holds unconditionally for all types (`wfAt-fzero`), and $"WfAt"(r, forall (rho <=_F "bound"). thin A)$ requires $r <=_F "bound"$.
-
-== Intrinsic Modalities
-
-Concrete types carry intrinsic modalities $"tyMod"(A)$ indicating their substructural constraints:
 $
-"tyMod"(A ->_r^m B) &= m \
-"tyMod"("ref"_r^m thin A) &= m \
-"tyMod"("tag"_r^m (G, q)) &= m \
-"tyMod"("cont"_r^m (G, q, B)) &= m \
-"tyMod"("tag"_r^m (A, B)) &= m \
-"tyMod"("cont"_r^m (A, B)) &= m \
-"tyMod"(A) &= "Any" quad "(for all other types)"
+"tyMod"(a) &= "boundMod"(Delta, a) quad "(defaults to Lin when unconstrained)" \
+"tyMod"(1) &= "tyMod"(bot) = "Any" \
+"tyMod"(A times B) &= "tyMod"(A + B) = "tyMod"(A) inter.sq "tyMod"(B) \
+"tyMod"(forall a. thin A) &= "tyMod"(forall (m_1 sqsubseteq m_2). thin A) = "tyMod"(forall (alpha <= Sigma). thin A) = "tyMod"(mu a. thin A) = "tyMod"(A) \
+"tyMod"(A ->_r^m B) &= "tyMod"(forall_r^m (rho <=_F "bound"). thin A) = m \
+"tyMod"("algPass"_r^m (Sigma, "id")) &= "tyMod"("algAct"_r^m (G, B_"ret", "id")) = m \
+"tyMod"("ref"_r^m thin A) &= "tyMod"("cont"_r^m (G, q_P)) = "tyMod"("cont"_r^m (G, q_D, B_"ret")) = m
 $
+Surface function pointers `(fn ...)` ($r = "topReg"$, $m = "Any"$, empty captures) and elaborated closures/built-in `Fn` signatures lower uniformly into Core arrows $A ->_r^m B$ and passive nominal algebras `"algPass"_r^m` (keeping Core calculus free of `Fn`-specific primitives). Nominal `define-type #:mod m` declarations may restrict `tyMod` ($m sqsubseteq "tyMod"_"struct"$ on transparent ADTs, or override `tyMod` directly on `#:opaque` ADTs inside `unsafe` boundaries such as `Vec` or `Uninit`).
 
-== Inductive Type Strengthening
+== Inductive Type Strengthening ($"StrengthenTy"$)
 
-When leaving lexical region $0$, the inductive relation $"StrengthenTy"(B_"body", B)$ witnesses that $B_"body"$ contains no references to the deallocated region $0$, lowering all outer region indices by $1$ ($r + 1 |-> r$):
+Exiting a `let` or local `borrow_0` frame strengthens its result type from region `0`, rejecting `r = 0` pointers, closures, capturing algebra values, and downward protocol continuations while shifting outer indices $r + 1 |-> r$:
+
 $
 "StrengthenTy"(a, a) quad "StrengthenTy"(1, 1) quad "StrengthenTy"(bot, bot) \
+frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"(A times B, A' times B')) quad
+frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"(A + B, A' + B')) \
+frac("StrengthenTy"(A, A'), "StrengthenTy"(mu a. thin A, mu a. thin A')) quad
+frac("StrengthenTy"(A, A'), "StrengthenTy"(forall a. thin A, forall a. thin A')) \
 frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"(A ->_(r+1)^m B, A' ->_r^m B')) quad
-frac("StrengthenTy"(A, A'), "StrengthenTy"("ref"_(r+1)^m thin A, "ref"_r^m thin A')) \
-frac("StrengthenTy"(B, B'), "StrengthenTy"("cont"_(r+1)^m (G, q, B), "cont"_r^m (G, q, B'))) quad
-"StrengthenTy"("tag"_(r+1)^m (G, q), "tag"_r^m (G, q)) \
-frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"("cont"_(r+1)^m (A, B), "cont"_r^m (A', B'))) quad
-frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"("tag"_(r+1)^m (A, B), "tag"_r^m (A', B')))
-$
-No constructor exists for region index $0$ ($A ->_0^m B$, $"ref"_0^m thin A$, $"cont"_0^m (G, q, B)$, $"tag"_0^m (G, q)$), so local resources are statically impossible to strengthen into an outer scope.
-
-== Terms
-
-$
-e ::= & x \
-      & | thick () \
-      & | thick lambda x. thin e \
-      & | thick e thin e' \
-      & | thick Lambda a. thin e \
-      & | thick e thin A \
-      & | thick Lambda (rho <=_F "bound"). thin e \
-      & | thick e thin ["reg"] \
-      & | thick Lambda (m_1 sqsubseteq m_2). thin e \
-      & | thick e thin [m] \
-      & | thick Lambda (alpha <= Sigma). thin e \
-      & | thick e thin [A] \
-      & | thick "ref"_r thin e \
-      & | thick "borrow"_r^m thin x \
-      & | thick !e \
-      & | thick "replace"(e_1, e_2) \
-      & | thick "reborrow"_r^m thin e \
-      & | thick "region" thin e \
-      & | thick "handle"_r^(m_"tg", m_k) (tg : G "at" q_0 "in" b) { "on" q_H (k, y) => h_(q_H) } \
-      & | thick "handle"_r^m (tg "in" b) { (k, y) => h } \
-      & | thick "perform"(tg, alpha, a) { y => e_"res" } | e_"cln" \
-      & | thick "perform"(tg, a) { y => e_"res" } | e_"cln" \
-      & | thick "resume"(k, beta, v) \
-      & | thick "resume"(k, v) \
-      & | thick "cleanup"(k) \
-      & | thick "fix" thin e \
-      & | thick "absurd" thin e \
-      & | thick (e : A) \
-      & | thick "roll" thin e \
-      & | thick "unroll" thin e
+frac("StrengthenTy"(A, A') quad "shift"_F("b", "b'"), "StrengthenTy"(forall_(r+1)^m (rho <=_F "b"). thin A, forall_r^m (rho <=_F "b'"). thin A')) \
+"StrengthenTy"("algPass"_(r+1)^m (Sigma, "id"), "algPass"_r^m (Sigma, "id")) quad
+frac("StrengthenTy"(B, B'), "StrengthenTy"("algAct"_(r+1)^m (G, B, "id"), "algAct"_r^m (G, B', "id"))) \
+frac("StrengthenTy"(A, A'), "StrengthenTy"("ref"_(r+1)^m thin A, "ref"_r^m thin A')) quad
+"StrengthenTy"("cont"_(r+1)^m (G, q_P), "cont"_r^m (G, q_P)) \
+frac("StrengthenTy"(B, B'), "StrengthenTy"("cont"_(r+1)^m (G, q_D, B), "cont"_r^m (G, q_D, B')))
 $
 
-In the bipartite handler construct $"handle"_r^(m_"tg", m_k) (tg : G "at" q_0 "in" b) { "on" q_H (k, y) => h_(q_H) }$, the modalities and region annotations are explicitly decoupled:
-- $m_"tg"$: Capability modality of the prompt tag $tg$, which may be unrestricted ($u_omega$) to permit multiple effect invocations across the lifetime of the body.
-- $m_k$: Modality of the captured continuation $k$, strictly bounded by $"upper"(m_k) <=_U u_1$ ($"Lin"$ or $"Aff"$) to enforce single-shot anti-reentrancy.
-- $r in NN$: Scoping level of the captured continuation. When $r = 0$, $k$ is downward and confined to the current frame; when $r > 0$, $k$ is an escaping continuation targeting outer region $r - 1$.
-- For each handler state $q_H in Q_H$, the handler defines a clause $(k, y) => h_(q_H)$ processing the action payload $y$ and continuation $k$.
+We write $"WfAt"(r, A)$ when $A$ passes $r$ consecutive applications of $"StrengthenTy"$, and $"shift"_R(-)$ for the $+1$ region-index lifting.
 
-The reborrow construct $"reborrow"_r^m thin e$ narrows the region scope of a reference or continuation to an inner/shorter target region $r <=_F r_"src"$ and degrades its modality ($m_"src" sqsubseteq m$). By representing lifetime narrowing and reference freezing explicitly as a syntactic coercion with identity erasure ($|"reborrow"_r^m thin e| = |e|$), `irinquia` avoids global structural subtyping ($A <= B$), eliminating the undecidability and unsoundness pitfalls of higher-ranked quantification combined with subtyping.
+== ANF Terms (`Val` and `Expr`)
 
-= Downward vs. Escaping Continuations and Closures
+$
+v ::= & x mid () mid ell_r^(i, pi) \
+      & | thick lambda_r^m x. thin e mid Lambda (a :: kappa). thin e mid Lambda_r^m (rho <=_F "bound"). thin e \
+      & | thick Lambda (m_1 sqsubseteq m_2). thin e mid Lambda (alpha <= Sigma). thin e \
+      & | thick "algPass"_r^m \{ f_i = v_i \} mid "algAct"_r^m (G, B_"ret") \{ "on" q_D (k, y) => h_(q_D) \} \
+      & | thick (v_1, v_2) mid "inl"(v) mid "inr"(v) mid "roll"(v) \
+e ::= & v mid v_1 thin v_2 mid v thin [A] mid v thin ["reg"] mid v thin [m] mid v thin [A_"alg"] \
+      & | thick "let" thin x = e_1 "in" e_2 \
+      & | thick "borrow"_r^m (x) "as" p "in" e mid "end-reg"_k(e) \
+      & | thick "ref"_r thin v mid !v mid "replace"(v_1, v_2) mid "reborrow"_r^m thin v mid "to-dyn"_Sigma(v) \
+      & | thick "proj-ref"_i(v) mid "split-ref"(v, r_1, r_2 => e) mid "case-ref"(v, r_1 => e_1, r_2 => e_2) \
+      & | thick "split"(v, x_1, x_2 => e) mid "case"(v, x_1 => e_1, x_2 => e_2) mid "unroll"(v, x => e) \
+      & | thick "guard"(v_c, e) mid "with-alg"_r(v_"alg") "in" e mid "with-alg"_r(e_"alg") "in" e \
+      & | thick "call/sig"(v_k, alpha, v) \{ beta(y, k') => e_beta mid q_(P,"fin")(y) => e_"fin" \} \
+      & | thick "resume"(v_k, beta, v) mid "fix" thin f. thin v mid "absurd" thin v
+$
 
-The calculus enforces a strict mathematical duality between downward and escaping control entities:
+Inline prompt-sharing handlers $e_"alg"$ retain the existing `algAct` syntax with direct prompt binder `k_0`:
+$ e_"alg" ::= "algAct"^(m_0, "Lin") (k_0 : G "at" q_0) \{ "on" q_D (k, y) => h_(q_D) \} $
+where any droppable cleanup state $q_(D,"drop") in Q_D^"res"$ is simply an ordinary Dual node binding `k` and returning `()` along `"drop-ret"`, while first-class algebra values `v` (`"algPass"`, `"algAct"_r^m`, or `Lambda`-abstracted functors) close over their captures via `"closeUsage"` before being installed by `"with-alg"_r(v_"alg")` or coerced via `"to-dyn"_Sigma(v)`.
 
-#table(
-  columns: (1.5fr, 2fr, 2fr),
-  align: (left, left, left),
-  stroke: 0.5pt + luma(180),
-  fill: (x, y) => if y == 0 { luma(240) } else { none },
-  [*Property*], [*Downward Entity ($r = 0$)*], [*Escaping Entity ($r > 0$)*],
-  [Types], [$A ->_0^m B$, thin $"cont"_0^m (A, B)$], [$A ->_r^m B$, thin $"cont"_r^m (A, B)$],
-  [Region Boundary], [Strictly confined ($"StrengthenTy"$ uninhabited)], [Can cross ($"StrengthenTy" : r |-> r - 1$)],
-  [Local Borrows], [Allowed to borrow local $"ref"_0^m$], [Forbidden from capturing $"ref"_(< r)^m$],
-  [Capture Check], [Vacuously satisfied (`cwf-fzero`)], [$"CapturesWf"(r, Gamma, U)$],
-  [Execution Model], [In-place on current activation frame], [Reified first-class stack slice],
-  [Use Cases], [Local control, scoped effects, RAII], [Coroutines, async/await, schedulers]
-)
+= Stratified Constraint Environment
 
-== Memory Safety of Escaping Continuations
-
-In standard region calculi, reified continuations pose a notorious memory-safety risk: if a continuation outlives its creating stack frame, pointers to local variables within the captured stack slice may dangle. `irinquia` avoids this without runtime memory relocation via three structural invariants:
-1. *Self-Contained Stack Slices*: The delimited stack slice $E_"slice"$ captured between `perform` and its prompt is a closed activation fragment. All intra-slice references point to frames contained entirely within $E_"slice"$ and remain valid throughout the continuation's existence.
-2. *Lexical Well-Formedness (Outside-in)*: Outer frames cannot hold references pointing into inner frames, preventing the rest of the stack from dangling when an effect is performed.
-3. *Capture Outlives Invariant (Inside-out)*: For an escaping continuation declared at region $r$, rule `t-handle` requires $"CapturesWf"(r, "shift"_R (Gamma), U_h)$. Any variable captured from outside the slice must outlive target region $r$, statically preventing the continuation from retaining pointers to intermediate deallocated frames.
-
-== Symmetric Cleanup and Anti-Reentrancy
-
-Every continuation carries a substructural contract bound by $"upper"(m) <=_U u_1$ ($"Lin"$ or $"Aff"$).
-- Multi-shot reentrancy is statically prohibited, preventing mutable state race conditions and store corruption.
-- If an escaping or downward continuation is discarded along an affine path, `"cleanup"(k)` evaluates the registered cleanup branch $e_"cln"$, reclaiming resources without memory or linear capability leaks.
-
-= Stratified Constraint System & Deterministic Entailment
-
-To guarantee predictable, ultra-fast compilation ($O(1)$ and linear-time checks) without runtime overhead, `irinquia` completely eliminates open global trait-solving, Prolog-style backtracking, and Horn-clause engines. Instead, generic type constraints are stratified into four orthogonal, syntax-directed algebraic structures:
-
-$ Delta ::= (Delta_alpha, Delta_r, Delta_m, Delta_Sigma) $
-
-1. *Type Variable Context ($Delta_alpha$)*: Unconstrained universal type parameters.
-2. *Region Bound Context ($Delta_r$)*: Outliving relations $rho <=_F "bound"$ among lexical regions.
-3. *Modality Bound Context ($Delta_m$)*: Order-theoretic inequalities $m_1 sqsubseteq m_2$ over the product lattice $"Lower" times "Upper"$.
-4. *Signature Context ($Delta_Sigma$)*: Bounded signature assertions $alpha <= Sigma$ equipped with explicit type-sharing constraints ($Sigma "with type" beta = tau$).
-
-== Entailment Relations
+Constraints live in $Delta = (Delta_F, Delta_r, Delta_m, Delta_Sigma)$:
 
 #table(
   columns: (1.5fr, 2fr, 1.5fr, 2fr),
@@ -298,346 +219,296 @@ $ Delta ::= (Delta_alpha, Delta_r, Delta_m, Delta_Sigma) $
   stroke: 0.5pt + luma(180),
   fill: (x, y) => if y == 0 { luma(240) } else { none },
   [*Category*], [*Judgement Form*], [*Complexity*], [*Decision Procedure*],
-  [Modality Lattice], [$Delta tack.rr m_1 sqsubseteq m_2$], [$O(1)$], [Bitwise product-lattice comparison ($l_2 <=_L l_1 and u_1 <=_U u_2$)],
-  [Region Outliving], [$Delta tack.rr r_"src" <=_F r_"dst"$], [$O(1)$], [Scalar lexical nesting depth comparison ($r_"src" >= r_"dst"$ in $NN$)],
-  [Row Unification], [$Delta tack.rr rho_1 equiv rho_2$], [$O(|rho|)$], [First-order Rémy-flag term unification with absence flags],
-  [Signature Sharing], [$Delta tack.rr X <= Sigma "with type" alpha = tau$], [$O(n alpha(n))$], [Disjoint-set Union-Find equivalence class normalization]
+  [Representation Kind], [$Delta tack.rr A :: kappa$], [$O(|A|)$], [Structural kinding with $"Type" <=_K "Unsized"$],
+  [Modality Lattice], [$Delta tack.rr m_1 sqsubseteq m_2$], [$O(1)$], [Product comparison ($l_2 <=_L l_1 and u_1 <=_U u_2$)],
+  [Region Inclusion], [$Delta tack.rr r_"in" <=_F r_"out"$], [$O(1)$], [Lexical `let`-nesting depth comparison ($r_"in" <= r_"out"$ in $NN$)],
+  [Row Unification], [$Delta tack.rr rho_1 equiv rho_2$], [$O(|rho|)$], [Sorted first-order Rémy-flag term unification],
+  [Signature Sharing], [$Delta tack.rr X <= Sigma "with type" alpha = tau$], [$O(n alpha(n))$], [Disjoint-set Union-Find equivalence normalization]
 )
 
-=== 1. Modality Lattice Entailment ($Delta tack.rr m_1 sqsubseteq m_2$)
-Modality constraints verify that actual resource obligations and permissions satisfy declared contracts. Because the lattice $"Lower" times "Upper"$ forms a complete 8-element product lattice ($2 times 4 = 8$), entailment is verified in a single CPU cycle via bitwise masking:
+Inner `with-alg` bindings for an already active monomorphic key $ell = (Sigma, tau_1, dots, tau_n)$ suspend the outer entry to `"Dep"` inside the inner scope:
+$ rho_"inner" = chevron.l ell |-> (A_"new", "active") mid rho_"outer"[ell |-> "Dep"] chevron.r $
+
+= Static Semantics
+
+== Contexts, Borrow Provenance, and Usage Tuples $(U, K, B, C)$
+
 $
-(l_1, u_1) sqsubseteq (l_2, u_2) quad <==> quad (l_2 <=_L l_1) times (u_1 <=_U u_2)
+Gamma &::= dot mid Gamma, x : (A, m, L) \
+L     &::= emptyset mid L union \{(r, u_"ref")\} quad (r in NN, thin u_"ref" in \{u_epsilon, u_1\})
 $
-There is no variable unification or recursive search across modality variables.
 
-=== 2. Region Outliving Entailment ($Delta tack.rr r_"src" <=_F r_"dst"$)
-Regions represent lexical stack frames. A source region $r_"src"$ outlives target region $r_"dst"$ ($r_"dst" <=_F r_"src"$) if $r_"src"$ is at an equal or shallower lexical depth than $r_"dst"$. In the formal calculus, lexical nesting levels are represented by natural numbers $r in NN$, turning outliving checks into trivial scalar integer comparisons.
-
-=== 3. Row Equivalence and Disjointness ($Delta tack.rr rho_1 equiv rho_2$)
-Record, variant, and effect rows are modeled via Rémy flag types:
+Here $m$ is $x$'s host modality contract and $L$ records the active borrow provenance pairs $(r, u_"ref")$ suspending $x$ (shared vs. exclusive, tagged by the target region depth $r$ holding each loan). Define $x$'s effective accessible modality in $Gamma$ as:
 $
-rho ::= emptyset | chevron.l ell : Phi mid rho' chevron.r quad "where" quad Phi ::= "Present"(A) | "Absent" | phi
+"effMod"(m, emptyset) = m, quad
+"effMod"(m, L) = cases(
+  ("lower"(m), u_0) & "if" exists (r, u_1) in L,
+  ("lower"(m), "upper"(m) inter.sq_U u_epsilon) & "otherwise"
+)
 $
-Row disjointness ($rho_1 tilde rho_2$) requires that every label $ell$ present in $rho_1$ is marked $"Absent"$ in $rho_2$. Unification between two rows $rho_1$ and $rho_2$ proceeds by deterministic first-order syntactic term matching on label names. Commutativity of labels is handled via canonical sorted order, avoiding combinatorial search or backtracking.
+Lexical lifting `"shift"_R(-)` increments every region depth in types $A$ as well as every borrow depth $(r, u_"ref") |-> (r + 1, u_"ref")$ in $L$.
 
-=== 4. Signatures, Algebras, and Type Sharing Constraints
-Instead of Rust-style ad-hoc traits with open-world instance resolution, `irinquia` adopts Universal Algebra and ML-style modules:
-- *Signatures ($Sigma$)*: Specifications declaring abstract sort members and typed operations:
-  $ Sigma = { "type" alpha, "val" f : alpha ->_r^m alpha } $
-- *Algebras ($A$)*: Concrete implementations providing models for a signature.
-- *Associated Type Equations (Sharing Constraints)*:
-  In signatures with associated types, constraints of the form `where Item = T` are formalized as definitional type-sharing equations ($Sigma "with type" "Item" = T$). Type checking normalizes these equations into congruence classes using a standard disjoint-set (Union-Find) algorithm:
-  $ "Find"(X."Item") equiv "Find"(T) $
-Because sharing equations are definitional identities rather than relational predicates, type inference never backtracks and cannot diverge.
+Every value or expression judgment produces a tuple $Omega_u = (U, K, B, C)$:
+- *$U : "dom"(Gamma) -> "Mod"$*: Net consumption (moves, linear calls, escaping closures).
+- *$K : "dom"(Gamma) -> NN -> "Upper"$*: Active borrow pressure and confined closures indexed by lexical `let`-region depth $r in NN$. Write $"Kflat"(K)(z) := sum_(r >= 0) K(z, r)$ using $+_U$.
+- *$B : "dom"(Gamma) -> "Upper"$*: Completed synchronous borrows.
+- *$C = (C_"may", C_"must") in cal(P)(NN) times cal(P)(NN)$*: Outer region depths severed along normal-returning execution paths via `"end-reg"_k` (`C_may` tracks *may*-cut regions for merge safety; `C_must` tracks *must*-cut regions for releasing outer borrow demands). For pure values, $C = (emptyset, emptyset)$; for divergent `bot` expressions (`absurd`, `resume`), $C = (emptyset, NN)$.
 
-= Inductive Typing Relation
+=== Usage Operations
 
-Typing contexts assign each variable a type and a declared modality contract:
-$ Gamma ::= emptyset | Gamma, x : (A, m) $
+1. *Binder Check*: $"Check"(x, m, U, K) := (U(x) + (l_0, "Kflat"(K)(x))) sqsubseteq m$.
+2. *Ordered Sequential Composition* ($Omega_1 ;_Gamma Omega_2$):
+   When $e_1$ runs before $e_2$, completed borrows $B_1$ expire before $e_2$, whereas any prior move/capture conflicts with a subsequent synchronous borrow ($B_2(z) != u_0$), and any region depth $k in C_("may", 1)$ forbids $e_2$ from touching any binding whose type mentions region depth $<= k$:
+   $
+   (U_1, K_1, B_1, C_1) ;_Gamma (U_2, K_2, B_2, C_2) &:= (U_1 + U_2, K_1 + K_2, B_1 union.sq_U B_2, (C_("may",1) union C_("may",2), C_("must",1) union C_("must",2))) \
+   "guarded by" quad & forall z in "dom"(Gamma). thin B_2(z) != u_0 ==> ("upper"(U_1(z)) +_U "Kflat"(K_1)(z) +_U B_2(z)) <=_U "upper"(m_z) \
+   & forall k in C_("may",1), thin z in "dom"(Gamma). thin not "WfAt"(k + 1, A_z) ==> U_2(z) = "Zero" and "Kflat"(K_2)(z) = u_0 and B_2(z) = u_0
+   $
+   *(We write $Omega_1 ; Omega_2$ when $Gamma$ is clear.)*
+3. *Branching Join* ($(U_1, K_1, B_1, C_1) union.sq (U_2, K_2, B_2, C_2)$):
+   $ (U_1 union.sq U_2, K_1 +_"max" K_2, B_1 union.sq_U B_2, (C_("may",1) union C_("may",2), C_("must",1) inter C_("must",2))) $
+4. *Closure Sealing* ($"closeUsage"(r, m, U, K, B)$):
+   Folds all delayed body borrows $B$ and inner region captures $k <= r$ into live demands at region $r$:
+   $
+   U' &= m dot U, quad B' = 0 \
+   K'(z, k) &= cases("upper"(m) dot_U (B(z) +_U sum_(i <= r) K(z, i)) & "if" k = r, 0 & "if" k < r, "upper"(m) dot_U K(z, k) & "if" k > r)
+   $
+   requiring $"CapturesWf"(r, Gamma, U', K')$, i.e., $"WfAt"(r, A_z)$ whenever $U'(z) != "Zero"$ or $"Kflat"(K')(z) != u_0$.
+5. *Region Exit Shift* ($"shiftUsage"(U, K, B, C)$):
+   $ U' = U, quad K'(z, k) = K(z, k + 1), quad B'(z) = B(z) union.sq_U K(z, 0), quad "shiftCut"(C_"may", C_"must") = (\{k - 1 mid k in C_"may", thin k > 0\}, \{k - 1 mid k in C_"must", thin k > 0\}) $
+6. *Vacuous Divergence* ($"vac"(U)(z) := (l_1, "upper"(U(z)))$).
 
-The inductive typing judgment $Gamma tack.r e : A tack.l U$ relates a context $Gamma$, term $e$, type $A$, and usage vector $U in "Mod"^k$ via explicit evidence:
+== Value Typing ($Delta; Gamma tack.r_v v : A tack.l (U, K, B)$)
 
-#rule($x_i : (A_i, m_i) in Gamma$,
-      $Gamma tack.r x_i : A_i tack.l "oneHot"(i, "Lin")$,
-      label: "t-var")
+*(Values embed into expressions with $C = (emptyset, emptyset)$ via a silent `Val`-to-`Expr` inclusion.)*
 
-#rule($$,
-      $Gamma tack.r () : 1 tack.l vec(0)$,
-      label: "t-unit")
+#rule($x : (A, m, L) in Gamma quad u_1 <=_U "upper"("effMod"(m, L))$,
+      $Delta; Gamma tack.r_v x : A tack.l ({x |-> "Lin"}, 0, 0)$,
+      label: "v-var")
 
-#rule($m_"arg" = "tyMod"(A) inter.sq m quad Gamma, x : (A, m_"arg") tack.r e : B tack.l (u, U_"body") quad u sqsubseteq m_"arg" \ "WfAt"(r, A) quad "WfAt"(r, B) quad "CapturesWf"(r, Gamma, U_"body")$,
-      $Gamma tack.r lambda x. thin e : A ->_r^m B tack.l "upper"(m) dot U_"body"$,
-      label: "t-lam")
+#rule($ $,
+      $Delta; Gamma tack.r_v () : 1 tack.l (0, 0, 0)$,
+      label: "v-unit")
 
-#rule($Gamma tack.r e_1 : A ->_r^m B tack.l U_1 quad Gamma tack.r e_2 : A tack.l U_2$,
-      $Gamma tack.r e_1 thin e_2 : B tack.l U_1 + U_2$,
+#rule($Delta; Gamma tack.r v_1 : A tack.l (U_1, K_1, B_1, (emptyset, \_)) quad Delta; Gamma tack.r v_2 : B tack.l (U_2, K_2, B_2, (emptyset, \_)) quad "compat"$,
+      $Delta; Gamma tack.r_v (v_1, v_2) : A times B tack.l ((U_1, K_1, B_1) ; (U_2, K_2, B_2))$,
+      label: "v-pair")
+
+#rule($Delta; Gamma tack.r v : A_i tack.l (U, K, B, C) quad i in \{1, 2\}$,
+      $Delta; Gamma tack.r_v "in"_i(v) : A_1 + A_2 tack.l (U, K, B)$,
+      label: "v-inj")
+
+#rule($Delta; Gamma tack.r v : A[a := mu a. thin A] tack.l (U, K, B, C)$,
+      $Delta; Gamma tack.r_v "roll"(v) : mu a. thin A tack.l (U, K, B)$,
+      label: "v-roll")
+
+#rule($m_"arg" = "tyMod"(A) inter.sq m quad Delta tack.rr A :: "Type" quad Delta; Gamma, x : (A, m_"arg", emptyset) tack.r e : B tack.l (U, K, B_"b", (emptyset, \_)) \ "Check"(x, m_"arg", U, K) \ (U', K', 0) = "closeUsage"(r, m, U without x, K without x, B_"b" without x) \ "WfAt"(r, A) quad "WfAt"(r, B) quad "CapturesWf"(r, Gamma, U', K')$,
+      $Delta; Gamma tack.r_v lambda_r^m x. thin e : A ->_r^m B tack.l (U', K', 0)$,
+      label: "v-lam")
+
+#rule($Delta, rho <=_F "bound"; Gamma tack.r e : A tack.l (U, K, B, (emptyset, \_)) \ (U', K', 0) = "closeUsage"(r, m, U, K, B) quad "WfAt"(r, forall_r^m (rho <=_F "bound"). thin A) quad "CapturesWf"(r, Gamma, U', K')$,
+      $Delta; Gamma tack.r_v Lambda_r^m (rho <=_F "bound"). thin e : forall_r^m (rho <=_F "bound"). thin A tack.l (U', K', 0)$,
+      label: "v-rlam")
+
+#rule($Delta, a :: kappa; Gamma tack.r e : A tack.l (U, K, B, C) quad C_"may" = emptyset$,
+      $Delta; Gamma tack.r_v Lambda (a :: kappa). thin e : forall (a :: kappa). thin A tack.l (U, K, B)$,
+      label: "v-tlam")
+
+#rule($Delta, m_1 sqsubseteq m_2; Gamma tack.r e : A tack.l (U, K, B, C) quad C_"may" = emptyset$,
+      $Delta; Gamma tack.r_v Lambda (m_1 sqsubseteq m_2). thin e : forall (m_1 sqsubseteq m_2). thin A tack.l (U, K, B)$,
+      label: "v-mlam")
+
+#rule($Delta, alpha <= Sigma; Gamma tack.r e : A tack.l (U, K, B, C) quad C_"may" = emptyset$,
+      $Delta; Gamma tack.r_v Lambda (alpha <= Sigma). thin e : forall (alpha <= Sigma). thin A tack.l (U, K, B)$,
+      label: "v-siglam")
+
+#rule($forall f_i in Sigma_"pass". thin Delta; Gamma tack.r_v v_i : "SigField"(Sigma, f_i) tack.l (U_i, K_i, 0) \ (U', K', 0) = "closeUsage"(r, m, sum_i U_i, sum_i K_i, 0) quad "CapturesWf"(r, Gamma, U', K')$,
+      $Delta; Gamma tack.r_v "algPass"_r^m \{ f_i = v_i \} : "algPass"_r^m (Sigma, "id") tack.l (U', K', 0)$,
+      label: "v-alg-pass")
+
+#rule($forall q_D in Q_D. thin Delta; "shift"_R(Gamma), k : ("cont"_0^"Lin"(G, q_D, "shift"_R B_"ret"), "Lin", emptyset), y : ("Payload"_"in"(q_D), m_y, emptyset) tack.r h_(q_D) : "shift"_R B_"ret" tack.l (U_(q_D), K_(q_D), B_(q_D), C_(q_D)) \ (q_D in Q_D^"res" ==> C_(q_D,"may") = emptyset) quad "Check"(k, "Lin", U_(q_D), K_(q_D)) \ (U_"Dual", K_"Dual", B_"Dual") = "combineDual"(G, m_0, \{(U_(q_D), K_(q_D), B_(q_D)) without \{k, y\}\}) \ (U', K', 0) = "closeUsage"(r, m_0, U_"Dual", K_"Dual", B_"Dual") quad "WfAt"(r, B_"ret") quad "CapturesWf"(r, Gamma, U', K')$,
+      $Delta; Gamma tack.r_v "algAct"_r^(m_0) (G, B_"ret") \{ "on" q_D (k, y) => h_(q_D) \} : "algAct"_r^(m_0) (G, B_"ret", "id") tack.l (U', K', 0)$,
+      label: "v-alg-act")
+
+== Expression Typing ($Delta; Gamma tack.r e : A tack.l (U, K, B, C)$)
+
+=== Applications, `let`-Regions, Pattern Elims, and `fix`
+
+#rule($Delta; Gamma tack.r_v v_1 : A ->_r^m B tack.l Omega_1 quad Delta; Gamma tack.r_v v_2 : A tack.l Omega_2 quad u_1 <=_U "upper"(m)$,
+      $Delta; Gamma tack.r v_1 thin v_2 : B tack.l (Omega_1 ; Omega_2)$,
       label: "t-app")
 
-#rule($"shift"_T (Gamma) tack.r e : B tack.l U$,
-      $Gamma tack.r Lambda a. thin e : forall a. thin B tack.l U$,
-      label: "t-tlam")
-
-#rule($Gamma tack.r e : forall a. thin B tack.l U$,
-      $Gamma tack.r e thin A : B[A/a] tack.l U$,
-      label: "t-tapp")
-
-#rule($"shift"_R (Gamma) tack.r e : A tack.l U$,
-      $Gamma tack.r Lambda (rho <=_F "bound"). thin e : forall (rho <=_F "bound"). thin A tack.l U$,
-      label: "t-rlam")
-
-#rule($Gamma tack.r e : forall (rho <=_F "bound"). thin B tack.l U quad "reg" <=_F "bound"$,
-      $Gamma tack.r e thin ["reg"] : B["reg" / rho] tack.l U$,
+#rule($Delta; Gamma tack.r_v v : forall_r^m (rho <=_F "bound"). thin A tack.l Omega_u quad Delta tack.rr r_"arg" <=_F "bound" quad u_1 <=_U "upper"(m)$,
+      $Delta; Gamma tack.r v thin [r_"arg"] : A[rho := r_"arg"] tack.l Omega_u$,
       label: "t-rapp")
 
-#rule($Delta, (m_1 sqsubseteq m_2); Gamma tack.r e : A tack.l U$,
-      $Delta; Gamma tack.r Lambda (m_1 sqsubseteq m_2). thin e : forall (m_1 sqsubseteq m_2). thin A tack.l U$,
-      label: "t-mlam")
+#rule($Delta; Gamma tack.r_v v : forall (a :: kappa). thin A tack.l Omega_u quad Delta tack.rr B :: kappa$,
+      $Delta; Gamma tack.r v thin [B] : A[a := B] tack.l Omega_u$,
+      label: "t-tapp")
 
-#rule($Delta; Gamma tack.r e : forall (m_1 sqsubseteq m_2). thin A tack.l U quad Delta tack.rr m sqsubseteq m_2$,
-      $Delta; Gamma tack.r e thin [m] : A[m / m_1] tack.l U$,
+#rule($Delta; Gamma tack.r_v v : forall (m_1 sqsubseteq m_2). thin A tack.l Omega_u quad Delta tack.rr m_1 sqsubseteq m_2$,
+      $Delta; Gamma tack.r v thin [m] : A[m_1 := m] tack.l Omega_u$,
       label: "t-mapp")
 
-#rule($Delta, (alpha <= Sigma); Gamma tack.r e : A tack.l U$,
-      $Delta; Gamma tack.r Lambda (alpha <= Sigma). thin e : forall (alpha <= Sigma). thin A tack.l U$,
-      label: "t-siglam")
-
-#rule($Delta; Gamma tack.r e : forall (alpha <= Sigma). thin B tack.l U quad Delta tack.rr A <= Sigma$,
-      $Delta; Gamma tack.r e thin [A] : B[A / alpha] tack.l U$,
+#rule($Delta; Gamma tack.r_v v : forall (alpha <= Sigma). thin A tack.l Omega_u quad Delta tack.rr A_"alg" <= Sigma$,
+      $Delta; Gamma tack.r v thin [A_"alg"] : A[alpha := A_"alg"] tack.l Omega_u$,
       label: "t-sigapp")
 
-#rule($Gamma tack.r e : A tack.l U quad "WfAt"(r, A) quad "lower"("tyMod"(A)) <=_L l_0$,
-      $Gamma tack.r "ref"_r thin e : "ref"_r^m thin A tack.l U$,
-      label: "t-new")
+#rule($Delta; Gamma tack.r e_1 : A tack.l Omega_1 quad Delta tack.rr A :: "Type" quad m_x = "tyMod"(A) \ Delta; "shift"_R(Gamma), x : ("shift"_R(A), m_x, emptyset) tack.r e_2 : B_"body" tack.l (U_2, K_2, B_2, C_2) \ "Check"(x, m_x, U_2, K_2) quad "StrengthenTy"(B_"body", B) \ Omega_2' = "shiftUsage"(U_2 without x, K_2 without x, B_2 without x, C_2)$,
+      $Delta; Gamma tack.r "let" thin x = e_1 "in" e_2 : B tack.l (Omega_1 ; Omega_2')$,
+      label: "t-let")
 
-#rule($x_i : (A_i, m_i) in Gamma quad u_"borrow" <=_U "upper"(m_i) quad m_"ref" = (l_0, u_"borrow") quad "WfAt"(r, A_i)$,
-      $Gamma tack.r "borrow"_r^(m_"ref") thin x_i : "ref"_r^(m_"ref") thin A_i tack.l "oneHot"(i, (l_0, u_"borrow"))$,
-      label: "t-borrow-var")
+Notice how `"t-let"` unifies sequential binding and region allocation in a single rule: evaluating $e_1$ first runs in the outer frame, while $e_2$ enters region `0` (`shift_R`) and verifies `"StrengthenTy"` and `"shiftUsage"` on exit (popping cut index `0` cleanly via `shiftCut`).
 
-#v(2pt)
-#text(size: 0.85em)[
-  *Variable Borrowing (`view` / `lease`)*: Rule `t-borrow-var` leases an optic lens of modality $m_"ref" = (l_0, u_"borrow")$ from an existing variable $x_i in Gamma$. Unlike `t-new`, borrowing does *not* require droppability ($l_0$) of $A_i$ because the linear cleanup obligation ($l_1$) remains with the variable binding $x_i$, which is suspended to $"Dep"$ (exclusive lease) or $"Deg"$ (shared view) and restored upon exiting the enclosing application region $r$.
-]
+#rule($Delta; Gamma tack.r_v v : A_1 times A_2 tack.l Omega_1 quad m_i = "tyMod"(A_i) \ Delta; Gamma, x_1 : (A_1, m_1, emptyset), x_2 : (A_2, m_2, emptyset) tack.r e : B tack.l (U_2, K_2, B_2, C_2) \ "Check"(x_1, m_1, U_2, K_2) quad "Check"(x_2, m_2, U_2, K_2)$,
+      $Delta; Gamma tack.r "split"(v, x_1, x_2 => e) : B tack.l (Omega_1 ; (U_2 without \{x_1, x_2\}, K_2 without \{x_1, x_2\}, B_2 without \{x_1, x_2\}, C_2))$,
+      label: "t-split")
 
-#rule($Gamma tack.r e : "ref"_r^m thin A tack.l U quad u_omega <=_U "upper"("tyMod"(A))$,
-      $Gamma tack.r !e : A tack.l U$,
-      label: "t-get")
+#rule($Delta; Gamma tack.r_v v : A_1 + A_2 tack.l Omega_v quad m_i = "tyMod"(A_i) \ Delta; Gamma, x_i : (A_i, m_i, emptyset) tack.r e_i : B tack.l (U_i, K_i, B_i, C_i) quad "Check"(x_i, m_i, U_i, K_i) quad (i in \{1, 2\})$,
+      $Delta; Gamma tack.r "case"(v, x_1 => e_1, x_2 => e_2) : B tack.l (Omega_v ; ((Omega_1 without x_1) union.sq (Omega_2 without x_2)))$,
+      label: "t-case")
 
-#rule($Gamma tack.r e_1 : "ref"_r^m thin A tack.l U_1 quad Gamma tack.r e_2 : A tack.l U_2 \ "WfAt"(r, A) quad "upper"(m) <=_U u_1$,
-      $Gamma tack.r "replace"(e_1, e_2) : A tack.l U_1 + U_2$,
-      label: "t-replace")
-
-#v(2pt)
-#text(size: 0.85em)[
-  *Derived Destructive Assignment*: $e_1 := e_2 quad eq.def quad (lambda \_. thin ()) thin ("replace"(e_1, e_2))$ is well-typed of type $1$ with usage $U_1 + U_2$ provided the referent is droppable ($"lower"("tyMod"(A)) <=_L l_0$).
-]
-
-#rule($Gamma tack.r e : "ref"_(r_"src")^(m_"src") thin A tack.l U quad r_"dst" <=_F r_"src" quad m_"src" sqsubseteq m_"dst"$,
-      $Gamma tack.r "reborrow"_(r_"dst")^(m_"dst") thin e : "ref"_(r_"dst")^(m_"dst") thin A tack.l "scaleBorrow"(m_"dst", U)$,
-      label: "t-reborrow-ref")
-
-#rule($Gamma tack.r e : "cont"_(r_"src")^(m_"src") (A, B) tack.l U quad r_"dst" <=_F r_"src" quad m_"src" sqsubseteq m_"dst"$,
-      $Gamma tack.r "reborrow"_(r_"dst")^(m_"dst") thin e : "cont"_(r_"dst")^(m_"dst") (A, B) tack.l U$,
-      label: "t-reborrow-cont")
-
-#rule($Gamma tack.r e : "cont"_(r_"src")^(m_"src") (G, q, B) tack.l U quad r_"dst" <=_F r_"src" quad m_"src" sqsubseteq m_"dst"$,
-      $Gamma tack.r "reborrow"_(r_"dst")^(m_"dst") thin e : "cont"_(r_"dst")^(m_"dst") (G, q, B) tack.l U$,
-      label: "t-reborrow-proto")
-
-#rule($"shift"_R (Gamma) tack.r e : B_"body" tack.l U quad "StrengthenTy"(B_"body", B)$,
-      $Gamma tack.r "region" thin e : B tack.l U$,
-      label: "t-region")
-
-#rule($"upper"(m_k) <=_U u_1 quad "WfAt"(r, A) quad "WfAt"(r, B) quad "WfAt"(r, B_"body") \ "shift"_R (Gamma), tg : ("tag"_0^(m_"tg") (A, B), m_"tg") tack.r b : B_"body" tack.l (u_"tg", U_b) quad u_"tg" sqsubseteq m_"tg" \ "shift"_R (Gamma), k : ("cont"_r^(m_k) (B, B_"body"), m_k), y : (A, "tyMod"(A)) tack.r h : B_"body" tack.l (u_k, u_y, U_h) \ u_k sqsubseteq m_k quad u_y sqsubseteq "tyMod"(A) quad "CapturesWf"(r, "shift"_R (Gamma), U_h) quad "StrengthenTy"(B_"body", B_"ret")$,
-      $Gamma tack.r "handle"_r^(m_"tg", m_k) (tg "in" b) { (k, y) => h } : B_"ret" tack.l "combineH"(U_b, U_h)$,
-      label: "t-handle")
-
-#rule($"upper"(m_k) <=_U u_1 quad "WfAt"(r, B_"body") quad "StrengthenTy"(B_"body", B_"ret") \ "shift"_R (Gamma), tg : ("tag"_0^(m_"tg") (G, q_0), m_"tg") tack.r b : B_"body" tack.l (u_"tg", U_b) quad u_"tg" sqsubseteq m_"tg" \ (forall q_H in Q_H : "shift"_R (Gamma), k : ("cont"_r^(m_k) (G, q_H, B_"body"), m_k), y : (T_(q_H), "tyMod"(T_(q_H))) tack.r h_(q_H) : B_"body" tack.l (u_(k, q_H), u_(y, q_H), U_(h, q_H)) \ quad u_(k, q_H) sqsubseteq m_k quad u_(y, q_H) sqsubseteq "tyMod"(T_(q_H)) quad "CapturesWf"(r, "shift"_R (Gamma), U_(h, q_H)))$,
-      $Gamma tack.r "handle"_r^(m_"tg", m_k) (tg : G "at" q_0 "in" b) { "on" q_H (k, y) => h_(q_H) } : B_"ret" tack.l "combineH"(U_b, union.sq_(q_H) U_(h, q_H))$,
-      label: "t-handle-proto")
-
-#rule($Gamma tack.r tg : "tag"_0^m (A, B) tack.l U_"tg" quad Gamma tack.r a : A tack.l U_a \ Gamma, y : (B, "tyMod"(B)) tack.r e_"res" : T_"res" tack.l (u_y, U_"res") quad u_y sqsubseteq "tyMod"(B) \ Gamma tack.r e_"cln" : 1 tack.l U_"cln"$,
-      $Gamma tack.r "perform"(tg, a) { y => e_"res" } | e_"cln" : T_"res" tack.l U_"tg" + U_a + (U_"res" union.sq U_"cln")$,
-      label: "t-perform")
-
-#rule($Gamma tack.r tg : "tag"_0^(m_"tg") (G, q_B) tack.l U_"tg" quad alpha in Sigma_"act"(q_B) quad delta(q_B, alpha) = q_H \ Gamma tack.r a : "Payload"(q_B, alpha) tack.l U_a \ (forall beta in Sigma_"act"(q_H) : Gamma, y : ("Payload"(q_H, beta), "tyMod"("Payload"(q_H, beta))) tack.r e_("res", beta) : T_"res" tack.l (u_(y, beta), U_("res", beta))) \ Gamma tack.r e_"cln" : 1 tack.l U_"cln"$,
-      $Gamma tack.r "perform"(tg, alpha, a) { beta(y) => e_("res", beta) } | e_"cln" : T_"res" tack.l U_"tg" + U_a + ((union.sq_beta U_("res", beta)) union.sq U_"cln")$,
-      label: "t-perform-proto")
-
-#rule($Gamma tack.r k : "cont"_r^m (A, B) tack.l U_k quad Gamma tack.r v : A tack.l U_v$,
-      $Gamma tack.r "resume"(k, v) : B tack.l U_k + U_v$,
-      label: "t-resume")
-
-#rule($Gamma tack.r k : "cont"_r^(m_k) (G, q_H, B) tack.l U_k quad beta in Sigma_"act"(q_H) quad delta(q_H, beta) = q_B' \ Gamma tack.r v : "Payload"(q_H, beta) tack.l U_v$,
-      $Gamma tack.r "resume"(k, beta, v) : B tack.l U_k + U_v$,
-      label: "t-resume-proto")
-
-#rule($Gamma tack.r k : "cont"_r^m (A, B) tack.l U_k$,
-      $Gamma tack.r "cleanup"(k) : 1 tack.l U_k$,
-      label: "t-cleanup")
-
-#rule($Gamma tack.r k : "cont"_r^(m_k) (G, q_H, B) tack.l U_k$,
-      $Gamma tack.r "cleanup"(k) : 1 tack.l U_k$,
-      label: "t-cleanup-proto")
-
-#rule($Gamma tack.r e : A ->_0^"Any" A tack.l U$,
-      $Gamma tack.r "fix" thin e : A tack.l U$,
-      label: "t-fix")
-
-#rule($Gamma tack.r e : bot tack.l U$,
-      $Gamma tack.r "absurd" thin e : A tack.l U$,
-      label: "t-abort")
-
-#rule($Gamma tack.r e : A tack.l U$,
-      $Gamma tack.r (e : A) : A tack.l U$,
-      label: "t-ann")
-
-#rule($Gamma tack.r e : A[mu a. thin A / a] tack.l U$,
-      $Gamma tack.r "roll" thin e : mu a. thin A tack.l U$,
-      label: "t-roll")
-
-#rule($Gamma tack.r e : mu a. thin A tack.l U$,
-      $Gamma tack.r "unroll" thin e : A[mu a. thin A / a] tack.l U$,
+#rule($Delta; Gamma tack.r_v v : mu a. thin A tack.l Omega_1 quad A' = A[a := mu a. thin A] quad m_x = "tyMod"(A') \ Delta; Gamma, x : (A', m_x, emptyset) tack.r e : B tack.l Omega_2 quad "Check"(x, m_x, U_2, K_2)$,
+      $Delta; Gamma tack.r "unroll"(v, x => e) : B tack.l (Omega_1 ; (Omega_2 without x))$,
       label: "t-unroll")
 
-where $"scaleBorrow"((l, u_omega), U) = u_epsilon dot U$ and $"scaleBorrow"(m, U) = U$ for $"upper"(m) != u_omega$.
+#rule($Delta; Gamma tack.r_v v : A ->_r^"Any" A tack.l Omega_u quad "CapturesWf"(r, Gamma, U, K)$,
+      $Delta; Gamma tack.r "fix" thin f. thin v : A tack.l ("Any" dot U, u_omega dot K, 0, (emptyset, emptyset))$,
+      label: "t-fix")
 
-= Runtime Abstract Machine
+In `"t-fix"`, scaling the captured context of $v = lambda_r^"Any" f. thin e$ by `"Any"` ($l_0, u_omega$) keeps capture checking uniform with unrestricted closures when `fix` encodes `named let` / `letrec` join blocks (enforced non-first-class and tail-call only at elaboration time), while any local `borrow_0` resolved inside $e$ has already moved out of `B` into `f` or expired inside inner `let`s (and `"v-lam"` enforces $C_"may" = emptyset$, so no body can cut an enclosing caller region).
 
-Execution proceeds on type-erased terms via a small-step CEK machine.
+#rule($Delta; Gamma tack.r_v v : bot tack.l (U, K, B)$,
+      $Delta; Gamma tack.r "absurd" thin v : A tack.l ("vac"(U), K, B, (emptyset, NN))$,
+      label: "t-absurd")
 
-== Type Erasure
+=== Borrowing, Explicit Region Cutting (`end-reg`), and Store Operations
 
-Erasure $|e|$ removes all static types, type abstractions/applications, and annotations:
+#rule($x_i : (A_i, m_i, L_i) in Gamma quad u_"ref" = "upper"(m_"ref") quad u_"ref" <=_U "upper"("effMod"(m_i, L_i)) \ Gamma' = "shift"_R(Gamma[x_i |-> (A_i, m_i, L_i)]), p : ("ref"_0^(m_"ref") ("shift"_R A_i), m_"ref", emptyset) \ "in" Gamma' "with" x_i "extending" L_i "to" ("shift"_R(L_i) union \{(0, u_"ref")\}) \ Delta; Gamma' tack.r e : B_"body" tack.l (U, K, B_"b", C) \ "Check"(p, m_"ref", U, K) quad "StrengthenTy"(B_"body", B) \ (U', K', B', C') = "shiftUsage"(U without p, K without p, B_"b" without p, C) \ B'' = B'[x_i |-> B'(x_i) union.sq_U u_"ref"]$,
+      $Delta; Gamma tack.r "borrow"_0^(m_"ref")(x_i) "as" p "in" e : B tack.l (U', K', B'', C')$,
+      label: "t-borrow-local")
+
+#rule($r > 0 quad x_i : (A_i, m_i, L_i) in Gamma quad Delta tack.rr r <=_F "regDepth"(x_i) \ u_"ref" = "upper"(m_"ref") quad u_"ref" <=_U "upper"("effMod"(m_i, L_i)) \ Delta; Gamma[x_i |-> (A_i, m_i, L_i union \{(r, u_"ref")\})], p : ("ref"_r^(m_"ref") A_i, m_"ref", emptyset) tack.r e : B tack.l (U, K, B_"b", C) \ "Check"(p, m_"ref", U, K) \ K' = cases(K without p & "if" r in C_"must", (K without p)[(x_i, r) |-> K(x_i, r) +_U u_"ref"] & "otherwise")$,
+      $Delta; Gamma tack.r "borrow"_r^(m_"ref")(x_i) "as" p "in" e : B tack.l (U without p, K', B_"b" without p, C)$,
+      label: "t-borrow-outer")
+
+Define `"CutEnv"(k, Gamma)` pointwise on each binding $z : (A_z, m_z, L_z) in Gamma$ by:
+- If $not "WfAt"(k + 1, A_z)$ (i.e., $A_z$ mentions any reference, continuation, or closure of depth $<= k$): set $z : (A_z, ("lower"(m_z), u_0), emptyset)$, disabling all aliases, sub-borrows, and closures tied to region $<= k$ while preserving prior obligation checks (`lower(m_z)`).
+- Otherwise ($"WfAt"(k + 1, A_z)$ holds): strip released loans $L_z' := \{(r', u) in L_z mid r' > k\}$, restoring host permission unless an outer loan $> k$ remains active, and accumulate released pressure $u_"rel"(z) := sum_{(r', u) in L_z, thin r' <= k} u$.
+
+#rule($k in NN quad "WfAt"(k + 1, B) \ Delta; "CutEnv"(k, Gamma) tack.r e : B tack.l (U, K, B_"b", C) \ B' = (z |-> B_"b"(z) union.sq_U u_"rel"(z)) \ C' = cases((emptyset, NN) & "if" B = bot, (C_"may" union \{0, dots, k\}, C_"must" union \{0, dots, k\}) & "otherwise")$,
+      $Delta; Gamma tack.r "end-reg"_k(e) : B tack.l (U, K, B', C')$,
+      label: "t-end-reg")
+
+Notice `"t-end-reg"` treats shared (`Any`) and exclusive (`Aff`) borrows uniformly without per-variable `Lock` tracking: aliases `r2`, packed ADTs, and local closures referencing $<= k$ are all disabled together inside $e$, nested shared loans $> k$ remain protected via $L_z$, divergent exits ($B = bot$) escape merge restrictions ($C_"may" = emptyset$), and normal fall-throughs set $\{0, dots, k\} subset.eq C_"may"$ so sequential `;` blocks any later merge-point use of severed regions.
+
+#rule($"lower"("tyMod"(A)) <=_L l_0 quad Delta tack.rr A :: "Type" quad Delta; Gamma tack.r_v v : A tack.l Omega_u$,
+      $Delta; Gamma tack.r "ref"_r thin v : "ref"_r^"Aff" A tack.l Omega_u$,
+      label: "t-new")
+
+#rule($u_epsilon <=_U "upper"(m_"ref") quad u_omega <=_U "upper"("tyMod"(A)) quad Delta tack.rr A :: "Type" quad Delta; Gamma tack.r_v v : "ref"_r^(m_"ref") A tack.l (U, K, B)$,
+      $Delta; Gamma tack.r !v : A tack.l ((l_0, u_epsilon) dot U, K, B)$,
+      label: "t-get")
+
+#rule($Delta tack.rr A :: "Type" quad Delta; Gamma tack.r_v v_1 : "ref"_r^"Aff" A tack.l Omega_1 quad Delta; Gamma tack.r_v v_2 : A tack.l Omega_2$,
+      $Delta; Gamma tack.r "replace"(v_1, v_2) : A tack.l (Omega_1 ; Omega_2)$,
+      label: "t-replace")
+
+#rule($Delta tack.rr r' <=_F r quad m sqsubseteq m' quad u_1 <=_U "upper"(m) quad Delta tack.rr A :: "Unsized" \ u_"scale" = (u_epsilon "if" m' = "Any" "and" m = "Aff" "else" u_1) \ Delta; Gamma tack.r_v v : "ref"_r^m A tack.l (U, K, B)$,
+      $Delta; Gamma tack.r "reborrow"_(r')^(m') thin v : "ref"_(r')^(m') A tack.l ((l_0, u_"scale") dot U, (r' |-> K(r)), B)$,
+      label: "t-reborrow")
+
+#rule($Delta tack.rr r' <=_F r_1 quad Delta tack.rr r' <=_F r_2 quad u_1 <=_U "upper"(m_1) quad u_1 <=_U "upper"(m_2) \ m_"eff" = (l_0, "upper"(m_1) union.sq_U "upper"(m_2)) quad m_"eff" sqsubseteq m' quad Delta tack.rr A :: "Unsized" \ u_"scale" = (u_epsilon "if" m' = "Any" "and" m_1 = "Aff" "else" u_1) \ Delta; Gamma tack.r_v v : "ref"_(r_1)^(m_1) ("ref"_(r_2)^(m_2) A) tack.l (U, K, B)$,
+      $Delta; Gamma tack.r "reborrow-nested"_(r')^(m') thin v : "ref"_(r')^(m') A tack.l ((l_0, u_"scale") dot U, (r' |-> K(r_1) +_U K(r_2)), B)$,
+      label: "t-reborrow-nested")
+
+#rule($Delta; Gamma tack.r_v v : "ref"_r^m thin A_"alg" tack.l Omega_u quad Delta tack.rr A_"alg" <= (Sigma, B_"ret") quad Delta tack.rr A_"alg" :: "Type"$,
+      $Delta; Gamma tack.r "to-dyn"_Sigma(v) : "ref"_r^m thin "dyn"(Sigma, B_"ret") tack.l Omega_u$,
+      label: "t-to-dyn")
+
+#rule($Delta; Gamma tack.r_v v : "ref"_r^m (A_1 times A_2) tack.l Omega_u$,
+      $Delta; Gamma tack.r "proj-ref"_i(v) : "ref"_r^m A_i tack.l Omega_u$,
+      label: "t-proj-ref")
+
+#rule($Delta; Gamma tack.r_v v : "ref"_r^m (A_1 times A_2) tack.l Omega_1 \ Delta; Gamma, r_1 : ("ref"_r^m A_1, m, emptyset), r_2 : ("ref"_r^m A_2, m, emptyset) tack.r e : B tack.l Omega_2 quad "Check"(r_i, m, U_2, K_2)$,
+      $Delta; Gamma tack.r "split-ref"(v, r_1, r_2 => e) : B tack.l (Omega_1 ; (Omega_2 without \{r_1, r_2\}))$,
+      label: "t-split-ref")
+
+#rule($Delta; Gamma tack.r_v v : "ref"_r^m (A_1 + A_2) tack.l Omega_v \ Delta; Gamma, r_i : ("ref"_r^m A_i, m, emptyset) tack.r e_i : B tack.l Omega_i quad "Check"(r_i, m, U_i, K_i) quad (i in \{1, 2\})$,
+      $Delta; Gamma tack.r "case-ref"(v, r_1 => e_1, r_2 => e_2) : B tack.l (Omega_v ; ((Omega_1 without r_1) union.sq (Omega_2 without r_2)))$,
+      label: "t-case-ref")
+
+=== Unified Algebra Scoping (`with-alg`), Guard, and Bipartite Control
+
+#rule($Delta; Gamma tack.r_v v_c : "Guard" thin C tack.l Omega_1 quad Delta; Gamma tack.r e : B tack.l Omega_2$,
+      $Delta; Gamma tack.r "guard"(v_c, e) : B tack.l (Omega_1 ; Omega_2)$,
+      label: "t-guard")
+
+#rule($Delta; Gamma tack.r_v v_"alg" : A_"alg" tack.l Omega_f quad "RowEntry"(A_"alg", B_"ret") = (Sigma, G, m_0, r_"alg") \ Delta tack.rr r <=_F r_"alg" quad (G = "passive" ==> Delta, rho_"inner"; Gamma, d_ell : (A_"alg", m_0, emptyset) tack.r e : B_"ret" tack.l (U_e, K_e, B_e, C_e) \ quad and "Check"(d_ell, m_0, U_e, K_e) and Omega_"ret" = (U_e, K_e, B_e, C_e) without d_ell) \ (G != "passive" ==> u_1 <=_U "upper"(m_0) and Delta, rho_"inner"; "shift"_R(Gamma), k_0 : ("cont"_0^(m_0)(G, q_0), m_0, emptyset) tack.r e : B_"body" tack.l Omega_b \ quad and "Check"(k_0, m_0, U_b, K_b) and "StrengthenTy"(B_"body", B_"ret") and Omega_"ret" = "shiftUsage"(Omega_b without k_0)) \ rho_"inner" = chevron.l ell |-> (A_"alg", "active") mid rho[ell |-> "Dep"] chevron.r$,
+      $Delta; Gamma tack.r "with-alg"_r(v_"alg") "in" e : B_"ret" tack.l (Omega_f ; Omega_"ret")$,
+      label: "t-with-alg-val")
+
+Here `"RowEntry"(A_"alg", B_"ret")` extracts `(Sigma, G, m_0, r_alg)` uniformly across concrete singleton algebra types (`"algPass"`, `"algAct"_r^m`), answer-polymorphic `forall a` instances, and dynamic fat pointers `"ref"_r^m thin "dyn"(Sigma, B_"ret")` (where `m_0 = m`). For passive `with-alg` (`G = "passive"`), binding the dictionary variable $d_ell : (A_"alg", m_0, emptyset)$ directly in $Gamma$ (so each passive operation lookup on $ell$ incurs `v-var(d_ℓ)`) ensures that closures $lambda_r^m$ created inside $e$ cannot escape past $r_"alg"$ or multiply-invoke `Aff` passive algebras past `"closeUsage"` / `"CapturesWf"`, while inline prompt-sharing handlers (`e_alg`, including `named let`) use `"t-with-alg-pass"` and `"t-with-alg-act"` below.
+
+#rule($"passive": e_"alg" = "algPass" \{ f_i = v_i \} quad (U_f, K_f, B_f) = sum_i Omega_(v_i) \ A_"alg" = "algPass"_r^(m_0)(Sigma, "id") quad (U_c, K_c, 0) = "closeUsage"(r, m_0, U_f, K_f, B_f) quad "CapturesWf"(r, Gamma, U_c, K_c) \ Delta, rho_"inner" = chevron.l ell |-> (A_"alg", "active") mid rho[ell |-> "Dep"] chevron.r; Gamma, d_ell : (A_"alg", m_0, emptyset) tack.r e : B tack.l (U_e, K_e, B_e, C_e) \ "Check"(d_ell, m_0, U_e, K_e)$,
+      $Delta; Gamma tack.r "with-alg"_r(e_"alg") "in" e : B tack.l ((U_c, K_c, 0, (emptyset, emptyset)) ; ((U_e, K_e, B_e, C_e) without d_ell))$,
+      label: "t-with-alg-pass")
+
+#rule($"active": e_"alg" = "algAct"^(m_0, "Lin") (k_0 : G "at" q_0) \{ "on" q_D (k, y) => h_(q_D) \} \ "shift"_R(Gamma), k_0 : ("cont"_0^(m_0)(G, q_0), m_0, emptyset) tack.r e : B_"body" tack.l Omega_b quad Omega_b = (U_b, K_b, B_b, C_b) \ forall q_D in Q_D. thin "shift"_R(Gamma), k : ("cont"_r^"Lin"(G, q_D, "shift"_R B_"ret"), "Lin", emptyset), y : ("Payload"_"in"(q_D), m_y, emptyset) tack.r h_(q_D) : "shift"_R B_"ret" tack.l Omega_(q_D) \ Omega_(q_D) = (U_(q_D), K_(q_D), B_(q_D), C_(q_D)) quad (q_D in Q_D^"res" ==> C_(q_D,"may") = emptyset) \ "Check"(k_0, m_0, U_b, K_b) quad "Check"(k, "Lin", U_(q_D), K_(q_D)) quad "StrengthenTy"(B_"body", B_"ret") \ (U_"Dual", K_"Dual", B_"Dual") = "combineDual"(G, m_0, \{(U_(q_D), K_(q_D), B_(q_D)) without \{k, y\}\}) \ "if" r > 0 "then" "CapturesWf"(r, Gamma, (U_b without k_0) + U_"Dual", (K_b without k_0) + K_"Dual") \ forall q_D in Q_D^"res", thin z in "dom"(Gamma). thin B_b(z) != u_0 ==> ("upper"(U_(q_D)(z)) +_U "Kflat"(K_(q_D))(z) +_U B_(q_D)(z) +_U B_b(z)) <=_U "upper"(m_z) \ (U', K', B', C') = "shiftUsage"("combineSession"(G, m_0, B_"body", Omega_b without k_0, \{Omega_(q_D) without \{k, y\}\}))$,
+      $Delta; Gamma tack.r "with-alg"_r(e_"alg") "in" e : B_"ret" tack.l (U', K', B', C')$,
+      label: "t-with-alg-act")
+
+In `"t-with-alg-act"`, `"combineDual"` and `"combineSession"` unify Primal and Dual usages symmetrically at the `with-alg` exit confluence ($B_"ret"$). Partition $Q_D$ into forward-resuming clauses $Q_D^"res"$ and aborting clauses $Q_D^"fin"$ that exit directly to $Q_(D,"fin")$ ($B_"ret"$) without resuming Primal:
+- *Upper bounds & captures*: Dual nodes $q_D$ on any cycle reachable from $q_0$ or under $m_0 = "Any"$ scale $(U_(q_D), K_(q_D))$ by `"Any"` ($l_0, u_omega$); acyclic nodes combine with $+_U$ along reachable sequences and $union.sq_U$ across mutually unreachable branches, yielding $(U_"Dual", K_"Dual", B_"Dual")$ (checked together with $(U_b, K_b)$ by `"CapturesWf"` whenever $r > 0$). Across `with-alg`, upper permissions compose as $u_"b" +_U u_"Dual"$ (or $union.sq_U$ across mutually exclusive inline `call/sig` vs $Q_D^"fin"$ branches when no opaque intermediate call separates them).
+- *Symmetric exit confluence for lower bounds & cuts*: Let the exiting outcomes of `with-alg` be Primal's normal exit (whenever $B_"body" != bot$, contributing lower bound $"lower"(U_b)$ and cut $C_b$, plus $l_1$ from any $Q_D^"res"$ node post-dominating all non-trivial paths when $m_0 = "Lin"$) together with every aborting Dual clause $q_D in Q_D^"fin"$ (which unwinds an arbitrary prefix of $e$ and therefore contributes lower bound $"lower"(U_(q_D))$ alone and cut $(C_(b,"may") union C_(q_D,"may"), C_(q_D,"must"))$). Joining all exiting outcomes via $union.sq$ ensures $l_1$ holds iff *every* reaching exit consumes $z$, while letting $Q_D^"fin"$ handlers use `end-reg` symmetrically with $e$ (keeping $C_"may" = emptyset$ only on $Q_D^"res"$).
+- Furthermore, for every forward-resuming Dual state $q_D in Q_D^"res"$ (excluding aborting $Q_D^"fin"$ handlers), the $B_b(z) != u_0$ guard blocks handlers from moving or mutating a binding actively borrowed via `borrow_0` in the suspended Primal slice.
+
+#rule($alpha in Sigma_"act"(q_P) quad q_D = delta(q_P, alpha) quad B_"call" = "ExitTy"(q_P, alpha) \ Delta; Gamma tack.r_v v_k : "cont"_r^(m_P)(G, q_P) tack.l Omega_1 quad u_1 <=_U "upper"(m_P) \ Delta; Gamma tack.r_v v : "Payload"(q_P, alpha) tack.l Omega_2 \ forall beta in Sigma_"act"(q_D): \ quad "if" delta(q_D, beta) = q_P' in Q_P "then" Delta; Gamma, y : ("Payload"(q_D, beta), m_y, emptyset), k' : ("cont"_r^(m_P')(G, q_P'), m_P', emptyset) tack.r e_beta : B_"call" tack.l Omega_beta \ quad "if" delta(q_D, beta) = q_"fin" in Q_(P,"fin") "then" Delta; Gamma, y : ("Payload"(q_D, beta), m_y, emptyset) tack.r e_"fin" : B_"call" tack.l Omega_beta \ Omega_"br" = scripts(union.sq)_(beta in Sigma_"act"(q_D)) (Omega_beta without \{y, k'\})$,
+      $Delta; Gamma tack.r "call/sig"(v_k, alpha, v) \{ beta(y, k') => e_beta mid q_(P,"fin")(y) => e_"fin" \} : B_"call" tack.l (Omega_1 ; Omega_2 ; Omega_"br")$,
+      label: "t-call-sig")
+
+#rule($beta in Sigma_"act"(q_D) quad Delta; Gamma tack.r_v v_k : "cont"_r^"Lin"(G, q_D, B_"ret") tack.l (U_1, K_1, B_1) \ Delta; Gamma tack.r_v v : "Payload"(q_D, beta) tack.l (U_2, K_2, B_2) \ R = cases(1 & "if" beta = "drop", B_"ret" & "otherwise")$,
+      $Delta; Gamma tack.r "resume"(v_k, beta, v) : R tack.l (U_1 + U_2, K_1 + K_2, B_1 union.sq_U B_2, (emptyset, emptyset))$,
+      label: "t-resume")
+
+Notice `"t-resume"` returns $B_"ret"$ on forward resumptions (preventing escaping `"cont"_r` handles from bypassing `B_"ret"` via `bot`/`absurd`) and `1` on `"drop"` cleanup bridges (returning control cleanly to Dual's $q_(D,"drop-ret")$ cleanup state). Meanwhile `"t-call-sig"` checks branches against `B_"call" = ExitTy(q_P, alpha)`, partitioning Primal terminal return types cleanly per starting call edge (including `"drop"` bridges when $alpha = "drop"$).
+
+= Type Erasure and CEK Abstract Machine
+
+Type erasure $| - |$ strips modalities, regions, bounded quantifiers, `"reborrow"`, `"to-dyn"`, and `"end-reg"_k` (`|"end-reg"_k(e)| = |e|`), preserving dynamic region markers `let_reg x = e_1 in e_2` / `bor x in e`, delimiter prompts, and fat pointers `(ell, "vtable")` for `"dyn"`.
+
+== Machine State & Key Transitions
+
+Configurations are tuples $chevron.l e, F, S_"store", D chevron.r$:
+- Frame stack $F$: `LetF(i, x, e_2) :: F`, `BorF(i, p, e) :: F`, `Prompt(p, G, q_P, H) :: F`, plus evaluation frames `AppF(v_2)` / `CaseF(...)` if sub-expressions evaluate to values.
+- Region store $S_"store"$ maps region IDs $i in NN$ to `Active(cells)` / `Freed` and continuation cells `cLin(used?, slice, dropCln)`.
+
 $
-|x| &= x quad & |()| &= () quad & |lambda x. thin e| &= lambda x. thin |e| \
-|e thin e'| &= |e| thin |e'| quad & |Lambda a. thin e| &= |e| quad & |e thin A| &= |e| \
-|Lambda (rho <=_F "bound"). thin e| &= |e| quad & |e thin ["reg"]| &= |e| quad & |"reborrow"_r^m thin e| &= |e| \
-|Lambda (m_1 sqsubseteq m_2). thin e| &= |e| quad & |e thin [m]| &= |e| quad & |Lambda (alpha <= Sigma). thin e| &= |e| \
-|e thin [A]| &= |e| quad & |"ref"_r thin e| &= "new"_("regId"(r)) thin |e| quad & |"borrow"_r^m thin x| &= "borrow"_("regId"(r)) thin x \
-|!e| &= "get" thin |e| quad & |"replace"(e_1, e_2)| &= "replace" thin |e_1| thin |e_2| quad & |"region" thin e| &= "region"_r thin |e| \
-|(e : A)| &= |e| quad & |"fix" thin e| &= "fix" thin |e| quad & |"absurd" thin e| &= "abort" thin |e| \
-|"roll" thin e| &= |e| quad & |"unroll" thin e| &= |e|
-$
-Handlers erase prompt tags and simplify to core delimiters:
-$
-|"handle"_r^m (tg "in" b) { (k, y) => h }| &= "handle" thin |b| thin |h| \
-|"handle"_r^(m_"tg", m_k) (tg : G "at" q_0 "in" b) { "on" q_H (k, y) => h_(q_H) }| &= "handle" thin |b| thin vec(|h_(q_H)|) \
-|"perform"(tg, a) { y => e_"res" } | e_"cln"| &= "perform" thin |tg| thin |a| thin |e_"res"| thin |e_"cln"| \
-|"perform"(tg, alpha, a) { beta(y) => e_("res", beta) } | e_"cln"| &= "perform" thin |tg| thin alpha thin |a| thin vec(|e_("res", beta)|) thin |e_"cln"| \
-|"resume"(k, v)| &= "resume" thin |k| thin |v| quad & |"resume"(k, beta, v)| &= "resume" thin |k| thin beta thin |v| \
-|"cleanup"(k)| &= "cleanup" thin |k|
+chevron.l "let" thin x = v "in" e_2, F, S, D chevron.r &arrow.r chevron.l e_2[x := v], "LetMark"(i_"fresh") :: F, S[i_"fresh" |-> "Active"(emptyset)], D chevron.r \
+chevron.l v, "LetMark"(i) :: F, S, D chevron.r &arrow.r cases(
+  "trap"("leaked") & "if live linear cell remains in" i,
+  chevron.l v, F, S[i |-> "Freed"], D chevron.r & "otherwise"
+) \
+chevron.l "ref" thin v, F, S, D chevron.r &arrow.r chevron.l ell^(i,"id"), F, S[ell^(i,"id") |-> v], D chevron.r \
+chevron.l !ell, F, S, D chevron.r &arrow.r cases("trap"("dangled") & "if freed", chevron.l S(ell), F, S, D chevron.r) \
+chevron.l "replace"(ell, v), F, S, D chevron.r &arrow.r cases("trap"("dangled") & "if freed", chevron.l v_"old", F, S[ell |-> v], D chevron.r) \
+chevron.l "with-alg"(v_"alg") "in" e, F, S, D chevron.r &arrow.r chevron.l e[k_0 := "cont"_P(p)], "Prompt"(p, G, q_0, "handlers"(v_"alg")) :: F, S, D[p |-> q_0] chevron.r \
+chevron.l "to-dyn"_Sigma(ell), F, S, D chevron.r &arrow.r chevron.l (ell, "vtable"_Sigma(S(ell))), F, S, D chevron.r
 $
 
-== Machine Configurations
+On `"call/sig"("cont"_P(p), alpha, v) { br }`:
+- Unwinds $F_"slice"$ up to `"Prompt"(p, G, q_P, H)` (trapping `"dangled"` if absent), allocates linear cell $k_"id"$ containing `(false, F_"slice" + br, buildDrop(F_"slice"))`, transitions $D[p |-> delta(q_P, alpha)]$, and enters Dual clause $h_(q_D)[k := "cont"_D(k_"id"), y := v]$. (When $alpha = "drop"$, Primal enters Dual's unprivileged `"on" q_(D,"drop")(k, y)` cleanup handler, which resumes `()` along `"drop-ret"`.)
 
-A state is a triple $chevron.l e, E, S chevron.r$:
-- $e$: focused core expression
-- $E$: frame stack (innermost frame on top)
-- $S$: store mapping indices to storage cells $c$:
-  $ c ::= "cRef"(r, v) | "cFreed"(r) | "cLin"(b) $
+On `"resume"("cont"_D(k_"id"), beta, v)`:
+- Checks `k_id`; traps `"reentered"` if `used? = true`, otherwise marks `used? = true`:
+  - If $beta = "drop"$, invokes `buildDrop(F_"slice")` on caller stack $F$ over ordinary frames and returns `()` along `"drop-ret"` to Dual $delta(q_(P,"drop"), "drop-ret")$.
+  - If $delta(q_D, beta) = q_P' in Q_P$, splices $"Prompt"(p, G, q_P', H) :: F_"slice"$ onto $F$ and enters $e_beta[y := v, k' := "cont"_P(p)]$.
+  - If $delta(q_D, beta) = q_"fin" in Q_(P,"fin")$, splices $F_"slice"$ onto $F$ without reinstating the prompt and enters $e_"fin"[y := v]$.
 
-Values and evaluation frames:
-$
-v ::= & () | lambda x. thin e | ell_r^i | "vCont"(p i d, h, E_"slice", e_"res", e_"cln") \
-F ::= & square thin e_2 | v thin square | "new"_r thin square | !square | "replace"_R (e_2) thin square | ell_r^i thin "replace"_L thin square \
-      & | "region"_r thin square | "prompt"_(p i d)^h thin square | "performA"(e_"res", e_"cln") thin square \
-      & | "resume"_R (v) thin square | "resume"_L (k) thin square | "cleanup" thin square | "abort" thin square
-$
+= Metatheoretical Guarantees
 
-== Transition Rules: Decomposition (Push)
-
-When the focused term is not a value, the machine pushes an evaluation frame:
-
-#rule($$, $chevron.l e_1 thin e_2, E, S chevron.r arrow.r.long chevron.l e_1, square thin e_2 :: E, S chevron.r$, label: "step:push-app")
-
-#rule($$, $chevron.l "new"_r thin e, E, S chevron.r arrow.r.long chevron.l e, "new"_r thin square :: E, S chevron.r$, label: "step:push-new")
-
-#rule($$, $chevron.l !e, E, S chevron.r arrow.r.long chevron.l e, !square :: E, S chevron.r$, label: "step:push-deref")
-
-#rule($$, $chevron.l "replace"(e_1, e_2), E, S chevron.r arrow.r.long chevron.l e_1, "replace"_R (e_2) thin square :: E, S chevron.r$, label: "step:push-replace")
-
-#rule($$, $chevron.l "region"_r thin e, E, S chevron.r arrow.r.long chevron.l e, "region"_r thin square :: E, S chevron.r$, label: "step:push-region")
-
-#rule($$, $chevron.l "handle" thin b thin h, E, S chevron.r arrow.r.long chevron.l b[() / tg], "prompt"_0^h thin square :: E, S chevron.r$, label: "step:push-handle")
-
-#rule($$, $chevron.l "perform"(tg, a, e_"res", e_"cln"), E, S chevron.r arrow.r.long chevron.l a, "performA"(e_"res", e_"cln") thin square :: E, S chevron.r$, label: "step:push-perform")
-
-#rule($$, $chevron.l "resume"(k, v), E, S chevron.r arrow.r.long chevron.l k, "resume"_R (v) thin square :: E, S chevron.r$, label: "step:push-resume")
-
-#rule($$, $chevron.l "cleanup"(k), E, S chevron.r arrow.r.long chevron.l k, "cleanup" thin square :: E, S chevron.r$, label: "step:push-cleanup")
-
-#rule($$, $chevron.l "fix" thin e, E, S chevron.r arrow.r.long chevron.l e thin ("fix" thin e), E, S chevron.r$, label: "step:push-fix")
-
-#rule($$, $chevron.l "abort" thin e, E, S chevron.r arrow.r.long chevron.l e, "abort" thin square :: E, S chevron.r$, label: "step:push-abort")
-
-== Transition Rules: Discharge (Pop)
-
-When the focused term is a value $v$, the machine consumes the top frame:
-
-#rule($$, $chevron.l v, square thin e_2 :: E, S chevron.r arrow.r.long chevron.l e_2, v thin square :: E, S chevron.r$, label: "step:pop-app-arg")
-
-#rule($$, $chevron.l v, (lambda x. thin b) thin square :: E, S chevron.r arrow.r.long chevron.l b[v/x], E, S chevron.r$, label: "step:pop-app-fun")
-
-#rule($$, $chevron.l v, "new"_r thin square :: E, S chevron.r arrow.r.long chevron.l ell_r^(|S|), E, S ++ ["cRef"(r, v)] chevron.r$, label: "step:pop-new")
-
-#rule($x = ell_(r')^i$, $chevron.l "borrow"_r thin x, E, S chevron.r arrow.r.long chevron.l ell_r^i, E, S chevron.r$, label: "step:eval-borrow")
-
-#rule($S(i) = "cRef"(r, v)$,
-      $chevron.l ell_r^i, !square :: E, S chevron.r arrow.r.long chevron.l v, E, S chevron.r$,
-      label: "step:pop-deref")
-
-#rule($S(i) = "cFreed"(r)$,
-      $chevron.l ell_r^i, !square :: E, S chevron.r arrow.r.long "dangled"$,
-      label: "step:trap-deref-dangled")
-
-#rule($$, $chevron.l ell_r^i, "replace"_R (e_2) thin square :: E, S chevron.r arrow.r.long chevron.l e_2, ell_r^i thin "replace"_L thin square :: E, S chevron.r$, label: "step:pop-replace-arg")
-
-#rule($S(i) = "cRef"(r, v_"old")$,
-      $chevron.l v_"new", ell_r^i thin "replace"_L thin square :: E, S chevron.r arrow.r.long chevron.l v_"old", E, S[i |-> "cRef"(r, v_"new")] chevron.r$,
-      label: "step:pop-replace-val")
-
-#rule($S(i) = "cFreed"(r)$,
-      $chevron.l v_"new", ell_r^i thin "replace"_L thin square :: E, S chevron.r arrow.r.long "dangled"$,
-      label: "step:trap-replace-dangled")
-
-#rule($$, $chevron.l v, "region"_r thin square :: E, S chevron.r arrow.r.long chevron.l v, E, "freeRegion"(r, S) chevron.r$, label: "step:pop-region")
-
-#rule($$, $chevron.l v, "prompt"_(p i d)^h thin square :: E, S chevron.r arrow.r.long chevron.l v, E, S chevron.r$, label: "step:pop-prompt")
-
-#rule($"splitPrompt"(E) = (E_"slice", p i d, h, E_"rest") quad k = "vCont"(p i d, h, E_"slice", e_"res", e_"cln")$,
-      $chevron.l v_a, "performA"(e_"res", e_"cln") thin square :: E, S chevron.r arrow.r.long chevron.l h[k / "var" 0][v_a / "var" 1], E_"rest", S chevron.r$,
-      label: "step:pop-perform")
-
-#rule($$, $chevron.l k, "resume"_R (v) thin square :: E, S chevron.r arrow.r.long chevron.l v, "resume"_L (k) thin square :: E, S chevron.r$, label: "step:pop-resume-arg")
-
-#rule($k = "vCont"(p i d, h, E_"slice", e_"res", e_"cln")$,
-      $chevron.l v, "resume"_L (k) thin square :: E, S chevron.r arrow.r.long chevron.l e_"res"[v/y], E_"slice" ++ ("prompt"_(p i d)^h thin square :: E), S chevron.r$,
-      label: "step:pop-resume")
-
-#rule($k = "vCont"(p i d, h, E_"slice", e_"res", e_"cln")$,
-      $chevron.l k, "cleanup" thin square :: E, S chevron.r arrow.r.long chevron.l e_"cln", E, S chevron.r$,
-      label: "step:pop-cleanup")
-
-#rule($$, $chevron.l v, "abort" thin square :: E, S chevron.r "is stuck"$, label: "step:pop-abort-stuck")
-
-== Terminal Outcomes
-
-When $E = emptyset$ and $e$ is a value $v$:
-1. If $"hasLeak"(S)$ holds (any linear cell $"cLin"("true")$ remains unconsumed), the outcome is $"leaked"(S)$.
-2. Otherwise, execution terminates successfully with outcome $"done"(v, S)$.
-
-= Soundness and Metatheoretical Properties
-
-The calculus establishes the following core metatheoretical properties (mechanized in Agda via inductive evidence predicates):
-1. *Memory Safety (Dangling-Pointer Freedom)*: The type system guarantees that well-typed programs never trap with `dangled` ($S(i) = "cFreed"(r)$). Escaping entities (closures and continuations) are prohibited from capturing transient local references via $"CapturesWf"$, and inductive type strengthening ($"StrengthenTy"$) statically prevents local references from outliving their deallocation (`strengthen-local-ref`).
-2. *Leak Freedom*: All linearly declared variables and resources must be consumed along all reachable execution paths, ruling out `leaked` (`leak-freedom`).
-3. *Lambda Substructural Safety*: Function parameters with linear obligations ($l_1 <=_L "lower"(m_"arg")$) are guaranteed to be consumed (`lambda-linear-safety`), and parameters with exclusive permissions ($"upper"(m_"arg") <=_U u_1$) can never be duplicated (`lambda-affine-safety`).
-4. *Handler Anti-Reentrancy & Prompt Delimitation*: Handlers statically enforce usage upper bound $"upper"(m_k) <=_U u_1$ on continuations (`handler-anti-reentrancy`), preventing store corruption from re-entrant continuations, while permitting prompt tags to carry unrestricted modality $m_"tg"$ ($u_omega$) for recurring effect dispatches. Every well-typed `perform` is verified against the innermost enclosing handler tag (`perform-typing`, `perform-progress`).
-5. *Downward Confinement & Escaping Continuation Soundness*: Continuations typed at region $0$ ($"cont"_0^m$) cannot cross region boundaries (`strengthen-local-cont`), while escaping continuations ($"cont"_(r+1)^m$) capture self-contained stack slices and verify $"CapturesWf"$ on outer environment variables.
-6. *In-Band Cleanup Soundness*: Discarding a captured continuation via `cleanup` safely tears down the stack slice without resource leakage and transitions directly to the registered cleanup clause (`cleanup-soundness`).
-7. *Reference Exclusivity, Shared Freezing & Value Boundary Safety*:
-   - *Anti-Escalation* (`reborrow-no-escalate`): A shared reference ($"Any" = (l_0, u_omega)$) can never be reborrowed as an exclusive mutable reference ($"Aff" = (l_0, u_1)$), whereas freezing ($"Aff" sqsubseteq "Any"$) is valid (`reborrow-freeze-valid`).
-   - *Read-Only Shared References* (`replace-shared-rejected`): Replacing through a shared reference ($"ref"_r^"Any" thin A$) is statically rejected.
-   - *Exclusive Mutable References* (`mut-ref-non-duplicable`): Sequential duplication ($"Lin" + "Lin" = (l_1, u_omega)$) violates the contract of $"ref"_r^"Aff" thin A$.
-   - *Idempotent Shared Borrowing vs. Mutation* (`shared-freeze-idempotent`, `shared-freeze-blocks-mutation`): Freezing via `"reborrow"_r^"Any"` scales usage to $"Bor" = (l_0, u_epsilon)$, permitting arbitrarily many concurrent shared reads ($"Bor" + "Bor" = "Bor" sqsubseteq "Aff"$) while rejecting any concurrent replacement ($"Bor" + "Lin" = (l_1, u_omega) sqsubseteq.not "Aff"$).
-   - *Unitary Replacement Resource Conservation* (`replace-linear-safe`): `replace` exchanges a new value for the existing referent, strictly conserving linear obligations (1 in, 1 out). Unlike destructive overwrite, `replace` operates soundly on non-droppable linear resources ($l_1$).
-   - *Privileged Dereference Guard* (`get-noncopyable-rejected`): Dereferencing (`!e`) requires copyability ($u_omega <=_U "upper"("tyMod"(A))$), preventing non-copyable values (such as `Box` or mutable `Ref`) from being duplicated out of a reference.
-   - *Derived Put Overwrite Guard* (`put-linear-overwrite-rejected`): Destructive overwrite ($e_1 := e_2$) drops the extracted old value and therefore strictly requires droppability ($"lower"("tyMod"(A)) <=_L l_0$), statically preventing unmanaged linear resources from being silently overwritten.
-   - *Bounded Region Quantification Soundness* (`bounded-region-poly-progress`, `lower-rlam`, `lower-rapp`): Bounded region abstraction and instantiation constructively lower to System F+Ref and satisfy progress with zero postulates.
-8. *Type-Preserving Lowering to $"SysF" + "Ref"$ & Constructive Progress* (`Lower.agda`):
-   - *Type & Context Lowering* (`lowerTy`, `lowerCtx`): Erases static region indices $r in "Fin" thin R$ and substructural modalities $m in "Mod"$, mapping $"tcont"_r^m (A, B)$ to the multi-method product $(⟦ A ⟧ -> ⟦ B ⟧) times (1 -> 1)$ (`resume` and `cleanup`) and $"ttag"_r^m (A, B)$ to $⟦ A ⟧ -> ((⟦ B ⟧ -> 1) times (1 -> 1)) -> bot$. Proven to commute with region renaming (`lowerTy-renR`), region strengthening (`lowerTy-strengthen`), type renaming (`lowerTy-ren`), type substitution (`lowerTy-sub`), and type instantiation (`lowerTy-inst`).
-   - *Derivation-Directed Term Lowering* (`lowerDerivation`): Every well-typed `irinquia` derivation $Gamma tack.r e : A tack.l U$ constructively lowers to a well-typed $"SysF" + "Ref"$ derivation $Sigma mid ⟦ Gamma ⟧ tack.r_F e' : ⟦ A ⟧$.
-   - *Postulate-Free Progress* (`f-progress`, `lowered-progress`): Via inductive value evidence (`IsVal`), store lookup evidence (`LookupStore`), and 1-line Canonical Forms lemmas (`canonical-arr`, `canonical-prod`, `canonical-all`, `canonical-ref`, `canonical-mu`, `canonical-never`), every closed well-typed $"SysF" + "Ref"$ term (and thus every lowered closed `irinquia` program) constructively either is a value or takes a small-step reduction $(e', S) arrow.r.long_F (e'', S')$.
-9. *Bipartite Session Protocol Soundness & Inherent Deadlock Freedom*:
-   For any well-formed bipartite protocol graph $G = (Q_B, Q_H, q_0, Sigma_"act", delta, Omega)$:
-   - *Turn-Based Alternation*: Because $Q_B inter Q_H = emptyset$, at every execution step exactly one party (Body in $Q_B$ or Handler in $Q_H$) possesses the active activation frame. Deadlocks, message queue races, and protocol desynchronization are structurally impossible because control transfers via direct stacklet frame pointer exchange without asynchronous buffering.
-   - *Linear Typestate Transitions*: Every `perform` transitions the session state from $q_B in Q_B$ to $q_H = delta(q_B, alpha) in Q_H$, and every `resume` transitions from $q_H in Q_H$ to $q_B' = delta(q_H, beta) in Q_B$. All operations are strictly verified against node-scoped action alphabets $Sigma_"act"(q)$.
-   - *Cleanup Obligation Preservation*: For all states where $Omega(q) = "MustCleanup"$, the continuation carries lower obligation $l_1$, statically guaranteeing that the continuation slice cannot be dropped without executing the registered dual cleanup path.
-10. *Deterministic Constraint Soundness & Fast Compilation*:
-    All generic constraints in $Delta = (Delta_alpha, Delta_r, Delta_m, Delta_Sigma)$ are decidable in deterministic polynomial time:
-    - Modality lattice bounds ($Delta tack.rr m_1 sqsubseteq m_2$) are decided in $O(1)$ bitwise operations;
-    - Lexical region outliving bounds ($Delta tack.rr r_"src" <=_F r_"dst"$) are decided in $O(1)$ scalar integer comparisons;
-    - Row equivalence and disjointness ($Delta tack.rr rho_1 equiv rho_2$) are decided in $O(|rho|)$ syntactic matching without backtracking;
-    - Signature type-sharing equations ($Delta tack.rr X <= Sigma "with type" alpha = tau$) are normalized in $O(n alpha(n))$ via disjoint-set Union-Find.
-    Consequently, generic type checking is fully syntax-directed and requires zero global proof search or Horn-clause backtracking engines.
+1. *Preservation & Progress*: Closed well-typed ANF expressions preserve well-typedness under CEK steps and either evaluate to a value or step without entering `"dangled"`, `"leaked"`, or `"reentered"` traps.
+2. *`let`-Region, Closure Borrow & Early Cut Soundness*: `"StrengthenTy"` prevents references, prompt entries, downward continuations, and $r = 0$ closures from outliving any `let` or `borrow_0` frame; `"closeUsage"` folds synchronous borrows $B$ into closure captures $K'$ so delayed `lambda`/`fix` bodies cannot smuggle borrows past moves or concurrent mutations; ordered `;` rejects `move ; borrow` and post-merge access to cut regions $C_"may"$; `"t-end-reg"` releases shared and exclusive loans uniformally by lexical depth ($L_z$) across aliases and closures without `Lock` heuristics, while $C_"may"(e) = emptyset$ prevents closures or resuming handlers from secretly cutting outer caller scopes.
+3. *Join-Point Basic Blocks & `named let` / `letrec` Expressiveness*: `"fix"` shares `"Any"` capture checking cleanly without second-class loop privileges in Core, while `with-alg_0` + `bot`-returning `fix` witnesses full multi-exit `named let` and tail-only `letrec` expressiveness (pure CFG basic blocks with `let`-generalization and non-unified exit types).
+4. *Symmetric Unprivileged `#:drop` & Partitioned Protocol Termination*: Both Primal `cont_P` teardown and Dual `cont_D` teardown lower to ordinary `eff` bridges over standard stack frames (`"reentered"`-free and `"leaked"`-free), with Dual exits unified at $B_"ret"$ and Primal exits partitioned per call edge $(q_P, alpha)$.
+5. *Decidable Constraint Checking*: All generic constraints resolve deterministically without backtracking ($O(1)$ modalities and region depth bounds, $O(|rho|)$ sorted row matching, $O(n alpha(n))$ signature sharing).

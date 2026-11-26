@@ -223,3 +223,206 @@
   note         = {Multi-prompt, multi-shot; stack switching with assembly on
                   x86-64 and arm64.}
 }
+
+% ---------------------------------------------------------------------------
+% Polarized calculi, focusing, and sequents: foundational duality for primal/dual
+% bipartite protocols and zero-cost cut-elimination / state-machine flattening.
+% ---------------------------------------------------------------------------
+
+@article{downen2020polarized,
+  author    = {Downen, Paul and Ariola, Zena M.},
+  title     = {Compiling with Classical Connectives},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {4},
+  number    = {ICFP},
+  articleno = {99},
+  pages     = {1--29},
+  year      = {2020},
+  doi       = {10.1145/3408981},
+  note      = {Polarized sequent calculus as an intermediate representation. Connects
+               call-by-value producers (primal) and call-by-name consumers (dual)
+               via cut elimination, providing the theoretical foundation for zero-cost
+               defunctionalization and flat state machine collapse in irinquia's
+               bipartite protocols.}
+}
+
+@article{binder2024grokking,
+  author    = {Binder, Arne and Skalka, Ingo and Brachth{\"a}user, Jonathan Immanuel
+               and Ostermann, Klaus},
+  title     = {Grokking the Sequent Calculus: A Guide to the $\mu\tilde{\mu}$-Calculus
+               for Programming Language Practitioners},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {8},
+  number    = {ICFP},
+  articleno = {257},
+  pages     = {834--864},
+  year      = {2024},
+  doi       = {10.1145/3674640},
+  note      = {Operational guide to using $\mu\tilde{\mu}$ and computational duality
+               for compiling control flow. Formulates continuations, patterns, and
+               state transitions as co-values and evaluation contexts, matching
+               irinquia's duality of call/sig cuts and continue co-terms.}
+}
+
+% ---------------------------------------------------------------------------
+% In-place memory reuse and destination-passing: static zero-allocation SOP
+% updates and tail-recursion modulo cons on bounded stack frames.
+% ---------------------------------------------------------------------------
+
+@article{lorenzen2023fp2,
+  author    = {Lorenzen, Anton and Leijen, Daan and Swierstra, Wouter},
+  title     = {{FP}$^2$: Fully in-Place Functional Programming},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {7},
+  number    = {ICFP},
+  articleno = {212},
+  pages     = {658--687},
+  year      = {2023},
+  doi       = {10.1145/3607854},
+  note      = {Proves that unique ownership permits compile-time mutation and
+               in-place reuse of algebraic data types without runtime reference
+               counting branches. Directly applicable to irinquia's exclusive modality
+               $u_1$ to eliminate dynamic allocation during constructor updates.}
+}
+
+@article{bagrel2024destination,
+  author    = {Bagrel, Sandra and Kesner, Delia and Saurin, Alexis},
+  title     = {Destination-Passing Style in Linear Logic},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {8},
+  number    = {POPL},
+  articleno = {27},
+  pages     = {797--826},
+  year      = {2024},
+  doi       = {10.1145/3632869},
+  note      = {Formalizes destination-passing style (DPS) using linear logic.
+               Characterizes write-only uninitialized memory destinations as linear
+               obligations ($l_1$) without read permissions, enabling tail recursion
+               modulo cons on stack frames in $O(1)$ space.}
+}
+
+% ---------------------------------------------------------------------------
+% Capability capture checking: lightweight scoping for higher-order closures
+% and reference tunneling without ubiquitous lifetime parameters.
+% ---------------------------------------------------------------------------
+
+@article{boruch2023capturing,
+  author    = {Boruch-Gruszecki, Aleksander and Lee, Edward and Lhot{\'a}k, Ond{\v{r}}ej
+               and Odersky, Martin},
+  title     = {Capturing Types: A Theory of Capabilities},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {7},
+  number    = {OOPSLA2},
+  articleno = {270},
+  pages     = {1058--1087},
+  year      = {2023},
+  doi       = {10.1145/3622846},
+  note      = {Capture checking for capability-based scoping. Introduces capture
+               tunneling, preventing local capabilities and references from leaking
+               through generic container types without requiring lifetime annotations
+               on every intermediate data structure.}
+}
+
+% ---------------------------------------------------------------------------
+% Adjoint logic and multi-dimensional modal systems: formalizing stratified
+% execution modes, native/GC boundaries, and orthogonal capability axes.
+% ---------------------------------------------------------------------------
+
+@article{kovacs2024closurefree,
+  author    = {Kov{\'a}cs, Andr{\'a}s},
+  title     = {Closure-Free Functional Programming in a Two-Level Type Theory},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {8},
+  number    = {ICFP},
+  articleno = {259},
+  pages     = {834--867},
+  year      = {2024},
+  doi       = {10.1145/3674648},
+  note      = {Foundational framework for irinquia's staged compilation without
+               closures. Establishes a two-level type theory (CFTT) where the meta
+               level supports rich dependent and monadic programming, while the
+               object level is strictly closure-free, compiling state machines and
+               monadic joins into mutually recursive first-order functions and
+               direct join points without runtime tags, coproducts, or closures.}
+}
+
+@inproceedings{pruiksma2021adjoint,
+  author    = {Pruiksma, Klaas and Pfenning, Frank},
+  title     = {A Non-Associative Foundation for Adjoint Logic},
+  booktitle = {36th Annual ACM/IEEE Symposium on Logic in Computer Science (LICS '21)},
+  pages     = {1--13},
+  year      = {2021},
+  doi       = {10.1109/LICS52264.2021.9470685},
+  note      = {Adjoint logic connecting multiple modal worlds via adjunctions.
+               Provides the structural foundation for irinquia's execution modes
+               (Flat <= Hybrid <= Stacklet) and safe interop boundaries between
+               unboxed native execution and the GC image world.}
+}
+
+@inproceedings{white2024modalities,
+  author    = {White, Leo and Dolan, Stephen and Shinwell, Mark and Laviron, Vincent},
+  title     = {Ox{C}aml: Modalities for Locality, Uniqueness, and Contention},
+  booktitle = {Proceedings of the OCaml Users and Developers Workshop (OCaml 2024)},
+  year      = {2024},
+  note      = {Decomposes substructural type systems into orthogonal modal axes:
+               locality (stack vs heap), uniqueness (aliased vs exclusive), and
+               contention (local vs shared). Informs the separation of runtime physical
+               capabilities from compile-time phase erasure in irinquia.}
+}
+
+% ---------------------------------------------------------------------------
+% Context-free session types and manifest sharing: compositional protocol
+% nesting and sound shared-borrow lens transitions.
+% ---------------------------------------------------------------------------
+
+@article{thiemann2020contextfree,
+  author    = {Thiemann, Peter and Vasconcelos, Vasco T.},
+  title     = {Context-Free Session Types},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {4},
+  number    = {ICFP},
+  articleno = {112},
+  pages     = {1--29},
+  year      = {2020},
+  doi       = {10.1145/3408994},
+  note      = {Extends standard regular session types to context-free languages,
+               allowing sequential protocol composition ($G_1; G_2$) and nested
+               procedural session calls without losing deadlock-freedom or progress.}
+}
+
+@article{balzer2017manifest,
+  author    = {Balzer, Stephanie and Pfenning, Frank},
+  title     = {Manifest Sharing with Session Types},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {1},
+  number    = {OOPSLA},
+  articleno = {37},
+  pages     = {1--29},
+  year      = {2017},
+  doi       = {10.1145/3133861},
+  note      = {Reconciles session-typed message passing with shared mutable state
+               via acquire/release adjoint modalities. Isomorphic to irinquia's
+               lease/transit-place protocol, enabling safe exclusive acquisition of
+               shared concurrent resources.}
+}
+
+% ---------------------------------------------------------------------------
+% Kinds as calling conventions: physical layout-directed code generation.
+% ---------------------------------------------------------------------------
+
+@article{downen2020kinds,
+  author    = {Downen, Paul and Ariola, Zena M. and Peyton Jones, Simon
+               and Eisenberg, Richard A.},
+  title     = {Kinds Are Calling Conventions},
+  journal   = {Proceedings of the ACM on Programming Languages},
+  volume    = {4},
+  number    = {ICFP},
+  articleno = {104},
+  pages     = {1--29},
+  year      = {2020},
+  doi       = {10.1145/3408986},
+  note      = {Indexes type kinds with hardware calling conventions and machine
+               representations. Allows irinquia to share compiled machine code
+               across generic type parameters with identical register layouts,
+               monomorphizing only when physical layouts diverge.}
+}

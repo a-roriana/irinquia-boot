@@ -1,0 +1,27 @@
+(define-sig Audit
+  [#:effect (audit [what String]) Int])
+
+(define-alg (Audit) #:as audit-log
+  (define #:effect (audit [what String] #:cont k)
+    (begin
+      (println (str-concat "audit: " what))
+      (continue k (str-len what)))))
+
+(define (checked [s String]) Int
+  (call/alg (audit s) ((k len) (+ len 1))))
+
+(define (main) Int
+  (begin
+    (let (([xs (Vec Int)] (vec-new)))
+      (begin
+        (vec-push! xs 1)
+        (vec-push! xs 2)
+        (println (int->str (vec-len xs)))
+        (println (-> xs (vec-at 0) (int->str)))
+        (doto xs (vec-set! 1 42))
+        (println (int->str (vec-at xs 1)))))
+    (with-alg (audit-log)
+      (println (int->str (checked "hello"))))
+    (when (= 1 1) (println "when-ok"))
+    (println (int->str (cond ((= 1 2) 10) (else 99))))
+    (exit 0)))

@@ -1,0 +1,226 @@
+;;; selfhost/lex.irq — tokenizer for irinquia surface syntax.
+;;;
+;;; Token kinds (kept as plain ints so the arena needs no extra ADT):
+;;;   0 (   1 )   2 [   3 ]   4 sym   5 int   6 float   7 bool
+;;;   8 str   9 char   10 quote   11 datum-comment (#;)   12 eof
+;;;
+;;; `starts`/`stops` are source offsets; `values` carries the parsed value of
+;;; ints, bools and chars (0 otherwise).  Floats are kept as source text.
+
+(define-type Toks
+  (Toks
+    [kinds (Vec Int)]
+    [starts (Vec Int)]
+    [stops (Vec Int)]
+    [values (Vec Int)]
+    [len Int]))
+
+(define (tok-len [t Toks]) Int (. t len))
+(define (tok-kind [t Toks] [i Int]) Int (vec-at (. t kinds) i))
+(define (tok-start [t Toks] [i Int]) Int (vec-at (. t starts) i))
+(define (tok-stop [t Toks] [i Int]) Int (vec-at (. t stops) i))
+(define (tok-value [t Toks] [i Int]) Int (vec-at (. t values) i))
+
+(define (is-space [c Int]) Bool
+  (or (= c 32) (= c 10) (= c 9) (= c 13) (= c 12)))
+
+(define (is-digit [c Int]) Bool (and (>= c 48) (<= c 57)))
+
+(define (is-upper [c Int]) Bool (and (>= c 65) (<= c 90)))
+
+(define (is-lower [c Int]) Bool (and (>= c 97) (<= c 122)))
+
+(define (is-alpha [c Int]) Bool (or (is-upper c) (is-lower c)))
+
+(define (is-digit-radix [c Int] [radix Int]) Bool
+  (cond
+    ((= radix 16)
+      (or (is-digit c) (and (>= c 97) (<= c 102)) (and (>= c 65) (<= c 70))))
+    ((= radix 8) (and (>= c 48) (<= c 55)))
+    ((= radix 2) (or (= c 48) (= c 49)))
+    (else (is-digit c))))
+
+(define (digit-value [c Int]) Int
+  (cond
+    ((is-digit c) (- c 48))
+    ((and (>= c 97) (<= c 102)) (+ 10 (- c 97)))
+    (else (+ 10 (- c 65)))))
+
+;;; A character that ends an atom.
+(define (is-delim [c Int]) Bool
+  (or (is-space c)
+      (= c 40) (= c 41) (= c 91) (= c 93)
+      (= c 34) (= c 59) (= c 39) (= c 44)))
+
+;;; Index just past a `;` line comment.
+(define (skip-line [src String] [i Int]) Int
+  (let loop (([j Int] i))
+    (if (or (>= j (str-len src)) (= (str-at src j) 10))
+        j
+        (loop (+ j 1)))))
+
+;;; Index just past a `#| ... |#` block comment (nesting-aware).  `i` points at
+;;; the `#` of the opening `#|`.
+(define (skip-block [src String] [i Int] [depth Int]) Int
+  (let loop (([j Int] (+ i 2)) ([d Int] depth))
+    (if (or (>= j (str-len src)) (= d 0))
+        j
+        (let (([c Int] (str-at src j))
+              ([n Int] (if (< (+ j 1) (str-len src)) (str-at src (+ j 1)) 0)))
+          (cond
+            ((and (= c 35) (= n 124)) (loop (+ j 2) (+ d 1)))
+            ((and (= c 124) (= n 35)) (loop (+ j 2) (- d 1)))
+            (else (loop (+ j 1) d)))))))
+
+;;; Index just past the closing quote of a string literal.  `i` points at the
+;;; opening quote.
+(define (skip-string [src String] [i Int]) Int
+  (let loop (([j Int] (+ i 1)))
+    (cond
+      ((>= j (str-len src)) (str-len src))
+      ((= (str-at src j) 92) (loop (+ j 2)))
+      ((= (str-at src j) 34) (+ j 1))
+      (else (loop (+ j 1))))))
+
+;;; Index just past the atom starting at `i`.
+(define (atom-end [src String] [i Int]) Int
+  (let loop (([j Int] i))
+    (if (or (>= j (str-len src)) (is-delim (str-at src j)))
+        j
+        (loop (+ j 1)))))
+
+;;; Does the range look like a number?  0 = symbol, 1 = integer, 2 = float.
+;;; Integers may carry a sign and radix prefixes are handled by the caller.
+(define (number-kind [src String] [start Int] [stop Int] [radix Int]) Int
+  (if (= radix 0)
+      (let (([first Int] (if (< start stop) (str-at src start) 0)))
+        (if (or (= first 43) (= first 45))
+            (number-kind src (+ start 1) stop 0)
+            (if (is-digit first)
+                (let loop (([j Int] (+ start 1)) ([kind Int] 1))
+                  (cond
+                    ((>= j stop) kind)
+                    ((and (= (str-at src j) 46) (= kind 1)) (loop (+ j 1) 2))
+                    ((and (or (= (str-at src j) 101) (= (str-at src j) 69)) (= kind 1))
+                      (let (([after Int] (if (< (+ j 1) stop)
+                                            (let (([c Int] (str-at src (+ j 1))))
+                                              (if (or (= c 43) (= c 45)) (+ j 2) (+ j 1)))
+                                            (+ j 1))))
+                        (if (and (< after stop) (is-digit (str-at src after)))
+                            2
+                            kind)))
+                    ((is-digit (str-at src j)) (loop (+ j 1) kind))
+                    (else 0)))
+                0)))
+      1))
+
+;;; Value of an integer token (sign and radix already normalised to `radix`).
+(define (int-value [src String] [start Int] [stop Int] [radix Int] [negative Int]) Int
+  (let loop (([j Int] start) ([acc Int] 0))
+    (if (or (>= j stop) (not (is-digit-radix (str-at src j) radix)))
+        (if (= negative 1) (- 0 acc) acc)
+        (loop (+ j 1) (+ (* acc radix) (digit-value (str-at src j)))))))
+
+(define (push-token [kinds (Vec Int)] [starts (Vec Int)] [stops (Vec Int)]
+                    [values (Vec Int)] [kind Int] [start Int] [stop Int] [value Int]) Int
+  (begin
+    (vec-push! kinds kind)
+    (vec-push! starts start)
+    (vec-push! stops stop)
+    (vec-push! values value)
+    (vec-len kinds)))
+
+;;; Named character literals: `space`, `newline`, `tab`, `return`.
+(define (named-char [src String] [start Int] [stop Int]) Int
+  (if (= (- stop start) 5)
+      (if (str-has? (str-sub src start (- stop start)) "space") 32 0)
+      (if (= (- stop start) 7)
+          (if (str-has? (str-sub src start (- stop start)) "newline") 10 0)
+          (if (= (- stop start) 3)
+              (if (str-has? (str-sub src start (- stop start)) "tab") 9 0)
+              (if (= (- stop start) 6)
+                  (if (str-has? (str-sub src start (- stop start)) "return") 13 0)
+                  0)))))
+
+(define (tokenize [src String]) Toks
+  (let (([kinds (Vec Int)] (vec-new))
+        ([starts (Vec Int)] (vec-new))
+        ([stops (Vec Int)] (vec-new))
+        ([values (Vec Int)] (vec-new)))
+    (let loop (([i Int] 0))
+      (if (>= i (str-len src))
+          (Toks kinds starts stops values (vec-len kinds))
+          (let (([c Int] (str-at src i)))
+            (cond
+              ((is-space c) (loop (+ i 1)))
+              ((= c 59) (loop (skip-line src i)))
+              ((= c 40) (begin (push-token kinds starts stops values 0 i (+ i 1) 0) (loop (+ i 1))))
+              ((= c 41) (begin (push-token kinds starts stops values 1 i (+ i 1) 0) (loop (+ i 1))))
+              ((= c 91) (begin (push-token kinds starts stops values 2 i (+ i 1) 0) (loop (+ i 1))))
+              ((= c 93) (begin (push-token kinds starts stops values 3 i (+ i 1) 0) (loop (+ i 1))))
+              ((= c 39) (begin (push-token kinds starts stops values 10 i (+ i 1) 0) (loop (+ i 1))))
+              ((= c 34)
+                (let (([stop Int] (skip-string src i)))
+                  (begin (push-token kinds starts stops values 8 i stop 0) (loop stop))))
+              ((= c 35) (loop (hash-token src i kinds starts stops values)))
+              (else
+                (let (([stop Int] (atom-end src i)))
+                  (let (([kind Int] (number-kind src i stop 0)))
+                    (begin
+                      (push-token kinds starts stops values
+                                  (cond ((= kind 1) 5) ((= kind 2) 6) (else 4))
+                                  i stop
+                                  (if (= kind 1) (int-value src i stop 10 0) 0))
+                      (loop stop)))))))))))
+
+;;; `#`-prefixed tokens: block comments, `#;`, chars, bools, radix ints and
+;;; `#:keyword`s.  Returns the index to continue tokenizing at.
+(define (hash-token [src String] [i Int]
+                    [kinds (Vec Int)] [starts (Vec Int)] [stops (Vec Int)]
+                    [values (Vec Int)]) Int
+  (let (([n Int] (if (< (+ i 1) (str-len src)) (str-at src (+ i 1)) 0)))
+    (cond
+      ;; `#|` block comment
+      ((= n 124) (skip-block src i 1))
+      ;; `#;` datum comment
+      ((= n 59)
+        (begin (push-token kinds starts stops values 11 i (+ i 2) 0) (+ i 2)))
+      ;; `#\` character literal
+      ((= n 92)
+        (let (([stop Int] (atom-end src (+ i 2))))
+          (begin
+            (push-token kinds starts stops values 9 i stop
+                        (if (= (- stop (+ i 2)) 1)
+                            (str-at src (+ i 2))
+                            (named-char src (+ i 2) stop)))
+            stop)))
+      ;; `#t` / `#f`
+      ((and (= n 116)
+            (or (= (+ i 2) (str-len src)) (is-delim (str-at src (+ i 2)))))
+        (begin (push-token kinds starts stops values 7 i (+ i 2) 1) (+ i 2)))
+      ((and (= n 102)
+            (or (= (+ i 2) (str-len src)) (is-delim (str-at src (+ i 2)))))
+        (begin (push-token kinds starts stops values 7 i (+ i 2) 0) (+ i 2)))
+      ;; radix prefixes
+      ((and (= n 120) (< (+ i 2) (str-len src)) (is-digit-radix (str-at src (+ i 2)) 16))
+        (radix-token src i 16 2 kinds starts stops values))
+      ((and (= n 111) (< (+ i 2) (str-len src)) (is-digit-radix (str-at src (+ i 2)) 8))
+        (radix-token src i 8 2 kinds starts stops values))
+      ((and (= n 98) (< (+ i 2) (str-len src)) (is-digit-radix (str-at src (+ i 2)) 2))
+        (radix-token src i 2 2 kinds starts stops values))
+      ;; anything else: an atom (this covers `#:keyword`)
+      (else
+        (let (([stop Int] (atom-end src i)))
+          (begin (push-token kinds starts stops values 4 i stop 0) stop))))))
+
+(define (radix-token [src String] [i Int] [radix Int] [offset Int]
+                     [kinds (Vec Int)] [starts (Vec Int)] [stops (Vec Int)]
+                     [values (Vec Int)]) Int
+  (let (([stop Int] (let loop (([j Int] (+ i offset)))
+                      (if (and (< j (str-len src)) (is-digit-radix (str-at src j) radix))
+                          (loop (+ j 1))
+                          j))))
+    (begin
+      (push-token kinds starts stops values 5 i stop
+                  (int-value src (+ i offset) stop radix 0))
+      stop)))

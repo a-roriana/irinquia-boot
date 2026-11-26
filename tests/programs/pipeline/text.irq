@@ -1,0 +1,16 @@
+;; Text helpers: keyword arguments, vectors, generic Option.
+(define-type #:forall (T) Option (None) (Some [value T]))
+
+(define (join [parts (Vec String)] [sep String] [#:limit Int 10]) String
+  (let loop (([i Int] 0) ([acc String] ""))
+    (if (or (>= i (vec-len parts)) (>= i limit))
+        acc
+        (let (([piece String] (vec-at parts i)))
+          (loop (+ i 1)
+                (if (= i 0) piece (str-concat (str-concat acc sep) piece)))))))
+
+(define (first-word [s String]) (Option String)
+  (let (([space Int] (str-find s " ")))
+    (if (< space 0)
+        (Some s)
+        (Some (str-sub s 0 space)))))

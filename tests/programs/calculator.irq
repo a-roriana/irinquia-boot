@@ -1,0 +1,87 @@
+;; A tiny arena-based calculator: the same shape a compiler frontend uses
+;; (flat vectors of node kinds + child indices, multi-field ADTs, elim, loops).
+
+(define-type Pair (Pair [first Int] [second Int]))
+(define-type ParseResult
+  (Ok [node Int] [next Int])
+  (Fail [at Int]))
+
+(define (is-digit [c Int]) Bool (and (>= c 48) (<= c 57)))
+(define (digit-value [c Int]) Int (- c 48))
+(define (is-space [c Int]) Bool (= c 32))
+
+(define (skip-spaces [s String] [i Int]) Int
+  (let loop (([j Int] i))
+    (if (and (< j (str-len s)) (is-space (str-at s j)))
+        (loop (+ j 1))
+        j)))
+
+(define (parse-number [s String] [i Int]) Pair
+  (let loop (([j Int] i) ([acc Int] 0))
+    (if (and (< j (str-len s)) (is-digit (str-at s j)))
+        (loop (+ j 1) (+ (* acc 10) (digit-value (str-at s j))))
+        (Pair acc j))))
+
+(define (push! [kinds (Vec Int)] [lefts (Vec Int)] [rights (Vec Int)]
+               [kind Int] [left Int] [right Int]) Int
+  (let (([slot Int] (vec-len kinds)))
+    (begin
+      (vec-push! kinds kind)
+      (vec-push! lefts left)
+      (vec-push! rights right)
+      slot)))
+
+(define (parse-atom [s String] [i Int]
+                    [kinds (Vec Int)] [lefts (Vec Int)] [rights (Vec Int)]) ParseResult
+  (let (([start Int] (skip-spaces s i)))
+    (if (and (< start (str-len s)) (is-digit (str-at s start)))
+        (let (([num Pair] (parse-number s start)))
+          (Ok (push! kinds lefts rights 0 (. num first) 0) (. num second)))
+        (Fail start))))
+
+(define (parse-sum [s String] [i Int]
+                   [kinds (Vec Int)] [lefts (Vec Int)] [rights (Vec Int)]) ParseResult
+  (elim (parse-atom s i kinds lefts rights)
+    ((Ok first-node after-atom)
+      (let loop (([acc Int] first-node) ([at Int] after-atom))
+        (let (([op-at Int] (skip-spaces s at)))
+          (if (>= op-at (str-len s))
+              (Ok acc op-at)
+              (let (([op Int] (str-at s op-at)))
+                (if (or (= op 43) (= op 42))
+                    (elim (parse-atom s (+ op-at 1) kinds lefts rights)
+                      ((Ok rhs after-rhs)
+                        (let (([kind Int] (if (= op 43) 1 2)))
+                          (loop (push! kinds lefts rights kind acc rhs) after-rhs)))
+                      ((Fail bad-at) (Fail bad-at)))
+                    (Ok acc op-at)))))))
+    ((Fail bad-at) (Fail bad-at))))
+
+(define (eval-node [kinds (Vec Int)] [lefts (Vec Int)] [rights (Vec Int)] [node Int]) Int
+  (let (([kind Int] (vec-at kinds node)))
+    (cond ((= kind 0) (vec-at lefts node))
+          ((= kind 1) (+ (eval-node kinds lefts rights (vec-at lefts node))
+                         (eval-node kinds lefts rights (vec-at rights node))))
+          (else (* (eval-node kinds lefts rights (vec-at lefts node))
+                   (eval-node kinds lefts rights (vec-at rights node)))))))
+
+(define (parse-program [s String]) Int
+  (let (([kinds (Vec Int)] (vec-new))
+        ([lefts (Vec Int)] (vec-new))
+        ([rights (Vec Int)] (vec-new)))
+    (elim (parse-sum s 0 kinds lefts rights)
+      ((Ok node next)
+        (begin
+          (println (str-concat "nodes=" (int->str (vec-len kinds))))
+          (eval-node kinds lefts rights node)))
+      ((Fail at)
+        (begin
+          (println (str-concat "parse error at " (int->str at)))
+          0)))))
+
+(define (main) Int
+  (begin
+    (println (int->str (parse-program "1 + 2 * 3")))
+    (println (int->str (parse-program "10*10")))
+    (println (int->str (parse-program "7")))
+    (exit 0)))

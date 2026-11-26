@@ -1,0 +1,24 @@
+(import text)
+
+(define (main) Int
+  (begin
+    (let (([parts (Vec String)] (vec-new)))
+      (begin
+        (vec-push! parts "alpha")
+        (vec-push! parts "beta")
+        (vec-push! parts "gamma")
+        (println (join parts "/" #:limit 2))
+        (println (join parts "/" #:limit 10))))
+    (elim (first-word "hello world")
+      ((Some w) (println (str-concat "first=" w)))
+      ((None) (println "first=<none>")))
+    (write-file "/tmp/irq-pipeline-out.txt" (join (vec-of "x" "y") "-" #:limit 5))
+    (println (read-file "/tmp/irq-pipeline-out.txt"))
+    (exit 0)))
+
+(define (vec-of [a String] [b String]) (Vec String)
+  (let (([v (Vec String)] (vec-new)))
+    (begin
+      (vec-push! v a)
+      (vec-push! v b)
+      v)))

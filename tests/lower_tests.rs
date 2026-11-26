@@ -1,0 +1,325 @@
+//! End-to-end tests for the native bootstrap pipeline:
+//! `irinquia source -> parse -> lower -> IrMod -> LLVM IR (verified)`.
+//!
+//! Every test runs `LlvmBackend::emit_ir`, which verifies the generated LLVM
+//! module before printing it, so a green test also means the emitted IR is
+//! structurally valid.
+
+#![cfg(feature = "native")]
+
+use irinquia_boot::{
+    ir::Backend,
+    llvm::LlvmBackend,
+    lower::lower_program,
+    parse::parse,
+    util::{Symbol, SymbolCons},
+};
+
+/// Lower and emit LLVM IR, panicking with the lower error on failure.
+fn emit(src: &str) -> String {
+    match try_emit(src) {
+        Ok(ir) => ir,
+        Err(err) => panic!("lowering failed: {err}\n--- program ---\n{src}"),
+    }
+}
+
+fn try_emit(src: &str) -> Result<String, String> {
+    let mut symbols = SymbolCons::new();
+    let root: Symbol = symbols.mk("root".to_string());
+    let forms = parse(src, &mut symbols)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())?;
+    let lowered = lower_program(&mut symbols, &[root], &forms).map_err(|err| err.to_string())?;
+    let mut backend = LlvmBackend::new(symbols, lowered.kinds);
+    backend.mk_mod(vec![root], lowered.module).map_err(|err| format!("{err:?}"))?;
+    backend.emit_ir().map_err(|err| err.to_string())
+}
+
+/// Expect the lowering (or codegen) step to fail with a message containing `needle`.
+fn expect_error(src: &str, needle: &str) {
+    match try_emit(src) {
+        Ok(ir) => panic!("expected an error containing {needle:?}, got:\n{ir}"),
+        Err(err) => assert!(
+            err.contains(needle),
+            "expected an error containing {needle:?}, got: {err}"
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Literals, functions, arithmetic
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lowers_a_constant_function() {
+    let ir = emit("(define (answer) Int 42)");
+    assert!(ir.contains("define i64 @\"root::answer\"()"));
+    assert!(ir.contains("ret i64 42"));
+}
+
+#[test]
+fn lowers_arithmetic_and_comparison() {
+    let ir = emit(
+        r#"
+        (define (add [a Int] [b Int]) Int (+ a b))
+        (define (less [a Int] [b Int]) Bool (< a b))
+        (define (blend [a Float] [b Float]) Float (+ (* a b) (- b a)))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::add\"(i64 %"));
+    assert!(ir.contains("add i64"));
+    assert!(ir.contains("define i1 @\"root::less\"(i64 %"));
+    assert!(ir.contains("icmp slt i64"));
+    assert!(ir.contains("define double @\"root::blend\"(double %"));
+    assert!(ir.contains("fmul double"));
+    assert!(ir.contains("fsub double"));
+}
+
+#[test]
+fn lowers_if_begin_and_let() {
+    let ir = emit(
+        r#"
+        (define (max-of [a Int] [b Int]) Int
+          (let (([big Int] 0))
+            (begin
+              (if (> a b)
+                  (set! big a)
+                  (set! big b))
+              big)))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::max-of\""));
+    assert!(ir.contains("icmp sgt i64"));
+    assert!(ir.contains("br i1"));
+}
+
+// ---------------------------------------------------------------------------
+// define-type, construction, projection, elim
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lowers_product_type_construction_and_projection() {
+    let ir = emit(
+        r#"
+        (define-type Point (Point [x Int] [y Int]))
+        (define (point-x [p Point]) Int (. p x))
+        (define (origin) Point (Point 1 2))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::point-x\"({ i64, i64 } %"));
+    assert!(ir.contains("extractvalue"));
+    assert!(ir.contains("{ i64, i64 }"));
+    // Constant aggregates are folded by LLVM; the constructor still lowered.
+    assert!(ir.contains("{ i64 1, i64 2 }"), "{ir}");
+}
+
+#[test]
+fn lowers_coproduct_construction_and_elim() {
+    let ir = emit(
+        r#"
+        (define-type Option (None) (Some [value Int]))
+        (define (wrap [v Int]) Option (Some v))
+        (define (unwrap-or [v Option] [fallback Int]) Int
+          (elim v
+            ((None) fallback)
+            ((Some value) value)))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::unwrap-or\""));
+    assert!(ir.contains("{ i8, [8 x i8] }"), "{ir}");
+    assert!(ir.contains("switch i8"));
+    assert!(ir.contains("extractvalue"));
+    assert!(ir.contains("insertvalue"));
+}
+
+#[test]
+fn lowers_product_elim_as_direct_projection() {
+    let ir = emit(
+        r#"
+        (define-type Point (Point [x Int] [y Int]))
+        (define (sum [p Point]) Int
+          (elim p
+            ((Point x y) (+ x y))))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::sum\""));
+    assert_eq!(ir.matches("extractvalue").count(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Local control: named let, letrec, lambdas
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lowers_named_let_as_a_loop() {
+    let ir = emit(
+        r#"
+        (define (countdown [n Int]) Int
+          (let loop (([i Int] n) ([acc Int] 0))
+            (if (= i 0)
+                acc
+                (loop (- i 1) (+ acc i)))))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::countdown\""));
+    // The loop is a local block graph: no recursive call, just branches.
+    assert!(!ir.contains("call i64 @\"root::countdown\""));
+    assert!(ir.contains("icmp eq i64"), "{ir}");
+}
+
+#[test]
+fn lowers_letrec_as_tail_call_blocks() {
+    let ir = emit(
+        r#"
+        (define (parity [n Int]) Bool
+          (letrec (((even? [n Int]) Bool (if (= n 0) #t (odd? (- n 1))))
+                   ((odd? [n Int]) Bool (if (= n 0) #f (even? (- n 1)))))
+            (even? n)))
+        "#,
+    );
+    assert!(ir.contains("define i1 @\"root::parity\""));
+    assert!(ir.contains("phi i1 [ true"), "{ir}");
+    assert!(ir.contains("phi i1 [ false"), "{ir}");
+}
+
+#[test]
+fn lowers_lambda_with_captures() {
+    let ir = emit(
+        r#"
+        (define (apply-add [x Int]) Int
+          ((lambda ([y Int]) (+ x y)) 7))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::apply-add\""));
+    assert!(ir.contains("__closure_"));
+    assert!(ir.contains("closure.env"));
+    assert!(ir.contains("closure.fn"));
+}
+
+#[test]
+fn lowers_top_level_value_thunks() {
+    let ir = emit(
+        r#"
+        (define answer Int 42)
+        (define (use-answer) Int (+ answer 1))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::answer\"()"));
+    assert!(ir.contains("call i64 @\"root::answer\"()"));
+}
+
+// ---------------------------------------------------------------------------
+// Surface sugar
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lowers_threading_and_doto_sugar() {
+    let ir = emit(
+        r#"
+        (define (inc [x Int]) Int (+ x 1))
+        (define (double [x Int]) Int (* x 2))
+        (define (both [x Int]) Int (-> x (inc) (double)))
+        (define (cascade [x Int]) Int (doto x (inc)))
+        "#,
+    );
+    assert!(ir.contains("call i64 @\"root::inc\""));
+    assert!(ir.contains("call i64 @\"root::double\""));
+}
+
+#[test]
+fn lowers_conditional_sugar() {
+    let ir = emit(
+        r#"
+        (define (classify [x Int]) Int
+          (when (< x 0) (abort-process x))
+          (cond ((= x 0) 10)
+                ((= x 1) 20)
+                (else 30)))
+        (define (both-true [a Bool] [b Bool]) Bool (and a b))
+        (define (either [a Bool] [b Bool]) Bool (or a b))
+        (define (inverted [a Bool]) Bool (not a))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::classify\""));
+    assert!(ir.contains("define i1 @\"root::both-true\""));
+    assert!(ir.contains("define i1 @\"root::either\""));
+    assert!(ir.contains("define i1 @\"root::inverted\""));
+    assert!(ir.contains("unreachable"));
+}
+
+// ---------------------------------------------------------------------------
+// References
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lowers_basic_reference_operations() {
+    let ir = emit(
+        r#"
+        (define (bump [x Int]) Int
+          (let (([slot (Ref Int)] (.&! x)))
+            (set! (&* slot) (+ (get (&* slot)) 1))
+            (replace (&* slot) 0)))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::bump\""));
+    assert!(ir.contains("malloc"));
+    assert!(ir.contains("store i64"));
+    assert!(ir.contains("load i64"));
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics for unsupported forms
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rejects_forms_that_are_not_lowered_yet() {
+    expect_error("(define (f [x Int]) Int (ref:proj x y))", "not allowed here");
+    expect_error("(define (f [x Int]) Int (transit! x))", "not allowed here");
+    expect_error(
+        "(define (f [x Int]) Int (call/alg (nope x) ((k) x)))",
+        "unknown effect",
+    );
+    // `Point` is not declared, so its layout is unknown.
+    expect_error("(define (f [p Point]) Int (. p x))", "projection");
+}
+
+#[test]
+fn requires_annotations_where_a_layout_is_needed() {
+    // `x` has no type, so the addition result cannot be laid out.
+    expect_error("(define (f [x]) Int (+ x 1))", "add an annotation");
+}
+
+// ---------------------------------------------------------------------------
+// Erased annotations and module prelude forms
+// ---------------------------------------------------------------------------
+
+#[test]
+fn erases_annotations_and_region_forms() {
+    let ir = emit(
+        r#"
+        (module my:mod #:no-prelude)
+        (export add)
+        (define #:pub #:forall ([T (Ord T)]) #:row ((Logger))
+            [(add [a Int] [b Int]) Int]
+          (end-reg (min-reg)
+            (unsafe (: (+ a b) Int))))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::add\"(i64 %"));
+    assert!(ir.contains("add i64"));
+}
+
+#[test]
+fn accepts_the_typing_forms_used_by_bootstrap_sources() {
+    // `#:forall`, `#:mod`, `(Ref ...)` annotations and `(min-reg)` regions are
+    // parsed and erased; only the layout survives.
+    let ir = emit(
+        r#"
+        (define-type #:pub #:opaque #:mod lin #:forall (T) Box (Box [inner Int]))
+        (define (box-open [b (Box Int)]) Int
+          (elim b ((Box inner) (: inner Int))))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::box-open\""));
+    assert!(ir.contains("extractvalue"));
+}

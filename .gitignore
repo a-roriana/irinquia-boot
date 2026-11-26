@@ -3,6 +3,8 @@
 .pi
 result
 
+prf/.lake
+
 # emacs lock/autosave files and generated docs
 .#*
 \#*#

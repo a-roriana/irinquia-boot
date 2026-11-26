@@ -65,6 +65,12 @@ pub enum RegionKind {
     Lexical {
         name: Option<Symbol>,
     },
+    /// A region with an installed handler for `effect`.
+    ///
+    /// The blocks reachable from `handler_entry` are the handler body: they are
+    /// lowered as their own (never returning) function and entered from
+    /// `Terminator::Perform`.  The other blocks of the region run with the
+    /// handler installed and resume into `exit_block`-side continuations.
     Handler {
         effect: ValuePath,
         handler_entry: BlockId,
@@ -215,10 +221,34 @@ pub struct NamedItem {
     pub item: ModItem,
 }
 
+/// Deterministic effect id derived from an effect's canonical name (`Sig:op`).
+///
+/// The lowerer registers handlers with this id and the backend performs with the
+/// same id, so no side table has to be threaded between them.
+pub fn effect_id(name: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    // Keep it positive and non-zero so it survives the C ABI as an int64.
+    (hash & 0x7fff_ffff_ffff_ffff).max(1)
+}
+
+/// A kind definition together with the module path it is bound to.
+///
+/// `DataKind::Nominal` refers to types by path, so the backend needs this
+/// name to resolve a nominal type to its definition.
+#[derive(Debug, Clone)]
+pub struct NamedKind {
+    pub path: ValuePath,
+    pub def: KindDef,
+}
+
 #[derive(Debug, Clone)]
 pub struct IrMod {
     pub ctnt: Vec<NamedItem>,
-    pub kinds: Vec<KindDef>,
+    pub kinds: Vec<NamedKind>,
 }
 
 #[derive(Debug, Clone)]
@@ -377,6 +407,12 @@ pub enum Terminator {
     },
     /// Delimited effect invocation: transfers control to handler,
     /// with dual destinations for resumption and in-band cleanup.
+    ///
+    /// The handler is the innermost enclosing `RegionKind::Handler` region for
+    /// `effect`; its `handler_entry` block is entered with the operation value,
+    /// the effect arguments and the continuation (`DataKind::Cont`, a pointer).
+    /// When the handler resumes, `resume_dest.block` receives the resumed value
+    /// first, followed by `resume_dest.args`.
     Perform {
         effect: ValuePath,
         op: ValueId,
@@ -385,6 +421,19 @@ pub enum Terminator {
         escape: bool,
         resume_dest: TargetDest,
         cleanup_dest: TargetDest,
+    },
+    /// Enters a handler scope (`with-alg`).
+    ///
+    /// The backend pushes an escape frame, installs `handlers`, and continues at
+    /// `body`.  If one of those handlers *returns* instead of resuming its
+    /// continuation, the returned (boxed) value is unboxed to `ret` and control
+    /// continues at `escape` — that is how a handler can leave the `with-alg`
+    /// early (`#:fin`, `fail`, ...).  A handler body that resumes never returns.
+    Install {
+        handlers: Vec<(ValuePath, ValueId)>,
+        body: TargetDest,
+        escape: TargetDest,
+        ret: ConsVal<DataKind>,
     },
     /// Resumes to the given continuation with a value
     Resume {

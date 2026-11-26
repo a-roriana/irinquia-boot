@@ -1,0 +1,83 @@
+(import lex)
+(import sexp)
+(import codegen)
+
+(define (usage) Int
+  (begin
+    (println "usage: selfhost <source.irq> [--tokens|--parse|--roundtrip|--emit-llvm|--emit-obj] [-o <out>]")
+    (exit 2)))
+
+(define (pick [i Int]) String
+  (if (< i (argc)) (argv i) ""))
+
+(define (find-output-path) String
+  (let loop (([i Int] 2))
+    (if (>= (+ i 1) (argc))
+        ""
+        (if (str= (argv i) "-o")
+            (argv (+ i 1))
+            (loop (+ i 1))))))
+
+(define (report-tokens [src String] [toks Toks]) Int
+  (let loop (([i Int] 0))
+    (if (>= i (tok-len toks))
+        0
+        (begin
+          (println (str-concat (str-concat (int->str (tok-kind toks i)) "@")
+                               (str-concat (int->str (tok-start toks i))
+                                           (str-concat ".." (int->str (tok-stop toks i))))))
+          (loop (+ i 1))))))
+
+(define (report-parse [src String] [a Arena]) Int
+  (begin
+    (print (print-arena a))
+    (println "")
+    0))
+
+;; Parse, print, re-parse and print again: the two renderings must agree.
+(define (report-roundtrip [src String] [a Arena]) Int
+  (let (([first String] (print-arena a)))
+    (let (([toks2 Toks] (tokenize first)))
+      (let (([b Arena] (new-arena)))
+        (begin
+          (parse-all toks2 first b)
+          (let (([second String] (print-arena b)))
+            (if (str= first second)
+                (begin (println (str-concat "roundtrip ok: " (int->str (arena-size a)))) 0)
+                (begin (println "roundtrip MISMATCH") (exit 1)))))))))
+
+(define (report-emit-llvm [a Arena] [out-path String]) Int
+  (let (([ir String] (emit-llvm a)))
+    (if (= (str-len out-path) 0)
+        (begin (print ir) 0)
+        (if (write-file out-path ir)
+            0
+            (begin (println (str-concat "selfhost: cannot write " out-path)) (exit 1))))))
+
+(define (report-emit-obj [a Arena] [out-path String]) Int
+  (if (= (str-len out-path) 0)
+      (begin (println "selfhost: --emit-obj requires -o <out.o>") (exit 2))
+      (if (= (emit-object a out-path) 1)
+          0
+          (exit 1))))
+
+(define (run [path String] [mode String] [out-path String]) Int
+  (let (([src String] (read-file path)))
+    (if (= 0 (str-len src))
+        (begin (println (str-concat "selfhost: cannot read " path)) (exit 1))
+        (let (([toks Toks] (tokenize src)))
+          (let (([a Arena] (new-arena)))
+            (begin
+              (parse-all toks src a)
+              (cond
+                ((str= mode "--tokens") (report-tokens src toks))
+                ((str= mode "--roundtrip") (report-roundtrip src a))
+                ((str= mode "--emit-llvm") (report-emit-llvm a out-path))
+                ((str= mode "--emit-obj") (report-emit-obj a out-path))
+                ((str= mode "--parse") (report-parse src a))
+                (else (report-parse src a)))))))))
+
+(define (main) Int
+  (if (< (argc) 2)
+      (usage)
+      (run (argv 1) (pick 2) (find-output-path))))
