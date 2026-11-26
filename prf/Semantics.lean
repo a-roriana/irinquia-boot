@@ -45,6 +45,8 @@ inductive ETerm : TermSort → Nat → Type where
   | withAlgPass {n : Nat} (vAlg : ETerm .val n) (body : ETerm .expr (n + 1)) : ETerm .expr n
   | withAlgAct  {n : Nat} (vAlg : ETerm .val n) (body : ETerm .expr (n + 1)) : ETerm .expr n
   | resume      {n : Nat} (vK : ETerm .val n) (beta : ActionId) (v : ETerm .val n) : ETerm .expr n
+  | allocLin    {n : Nat} (r : Nat) : ETerm .expr n
+  | consumeLin  {n : Nat} (v : ETerm .val n) : ETerm .expr n
 
 abbrev EVal  (n : Nat) := ETerm .val n
 abbrev EExpr (n : Nat) := ETerm .expr n
@@ -119,6 +121,8 @@ def renETerm {s : TermSort} {n m : Nat} (ρ : Fin n → Fin m) : ETerm s n → E
   | .withAlgPass vAlg e => .withAlgPass (renETerm ρ vAlg) (renETerm (liftRen ρ) e)
   | .withAlgAct vAlg e  => .withAlgAct (renETerm ρ vAlg) (renETerm (liftRen ρ) e)
   | .resume vK b v      => .resume (renETerm ρ vK) b (renETerm ρ v)
+  | .allocLin r         => .allocLin r
+  | .consumeLin v       => .consumeLin (renETerm ρ v)
 
 /-- Lift a parallel substitution under one binder. -/
 def liftSub {n m : Nat} (σ : Fin n → EVal m) : Fin (n + 1) → EVal (m + 1) :=
@@ -154,6 +158,8 @@ def subETerm {s : TermSort} {n m : Nat} (σ : Fin n → EVal m) : ETerm s n → 
   | .withAlgPass vAlg e => .withAlgPass (subETerm σ vAlg) (subETerm (liftSub σ) e)
   | .withAlgAct vAlg e  => .withAlgAct (subETerm σ vAlg) (subETerm (liftSub σ) e)
   | .resume vK b v      => .resume (subETerm σ vK) b (subETerm σ v)
+  | .allocLin r         => .allocLin r
+  | .consumeLin v       => .consumeLin (subETerm σ v)
 
 /-- Closed 1-variable substitution `e[0 := v]`. -/
 def subst0 (v : EVal 0) (e : EExpr 1) : EExpr 0 :=
@@ -170,9 +176,27 @@ inductive Trap where
   | reentered
   deriving DecidableEq, Repr, BEq
 
+/-- Runtime store cell: payload plus modality, single-shot consumption and
+    exclusive-lock flags (Layer 1.5 linearity bookkeeping, ported into Layer 1). -/
+structure RCell where
+  val      : EVal 0
+  mod      : Modality
+  consumed : Bool
+  locked   : Bool
+
+/-- Replace the payload of cell `c`, keeping modality and flags. -/
+def RCell.withVal (cells : List RCell) (c : Nat) (v : EVal 0) : List RCell :=
+  match cells[c]? with
+  | some cell => cells.set c { cell with val := v }
+  | none => cells
+
+/-- Does a region still hold an undischarged linear (`l1`) obligation? -/
+def hasUnconsumedLinR (cells : List RCell) : Bool :=
+  cells.any (fun c => decide (c.mod.lower = .l1) && !c.consumed)
+
 /-- Region store entry: active cell list (indexed by `cellId`) or freed region. -/
 inductive RegionState where
-  | active (cells : List (EVal 0))
+  | active (cells : List RCell)
   | freed
 
 /-- Store indexed directly by position (`regId = index`, `nextReg = S.length`). -/
@@ -190,7 +214,7 @@ def storeLookup (S : Store) (l : Loc) : LookupResult :=
   | some .freed => .freed
   | some (.active cells) =>
       match cells[l.cellId]? with
-      | some v => .ok v
+      | some cell => .ok cell.val
       | none => .oob
 
 def storeFree (S : Store) (regId : Nat) : Store :=
@@ -198,7 +222,7 @@ def storeFree (S : Store) (regId : Nat) : Store :=
 
 def storeUpdate (S : Store) (l : Loc) (v : EVal 0) : Store :=
   match S[l.regId]? with
-  | some (.active cells) => S.set l.regId (.active (cells.set l.cellId v))
+  | some (.active cells) => S.set l.regId (.active (RCell.withVal cells l.cellId v))
   | _ => S
 
 /-- CEK evaluation frames for closed erased terms (`formal.typ` Section 7). -/
@@ -220,6 +244,25 @@ inductive MachineState where
       (store : Store)
       (conts : List ContCell)
   | trapped (t : Trap)
+
+/-- The runtime cell produced by a linear allocation: a `unit` of linear modality, not yet
+    consumed and not locked. -/
+def linCell : RCell := ⟨.unit, Modality.lin, false, false⟩
+
+/-- Append one linear cell to the active region `r` (no-op if `r` is not active). -/
+def storeAllocLinear (S : Store) (r : Nat) : Store :=
+  match S[r]? with
+  | some (.active cells) => S.set r (.active (cells ++ [linCell]))
+  | _ => S
+
+/-- Mark the cell addressed by `l` as consumed (no-op if the address does not resolve). -/
+def storeConsumeLinear (S : Store) (l : Loc) : Store :=
+  match S[l.regId]? with
+  | some (.active cells) =>
+      match cells[l.cellId]? with
+      | some c => S.set l.regId (.active (cells.set l.cellId { c with consumed := true }))
+      | none => S
+  | _ => S
 
 /-- CEK small-step transition relation (`formal.typ` Section 7). -/
 inductive Step : MachineState → MachineState → Prop where
@@ -269,6 +312,12 @@ inductive Step : MachineState → MachineState → Prop where
       Step (.running (.resume (.contD k) beta v) F S K)
            (.running (.val v) F S K)
 
+  /-- Re-entering an already-used single-shot continuation handle is a trap. -/
+  | resumeReentered {k : ContId} {beta : ActionId} {v : EVal 0} {F S K} :
+      (∃ cell, K[k]? = some cell ∧ cell.used = true) →
+      Step (.running (.resume (.contD k) beta v) F S K)
+           (.trapped .reentered)
+
   | getOk {l : Loc} {v : EVal 0} {F S K} :
       storeLookup S l = .ok v →
       Step (.running (.get (.loc l)) F S K)
@@ -301,11 +350,49 @@ inductive Step : MachineState → MachineState → Prop where
       Step (.running (.val v) (.prompt p :: F) S K)
            (.running (.val v) F (storeFree S p) K)
 
+  /-- Exiting a `let` region that still holds an undischarged linear (`l1`) cell
+      leaks it: the machine traps. -/
+  | letExitLeaked {v : EVal 0} {i : Nat} {cells : List RCell} {F S K} :
+      S[i]? = some (.active cells) →
+      hasUnconsumedLinR cells = true →
+      Step (.running (.val v) (.letMark i :: F) S K) (.trapped .leaked)
+
+  /-- Prompt return with an undischarged linear (`l1`) cell in the region: leak trap. -/
+  | promptReturnLeaked {v : EVal 0} {p : PromptId} {cells : List RCell} {F S K} :
+      S[p]? = some (.active cells) →
+      hasUnconsumedLinR cells = true →
+      Step (.running (.val v) (.prompt p :: F) S K) (.trapped .leaked)
+
+  /-- Linear allocation: append a fresh linear cell to the active region `r`. -/
+  | allocLinOk {r : Nat} {cells : List RCell} {F S K} :
+      S[r]? = some (.active cells) →
+      Step (.running (.allocLin r) F S K)
+           (.running (.val (.loc ⟨r, cells.length⟩)) F (storeAllocLinear S r) K)
+
+  /-- Allocation into a region that is not active: dangling-region trap. -/
+  | allocLinDangled {r : Nat} {F S K} :
+      S[r]? = none →
+      Step (.running (.allocLin r) F S K) (.trapped .dangled)
+
+  /-- Consuming a linear cell. -/
+  | consumeLinOk {l : Loc} {F S K} :
+      Step (.running (.consumeLin (.loc l)) F S K)
+           (.running (.val (.unit : EVal 0)) F (storeConsumeLinear S l) K)
+
+  /-- Consuming through a dangling location: dangling-region trap. -/
+  | consumeLinDangled {l : Loc} {F S K} :
+      S[l.regId]? = none →
+      Step (.running (.consumeLin (.loc l)) F S K) (.trapped .dangled)
+
+  /-- Consuming an already locked cell is a double-use: leak trap. -/
+  | consumeLinLeaked {l : Loc} {cells : List RCell} {c : RCell} {F S K} :
+      S[l.regId]? = some (.active cells) → cells[l.cellId]? = some c → c.locked = true →
+      Step (.running (.consumeLin (.loc l)) F S K) (.trapped .leaked)
+
 /-- Reflexive-transitive closure of `Step`. -/
 inductive StepStar : MachineState → MachineState → Prop where
   | refl (st : MachineState) : StepStar st st
   | tail {st1 st2 st3 : MachineState} : Step st1 st2 → StepStar st2 st3 → StepStar st1 st3
-
 /-- A machine state is final (successfully terminated with a closed value and empty stack). -/
 def MachineState.isFinal : MachineState → Prop
   | .running (.val _) [] _ _ => True

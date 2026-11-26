@@ -113,6 +113,17 @@ char* irq_read_file(const char* path) {
   return buffer;
 }
 
+int64_t irq_system(const char* command) {
+  if (!command) return -1;
+  fflush(stdout);
+  return (int64_t)system(command);
+}
+
+const char* irq_getenv(const char* name) {
+  if (!name) return NULL;
+  return getenv(name);
+}
+
 _Bool irq_write_file(const char* path, const char* contents) {
   if (!path) return 0;
   FILE* file = fopen(path, "wb");
@@ -261,6 +272,31 @@ void irq_vec_free(void* handle) {
   if (!vec) return;
   free(vec->items);
   free(vec);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Bootstrap: flat records (products and tagged sums) for `selfhost/`         */
+/* ------------------------------------------------------------------------- */
+
+/* A record is a heap array of 64-bit slots, so a product is its fields and a
+ * sum is a leading tag slot followed by the payload of every constructor. */
+int64_t irq_record_new(int64_t slots) {
+  int64_t count = slots < 1 ? 1 : slots;
+  int64_t* record = (int64_t*)irq_alloc((size_t)count * sizeof(int64_t));
+  for (int64_t i = 0; i < count; i++) record[i] = 0;
+  return (int64_t)(intptr_t)record;
+}
+
+int64_t irq_record_get(int64_t handle, int64_t index) {
+  int64_t* record = (int64_t*)(intptr_t)handle;
+  if (!record) irq_abort("record-get on a null record");
+  return record[index];
+}
+
+void irq_record_set(int64_t handle, int64_t index, int64_t value) {
+  int64_t* record = (int64_t*)(intptr_t)handle;
+  if (!record) irq_abort("record-set on a null record");
+  record[index] = value;
 }
 
 /* ------------------------------------------------------------------------- */

@@ -1,4 +1,5 @@
 import Runtime
+import Proofs.CellsMono
 
 namespace Irinquia.Proofs
 
@@ -20,6 +21,10 @@ theorem rty_wf_mono {a : RTy} {b1 b2 : Nat} (hle : b1 ≤ b2) (hwf : a.wf b1) : 
   induction a with
   | unit => intro hwf; exact hwf
   | bot => intro hwf; exact hwf
+  | linRes r =>
+      intro hwf
+      simp only [RTy.wf, RTy.wfB, decide_eq_true_eq] at hwf ⊢
+      omega
   | prod a b iha ihb =>
       intro hwf
       simp [RTy.wf, RTy.wfB] at hwf ⊢
@@ -115,6 +120,91 @@ theorem rtyping_ty_wf : ∀ {ST : StoreTy} {bound : Nat} {s : TermSort} {n : Nat
 def StoreAgreeBelow (bound : Nat) (ST1 ST2 : StoreTy) : Prop :=
   ∀ j, j < bound → ST1[j]? = ST2[j]?
 
+/-! ## 3b. Cell-level monotonicity of the runtime typing judgments -/
+
+/-- Transport a runtime typing along a cell-level extension of the store typing.  The only
+    rule that reads cell types is `rLoc`, which keeps its type by the prefix property
+    `stCellsLe_active`; `rWithAlgAct` composes with `stCellsLeBelow_trans`. -/
+theorem rtyping_cells_mono : ∀ {ST ST' : StoreTy} {bound : Nat} {s : TermSort} {n : Nat}
+    {Γ : RCtx n} {t : ETerm s n} {a : RTy},
+    STCellsLeBelow bound ST ST' →
+    RTyping ST bound Γ t a →
+    RTyping ST' bound Γ t a := by
+  intro ST ST' bound s n Γ t a hmono h
+  revert hmono
+  induction h with
+  | rVar hx hwf => intro _; exact .rVar hx hwf
+  | rUnit => intro _; exact .rUnit
+  | rLoc hlt hst hcell hwf =>
+      intro hmono
+      have hc := hmono _ hlt
+      rw [hst] at hc
+      obtain ⟨cells', hcells'⟩ := cellListLe_active_inv hc
+      rw [hcells'] at hc
+      have hpre := hc.2
+      refine .rLoc hlt hcells' ?_ hwf
+      rw [hpre _ (by
+        obtain ⟨hlt', -⟩ := List.getElem?_eq_some_iff.mp hcell
+        exact hlt')]
+      exact hcell
+  | rLam hle hwfa hwfb _ ih =>
+      intro hmono; exact .rLam hle hwfa hwfb (ih (stCellsLeBelow_mono hle hmono))
+  | rPair _ _ ih1 ih2 => intro hmono; exact .rPair (ih1 hmono) (ih2 hmono)
+  | rInl _ hwf ih => intro hmono; exact .rInl (ih hmono) hwf
+  | rInr _ hwf ih => intro hmono; exact .rInr (ih hmono) hwf
+  | rAlgPass hwf => intro _; exact .rAlgPass hwf
+  | rAlgAct hwf => intro _; exact .rAlgAct hwf
+  | rContP hlt => intro _; exact .rContP hlt
+  | rRoll _ ih => intro hmono; exact .rRoll (ih hmono)
+  | rContD hwf => intro _; exact .rContD hwf
+  | rVal _ ih => intro hmono; exact .rVal (ih hmono)
+  | rApp _ _ ih1 ih2 => intro hmono; exact .rApp (ih1 hmono) (ih2 hmono)
+  | rLetReg _ hwfa hwfb _ ih1 ih2 =>
+      intro hmono; exact .rLetReg (ih1 hmono) hwfa hwfb (ih2 hmono)
+  | rSplit _ _ ih1 ih2 => intro hmono; exact .rSplit (ih1 hmono) (ih2 hmono)
+  | rCase _ _ _ ih1 ih2 ih3 =>
+      intro hmono; exact .rCase (ih1 hmono) (ih2 hmono) (ih3 hmono)
+  | rAbsurd _ hwf ih => intro hmono; exact .rAbsurd (ih hmono) hwf
+  | rGet _ ih => intro hmono; exact .rGet (ih hmono)
+  | rReplace _ _ ih1 ih2 => intro hmono; exact .rReplace (ih1 hmono) (ih2 hmono)
+  | rWithAlgPass _ _ ih1 ih2 =>
+      intro hmono; exact .rWithAlgPass (ih1 hmono) (ih2 hmono)
+  | rWithAlgAct _ hwf hbody ihv =>
+      intro hmono
+      exact .rWithAlgAct (ihv hmono) hwf
+        (fun ST'' p hle hlen hmono₂ =>
+          hbody ST'' p hle hlen (stCellsLeBelow_trans hmono hmono₂))
+  | rUnroll _ hwf _ ih1 ih2 => intro hmono; exact .rUnroll (ih1 hmono) hwf (ih2 hmono)
+  | rBorReg hx hwf _ ih => intro hmono; exact .rBorReg hx hwf (ih hmono)
+  | rProjRefFst _ ih => intro hmono; exact .rProjRefFst (ih hmono)
+  | rProjRefSnd _ ih => intro hmono; exact .rProjRefSnd (ih hmono)
+  | rResume _ _ ih1 ih2 => intro hmono; exact .rResume (ih1 hmono) (ih2 hmono)
+
+/-- The evaluation stack is transported along the same cell-level extension. -/
+theorem stackTyping_cells_mono : ∀ {ST ST' : StoreTy} {bound : Nat} {F : List Frame}
+    {a b : RTy},
+    STCellsLeBelow bound ST ST' →
+    ST.length = ST'.length →
+    StackTyping ST bound F a b →
+    StackTyping ST' bound F a b := by
+  intro ST ST' bound F a b hmono hlen h
+  revert hmono hlen
+  induction h with
+  | sNil => intro _ _; exact .sNil
+  | sLetCont hwfa hwfb he _ ih =>
+      intro hmono hlen
+      exact .sLetCont hwfa hwfb (rtyping_cells_mono hmono he) (ih hmono hlen)
+  | sLetMark hle hlt hfr hwfa _ ih =>
+      intro hmono hlen
+      refine .sLetMark hle (by rw [← hlen]; exact hlt) ?_ hwfa
+        (ih (stCellsLeBelow_mono (by omega) hmono) hlen)
+      exact freedRange_cells_mono_below (stCellsLeBelow_mono (by omega) hmono) hfr
+  | sPrompt hle hlt hfr hwfa _ ih =>
+      intro hmono hlen
+      refine .sPrompt hle (by rw [← hlen]; exact hlt) ?_ hwfa
+        (ih (stCellsLeBelow_mono (by omega) hmono) hlen)
+      exact freedRange_cells_mono_below (stCellsLeBelow_mono (by omega) hmono) hfr
+
 theorem rtyping_agree_below : ∀ {ST1 ST2 : StoreTy} {bound : Nat} {s : TermSort} {n : Nat}
     {Γ : RCtx n} {t : ETerm s n} {a : RTy},
     StoreAgreeBelow bound ST1 ST2 →
@@ -156,7 +246,9 @@ theorem rtyping_agree_below : ∀ {ST1 ST2 : StoreTy} {bound : Nat} {s : TermSor
       intro hague
       exact .rWithAlgAct (ihv hague) hwf
         (fun ST' p hle hlen happ =>
-          hbody ST' p hle hlen (fun j hj => (hague j hj).trans (happ j hj)))
+          hbody ST' p hle hlen (fun j hj => by
+            rw [hague j (by omega)]
+            exact happ j hj))
   | rRoll _ ih => intro hague; exact .rRoll (ih hague)
   | rContD hwf => intro hague; exact .rContD hwf
   | rUnroll _ hwf _ ihv ihbody =>
@@ -488,7 +580,8 @@ theorem rtyping_swap {ST1 ST2 : StoreTy} {bd p : Nat} {s : TermSort} {n : Nat}
       intro ST' p' hle hlen happ
       exact hbody ST' p' hle hlen (fun j hj => by
         have hjp : j ≤ p := by omega
-        exact (agr j hjp (by omega)).trans (happ j hj))
+        rw [agr j hjp (by omega)]
+        exact happ j hj)
   | rRoll _ ih => intro agr hbd; exact .rRoll (ih agr hbd)
   | rContD hwf => intro agr hbd; exact .rContD hwf
   | rUnroll _ hwf _ ihv ihbody =>
@@ -762,7 +855,7 @@ theorem rty_sub_filterWf {ST : StoreTy} {bound r n m : Nat} {Γ : RCtx n} {Γ' :
 theorem rty_sub_contP {ST ST₂ : StoreTy} {bound n m p : Nat} {Γ : RCtx n} {Γ' : RCtx m}
     (σ : Fin n → EVal m)
     (hσ : ∀ x ax, Γ x = some ax → RTyping ST bound Γ' (σ x) ax)
-    (hagree : StoreAgreeBelow bound ST ST₂) (hle : bound ≤ p) :
+    (hagree : STCellsLeBelow bound ST ST₂) (hle : bound ≤ p) :
     ∀ x ax, (RCtx.extend (RTy.contP p) Γ) x = some ax →
       RTyping ST₂ (p + 1) (RCtx.extend (RTy.contP p) Γ') (liftSub σ x) ax := by
   intro x ax hx
@@ -776,7 +869,7 @@ theorem rty_sub_contP {ST ST₂ : StoreTy} {bound n m p : Nat} {Γ : RCtx n} {Γ
     (fun i hx => by
       simp only [RCtx.extend] at hx
       exact rtyping_ren Fin.succ
-        (rtyping_weaken_bound (rtyping_agree_below hagree (hσ i ax hx)) (by omega))
+        (rtyping_weaken_bound (rtyping_cells_mono hagree (hσ i ax hx)) (by omega))
         (by intro y ay hy; simp only [RCtx.extend, Fin.cases_succ]; exact hy))
     x hx
 
@@ -853,9 +946,10 @@ theorem rtyping_sub : ∀ {ST : StoreTy} {bound : Nat} {s : TermSort} {n m : Nat
           ihb ST' p hle hlen happ
             (Γ' := RCtx.extend (RTy.contP p) Γ') (liftSub σ)
             (rty_sub_contP σ hσ
-              (fun j hj => (happ j hj).trans
-                (List.getElem?_append_left (l₁ := ST')
-                  (by rw [← hlen]; exact Nat.lt_of_lt_of_le hj hle)).symm)
+              (fun j hj => by
+                rw [List.getElem?_append_left (l₁ := ST')
+                  (by rw [← hlen]; exact Nat.lt_of_lt_of_le hj hle)]
+                exact happ j hj)
               hle))
   | rRoll _ ih => intro m Γ' σ hσ; exact .rRoll (ih σ hσ)
   | rContD hwf => intro m Γ' σ hσ; exact .rContD hwf
@@ -954,10 +1048,10 @@ def CellOk (ST : StoreTy) (S : Store) (j : Nat) : Prop :=
   match ST[j]?, S[j]? with
   | none, none => True
   | some RegTy.freed, some RegionState.freed => True
-  | some (RegTy.active tys), some (RegionState.active vals) =>
-      vals.length = tys.length ∧
-      ∀ (c : Nat) (a : RTy) (v : EVal 0), tys[c]? = some a → vals[c]? = some v →
-        RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty v a
+  | some (RegTy.active tys), some (RegionState.active cells) =>
+      cells.length = tys.length ∧
+      ∀ (c : Nat) (a : RTy) (cell : RCell), tys[c]? = some a → cells[c]? = some cell →
+        RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty cell.val a
   | _, _ => False
 
 theorem storeOk_iff {ST : StoreTy} {S : Store} :
@@ -1066,10 +1160,11 @@ theorem storeTyFree_getElem?_self_none {ST : StoreTy} {i : Nat} (hi : ST.length 
     (storeTyFree ST i)[i]? = none :=
   List.getElem?_eq_none (by rw [storeTyFree_length]; exact hi)
 
-theorem storeUpdate_getElem?_self {S : Store} {l : Loc} {v : EVal 0} {cells : List (EVal 0)}
-    (hs : S[l.regId]? = some (.active cells)) (hlt : l.regId < S.length) :
-    (storeUpdate S l v)[l.regId]? = some (.active (cells.set l.cellId v)) := by
-  simp only [storeUpdate, hs]
+theorem storeUpdate_getElem?_self {S : Store} {l : Loc} {v : EVal 0} {cells : List RCell}
+    {cell : RCell} (hs : S[l.regId]? = some (.active cells)) (hc : cells[l.cellId]? = some cell)
+    (hlt : l.regId < S.length) :
+    (storeUpdate S l v)[l.regId]? = some (.active (cells.set l.cellId { cell with val := v })) := by
+  simp only [storeUpdate, hs, RCell.withVal, hc]
   exact List.getElem?_set_self hlt
 
 theorem storeUpdate_getElem?_ne {S : Store} {l : Loc} {v : EVal 0} {j : Nat}
@@ -1081,7 +1176,8 @@ theorem storeUpdate_getElem?_ne {S : Store} {l : Loc} {v : EVal 0} {j : Nat}
       cases rs with
       | freed => rfl
       | active cells =>
-          exact List.getElem?_set_ne (a := RegionState.active (cells.set l.cellId v)) (Ne.symm h)
+          exact List.getElem?_set_ne (a := RegionState.active (RCell.withVal cells l.cellId v))
+            (Ne.symm h)
 
 theorem storeUpdate_length {S : Store} {l : Loc} {v : EVal 0} :
     (storeUpdate S l v).length = S.length := by
@@ -1091,16 +1187,17 @@ theorem storeUpdate_length {S : Store} {l : Loc} {v : EVal 0} :
   | some rs =>
       cases rs with
       | freed => rfl
-      | active cells => simp only [List.length_set]
+      | active cells =>
+          simp [List.length_set]
 
 /-- `storeLookup` on an active region whose cell exists. -/
-theorem storeLookup_of_active {S : Store} {l : Loc} {cells : List (EVal 0)}
+theorem storeLookup_of_active {S : Store} {l : Loc} {cells : List RCell}
     (hs : S[l.regId]? = some (.active cells)) (hc : l.cellId < cells.length) :
     ∃ v, storeLookup S l = .ok v := by
   simp only [storeLookup, hs]
   cases h : cells[l.cellId]? with
   | none => exact absurd hc (Nat.not_lt.mpr (List.getElem?_eq_none_iff.mp h))
-  | some v => exact ⟨v, rfl⟩
+  | some cell => exact ⟨cell.val, rfl⟩
 
 theorem storeLookup_freed_inv {S : Store} {l : Loc} (h : storeLookup S l = .freed) :
     S[l.regId]? = some .freed := by
@@ -1131,21 +1228,83 @@ theorem storeLookup_oob_inv {S : Store} {l : Loc} (h : storeLookup S l = .oob) :
           | none => rfl
           | some v => simp [hs, hc] at h
 
+/-- Appending a fresh (empty) region keeps the store free of linear obligations. -/
+theorem linFresh_append {S : Store} [h : LinFresh S] :
+    LinFresh (S ++ [RegionState.active []]) := by
+  refine ⟨fun j c cells cell hj hc hmod => ?_⟩
+  rw [List.getElem?_append] at hj
+  split at hj
+  · exact h.fresh j c cells cell hj hc hmod
+  · have h0 : j - S.length = 0 := list_getElem?_singleton hj
+    rw [h0] at hj
+    simp only [List.getElem?_cons_zero, Option.some.injEq, RegionState.active.injEq] at hj
+    subst hj
+    simp at hc
+
+/-- Freeing a region keeps the store free of linear obligations. -/
+theorem linFresh_free {S : Store} [h : LinFresh S] (i : Nat) : LinFresh (storeFree S i) := by
+  refine ⟨fun j c cells cell hj hc hmod => ?_⟩
+  rw [storeFree_getElem?] at hj
+  split at hj
+  · split at hj <;> cases hj
+  · exact h.fresh j c cells cell hj hc hmod
+
+/-- Overwriting a payload (modality and flags preserved) keeps the store linear-free. -/
+theorem linFresh_update {S : Store} [h : LinFresh S] {l : Loc}
+    {cellsS : List RCell} {cell0 : RCell}
+    (v : EVal 0) (hs : S[l.regId]? = some (.active cellsS))
+    (hc0 : cellsS[l.cellId]? = some cell0) :
+    LinFresh (storeUpdate S l v) := by
+  refine ⟨fun j c cells cell hj hc hmod => ?_⟩
+  by_cases hjreg : j = l.regId
+  · subst hjreg
+    have hnew : (storeUpdate S l v)[l.regId]? =
+        some (.active (cellsS.set l.cellId { cell0 with val := v })) :=
+      storeUpdate_getElem?_self hs hc0 (list_getElem?_some_lt hs)
+    rw [hnew] at hj
+    simp only [Option.some.injEq, RegionState.active.injEq] at hj
+    subst hj
+    rw [List.getElem?_set] at hc
+    split at hc
+    · split at hc
+      · simp only [Option.some.injEq] at hc
+        subst hc
+        exact h.fresh l.regId l.cellId cellsS cell0 hs hc0 hmod
+      · cases hc
+    · exact h.fresh l.regId c cellsS cell hs hc hmod
+  · rw [storeUpdate_getElem?_ne hjreg] at hj
+    exact h.fresh j c cells cell hj hc hmod
+
+/-- A store satisfying `LinFresh` has no unconsumed linear cell, so the region-exit
+    leak trap is unreachable from a well-typed configuration. -/
+theorem linFresh_not_leak {S : Store} [h : LinFresh S] {j : Nat} {cells : List RCell}
+    (hj : S[j]? = some (.active cells)) : hasUnconsumedLinR cells = false := by
+  cases hany : hasUnconsumedLinR cells with
+  | false => rfl
+  | true =>
+      obtain ⟨cell, hmem, hpred⟩ := List.any_eq_true.mp hany
+      obtain ⟨c, hc⟩ := List.mem_iff_getElem?.mp hmem
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hpred
+      have hcons : cell.consumed = true := h.fresh j c cells cell hj hc hpred.1
+      rw [hcons] at hpred
+      simp at hpred
+
 /-- A well-typed store region pins down the runtime type and typing of every cell. -/
 theorem storeOk_cell_typing {ST : StoreTy} {S : Store} (h : StoreOk ST S) {j : Nat}
-    {tys : List RTy} {vals : List (EVal 0)} {a : RTy} {c : Nat}
-    (hst : ST[j]? = some (.active tys)) (hs : S[j]? = some (.active vals))
+    {tys : List RTy} {cells : List RCell} {a : RTy} {c : Nat}
+    (hst : ST[j]? = some (.active tys)) (hs : S[j]? = some (.active cells))
     (hc : tys[c]? = some a) :
-    ∃ v, vals[c]? = some v ∧ RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty v a := by
+    ∃ cell, cells[c]? = some cell ∧ RTy.wf (j + 1) a ∧
+      RTyping ST (j + 1) RCtx.empty cell.val a := by
   have hc' := h.2 j
   simp only [hst, hs] at hc'
   obtain ⟨hlen, hcl⟩ := hc'
-  have hcv : c < vals.length := by
+  have hcv : c < cells.length := by
     rw [hlen]
     exact list_getElem?_some_lt hc
-  obtain ⟨v, hv⟩ := list_exists_getElem?_of_lt hcv
-  obtain ⟨hwf, hty⟩ := hcl c a v hc hv
-  exact ⟨v, hv, hwf, hty⟩
+  obtain ⟨cell, hv⟩ := list_exists_getElem?_of_lt hcv
+  obtain ⟨hwf, hty⟩ := hcl c a cell hc hv
+  exact ⟨cell, hv, hwf, hty⟩
 
 /-! ### 4.4 Store agreement -/
 
@@ -1268,18 +1427,22 @@ theorem storeOk_update {ST : StoreTy} {S : Store} {l : Loc} {cells : List RTy} {
   | some rs =>
       cases rs with
       | freed => simp only [CellOk, hst, hs] at hc
-      | active vals =>
+      | active cellsS =>
           simp only [CellOk, hst, hs] at hc
           obtain ⟨hlen2, hcl⟩ := hc
           have hvw : RTy.wf (l.regId + 1) a := rtyping_ty_wf hv
           have hcellLt : l.cellId < cells.length := list_getElem?_some_lt hcell
+          have hcellS : ∃ c0 : RCell, cellsS[l.cellId]? = some c0 := by
+            have hlt : l.cellId < cellsS.length := by rw [hlen2]; exact hcellLt
+            exact list_exists_getElem?_of_lt hlt
+          obtain ⟨cell0, hcell0⟩ := hcellS
           refine ⟨by simp only [storeUpdate_length]; exact hlen, ?_⟩
           intro j
           by_cases hj : j = l.regId
           · rw [hj]
-            simp only [CellOk, hst, storeUpdate_getElem?_self hs hltS]
+            simp only [CellOk, hst, storeUpdate_getElem?_self hs hcell0 hltS]
             refine ⟨by rw [List.length_set, hlen2], ?_⟩
-            intro c a' v' hc1 hc2
+            intro c a' cell' hc1 hc2
             by_cases hce : c = l.cellId
             · subst hce
               rw [List.getElem?_set_self (by rw [hlen2]; exact hcellLt)] at hc2
@@ -1289,7 +1452,7 @@ theorem storeOk_update {ST : StoreTy} {S : Store} {l : Loc} {cells : List RTy} {
               subst hc2
               exact ⟨hvw, hv⟩
             · rw [List.getElem?_set_ne (Ne.symm hce)] at hc2
-              exact hcl c a' v' hc1 hc2
+              exact hcl c a' cell' hc1 hc2
           · simp only [CellOk]
             rw [storeUpdate_getElem?_ne hj]
             exact hcells j
@@ -1412,20 +1575,20 @@ theorem rtyping_empty_pair_inv {ST : StoreTy} {bound : Nat} {v : EVal 0} {a b : 
 /-- The store agrees with the store typing on the status `<active, len>` of a region. -/
 theorem storeOk_store_active {ST : StoreTy} {S : Store} (h : StoreOk ST S) {j : Nat}
     {tys : List RTy} (hst : ST[j]? = some (.active tys)) :
-    ∃ vals, S[j]? = some (.active vals) ∧ vals.length = tys.length := by
+    ∃ cells, S[j]? = some (.active cells) ∧ cells.length = tys.length := by
   have hc := h.2 j
   cases hs : S[j]? with
   | none => simp only [hst, hs] at hc
   | some x => cases x with
     | freed => simp only [hst, hs] at hc
-    | active vals =>
-        refine ⟨vals, rfl, ?_⟩
+    | active cells =>
+        refine ⟨cells, rfl, ?_⟩
         simp only [hst, hs] at hc
         exact hc.1
 
 /-- Inverse of `storeLookup`: an `ok` result exhibits the region and the cell read. -/
 theorem storeLookup_ok_inv {S : Store} {l : Loc} {v : EVal 0} (h : storeLookup S l = .ok v) :
-    ∃ cells, S[l.regId]? = some (.active cells) ∧ cells[l.cellId]? = some v := by
+    ∃ cells cell, S[l.regId]? = some (.active cells) ∧ cells[l.cellId]? = some cell ∧ cell.val = v := by
   simp only [storeLookup] at h
   cases hs : S[l.regId]? with
   | none => simp [hs] at h
@@ -1433,12 +1596,13 @@ theorem storeLookup_ok_inv {S : Store} {l : Loc} {v : EVal 0} (h : storeLookup S
       cases rs with
       | freed => simp [hs] at h
       | active cells =>
-          refine ⟨cells, rfl, ?_⟩
+          refine ⟨cells, ?_⟩
           cases hc : cells[l.cellId]? with
           | none => simp [hs, hc] at h
-          | some w =>
-              simp only [hs, hc] at h
-              simpa using h
+          | some cell =>
+              refine ⟨cell, ?_, rfl, ?_⟩
+              · simp
+              · simpa [hs, hc] using h
 
 /-- A well-typed active cell whose type is known makes the lookup succeed. -/
 theorem storeLookup_ok_of_storeOk {ST : StoreTy} {S : Store} (h : StoreOk ST S) {l : Loc}
@@ -1456,12 +1620,13 @@ theorem storeOk_lookup_typing {ST : StoreTy} {S : Store} (h : StoreOk ST S) {l :
     {tys : List RTy} {a : RTy} (hst : ST[l.regId]? = some (.active tys))
     (hc : tys[l.cellId]? = some a) (v : EVal 0) (hlk : storeLookup S l = .ok v) :
     RTyping ST (l.regId + 1) RCtx.empty v a := by
-  obtain ⟨cells, hs, hcv⟩ := storeLookup_ok_inv hlk
-  obtain ⟨v0, hv0, _, hty⟩ := storeOk_cell_typing h hst hs hc
-  have hv0v : v0 = v := by
+  obtain ⟨cells, cell, hs, hcv, hval⟩ := storeLookup_ok_inv hlk
+  obtain ⟨cell0, hv0, _, hty⟩ := storeOk_cell_typing h hst hs hc
+  have hcellEq : cell0 = cell := by
     rw [hv0] at hcv
     simpa using hcv
-  subst hv0v
+  subst hcellEq
+  rw [← hval]
   exact hty
 
 /-- Freeing the innermost region preserves `ActiveBelow` once the stack discipline
@@ -1490,7 +1655,7 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
   intro hc hstep
   cases hc with
   | mk hle hact hstore hrt hstack =>
-    rename_i e0 F0 S0 K0 ST0 bd0 a0
+    rename_i e0 F0 S0 K0 ST0 bd0 a0 hFresh hLin
     cases hstep with
     | letPush =>
         cases hrt with
@@ -1506,6 +1671,7 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
                 have hagree : StoreAgreeBelow bd0 ST0 (ST0 ++ [RegTy.active []]) :=
                   fun j hj => (List.getElem?_append_left (l₂ := [RegTy.active []])
                     (i := j) (by omega)).symm
+                haveI : LinFresh (S0 ++ [RegionState.active []]) := linFresh_append
                 have hfreed : FreedRange bd0 S0.length (ST0 ++ [RegTy.active []]) := by
                   intro j cells hlo hhi hcontra
                   rw [List.getElem?_append_left (l₂ := [RegTy.active []]) (i := j)
@@ -1532,6 +1698,7 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
             cases hstack with
             | sLetMark hob hilt hfr hAwf htail =>
                 rename_i obExit
+                haveI : LinFresh (storeFree S0 iExit) := linFresh_free iExit
                 have hagree : StoreAgreeBelow obExit ST0 (storeTyFree ST0 iExit) :=
                   fun j hj => (storeTyFree_getElem?_ne (by omega)).symm
                 refine ConfigTyping.mk (ST := storeTyFree ST0 iExit) (bound := obExit)
@@ -1542,6 +1709,25 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
                 · exact rtyping_agree_below hagree
                     (RTyping.rVal (rtyping_val_strengthen hv (by omega) hAwf rfl))
                 · exact stackTyping_agree_below hagree htail
+    | allocLinOk hlook =>
+        -- Linear allocation is not typeable yet: no `RTyping` rule for `.allocLin`.
+        cases hrt
+    | allocLinDangled hlook =>
+        cases hrt
+    | consumeLinOk =>
+        cases hrt
+    | consumeLinDangled hlook =>
+        cases hrt
+    | consumeLinLeaked hlook hcell hlock =>
+        cases hrt
+    | letExitLeaked hlook hleak =>
+        exfalso
+        rw [linFresh_not_leak hlook] at hleak
+        cases hleak
+    | promptReturnLeaked hlook hleak =>
+        exfalso
+        rw [linFresh_not_leak hlook] at hleak
+        cases hleak
     | appBeta =>
         cases hrt with
         | rApp hfun harg =>
@@ -1606,6 +1792,12 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
         | rResume _ hv =>
             exact ConfigTyping.mk (ST := ST0) (bound := bd0) (a := a0) hle hact hstore
               (RTyping.rVal hv) hstack
+    | resumeReentered hex =>
+        exfalso
+        obtain ⟨cell, hk, hused⟩ := hex
+        have hf : cell.used = false := hFresh.fresh _ cell hk
+        rw [hf] at hused
+        cases hused
     | getOk hlook =>
         cases hrt with
         | rGet hv =>
@@ -1632,7 +1824,11 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
         | rReplace hv1 hv2 =>
             cases hv1 with
             | rLoc hlt hst hcell hwf =>
-                refine ConfigTyping.mk (ST := ST0) (bound := bd0) (a := a0) ?_ ?_ ?_ ?_ ?_
+                obtain ⟨cellsS, hsS, hlenS⟩ := storeOk_store_active hstore hst
+                obtain ⟨cell0, hcell0⟩ := list_exists_getElem?_of_lt (by
+                  rw [hlenS]; exact list_getElem?_some_lt hcell)
+                refine ConfigTyping.mk (ST := ST0) (bound := bd0) (a := a0)
+                  (hLinFresh := linFresh_update _ hsS hcell0) ?_ ?_ ?_ ?_ ?_
                 · exact hle
                 · exact hact
                 · exact storeOk_update hstore hst hcell
@@ -1657,8 +1853,10 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
     | withAlgActEnter =>
         cases hrt with
         | rWithAlgAct hv hAwf hbody =>
+            haveI : LinFresh (S0 ++ [RegionState.active []]) := linFresh_append
             have hstlen : S0.length = ST0.length := storeOk_length hstore
-            have hbody' := hbody ST0 S0.length (by omega) hstlen (fun _ _ => rfl)
+            have hbody' := hbody ST0 S0.length (by omega) hstlen
+              (fun j _ => cellListLe_refl _)
             have hagree : StoreAgreeBelow bd0 ST0 (ST0 ++ [RegTy.active []]) :=
               fun j hj => (List.getElem?_append_left (l₂ := [RegTy.active []])
                 (i := j) (by omega)).symm
@@ -1687,6 +1885,7 @@ theorem step_preservation {st st' : MachineState} {b : RTy} :
             cases hstack with
             | sPrompt hob hplt hfr hAwf htail =>
                 rename_i obPrompt
+                haveI : LinFresh (storeFree S0 pPrompt) := linFresh_free pPrompt
                 have hagree : StoreAgreeBelow obPrompt ST0 (storeTyFree ST0 pPrompt) :=
                   fun j hj => (storeTyFree_getElem?_ne (by omega)).symm
                 refine ConfigTyping.mk (ST := storeTyFree ST0 pPrompt) (bound := obPrompt)
@@ -1705,7 +1904,7 @@ theorem progress {st : MachineState} {b : RTy} :
   intro hc
   cases hc with
   | mk hle hact hstore hrt hstack =>
-    rename_i e0 F0 S0 K0 ST0 bd0 a0
+    rename_i e0 F0 S0 K0 ST0 bd0 a0 _hFresh _hLin
     cases e0 with
     | val v =>
         cases F0 with
@@ -1808,6 +2007,11 @@ theorem progress {st : MachineState} {b : RTy} :
             have hk := rtyping_empty_contD hvK
             subst hk
             exact Or.inr ⟨_, Step.resumeContD⟩
+    | allocLin r =>
+        -- Not typeable yet, so progress has nothing to do.
+        cases hrt
+    | consumeLin v =>
+        cases hrt
 
 /-! ## 8. Multi-step preservation and type safety -/
 
@@ -1820,6 +2024,40 @@ theorem stepStar_preservation {st st' : MachineState} {b : RTy} :
   induction hstar' with
   | refl => exact id
   | tail hstep _ ih => exact fun hc => ih (step_preservation hc hstep)
+
+/-- A concrete linear (`l1`, unconsumed) store cell. -/
+def linCellWitness : RCell := ⟨.unit, Modality.lin, false, false⟩
+
+/-- The linear-leak trap is a **real** transition of the Layer 1 machine: exiting a
+    region that still holds an undischarged linear cell traps with `.leaked`. -/
+theorem leaked_step_witness :
+    Step (.running (.val (.unit : EVal 0)) [.letMark 0]
+        [RegionState.active [linCellWitness]] [])
+      (.trapped .leaked) :=
+  Step.letExitLeaked rfl (by decide)
+
+/-- A well-typed configuration cannot hold an unconsumed linear cell, so the leak trap
+    is unreachable from it. -/
+theorem leaked_untypable {S : Store} [LinFresh S] {j : Nat} {cells : List RCell}
+    (hj : S[j]? = some (.active cells)) : hasUnconsumedLinR cells = false :=
+  linFresh_not_leak hj
+
+/-- The single-shot re-entry trap is a **real** transition of the Layer 1 machine
+    (the continuation table cell is available and already used), so
+    `type_safety_no_trap` is not vacuous about it. -/
+theorem reentered_step_witness :
+    Step (.running (.resume (.contD 0) 0 (.unit : EVal 0)) [] [] [⟨true, []⟩])
+      (.trapped .reentered) :=
+  Step.resumeReentered ⟨⟨true, []⟩, rfl, rfl⟩
+
+/-- A configuration holding a used continuation cell is *not* typable: the fresh-cell
+    invariant of `ConfigTyping` rules out the re-entry trap. -/
+theorem reentered_untypable_aux {K : List ContCell} (k : ContId) {cell : ContCell}
+    (hk : K[k]? = some cell) (hused : cell.used = true) : ¬ FreshK K := by
+  intro h
+  have := h.fresh k cell hk
+  rw [hused] at this
+  cases this
 
 theorem type_safety_no_trap {st st' : MachineState} {b : RTy} :
     ConfigTyping st b → StepStar st st' → ¬ st'.isTrapped := by

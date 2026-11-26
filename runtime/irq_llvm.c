@@ -305,6 +305,26 @@ void irq_llvm_store(int64_t b, int64_t value, int64_t ptr) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* Representation changes the flat shim keeps out of `selfhost/`             */
+/* ------------------------------------------------------------------------ */
+
+/* `int64` -> `ptr` for slot values that hold strings or handles. */
+int64_t irq_llvm_ptr_to_i64(int64_t b, int64_t v, int64_t ty) {
+  return wrap_ptr(LLVMBuildPtrToInt((LLVMBuilderRef)unwrap(b), (LLVMValueRef)unwrap(v),
+                                    (LLVMTypeRef)unwrap(ty), "p2i"));
+}
+
+int64_t irq_llvm_i64_to_ptr(int64_t b, int64_t v, int64_t ty) {
+  return wrap_ptr(LLVMBuildIntToPtr((LLVMBuilderRef)unwrap(b), (LLVMValueRef)unwrap(v),
+                                    (LLVMTypeRef)unwrap(ty), "i2p"));
+}
+
+int64_t irq_llvm_zext_i1(int64_t b, int64_t v, int64_t ty) {
+  return wrap_ptr(LLVMBuildZExt((LLVMBuilderRef)unwrap(b), (LLVMValueRef)unwrap(v),
+                                (LLVMTypeRef)unwrap(ty), "zext"));
+}
+
+/* ------------------------------------------------------------------------ */
 /* Verification, printing, object emission                                   */
 /* ------------------------------------------------------------------------ */
 

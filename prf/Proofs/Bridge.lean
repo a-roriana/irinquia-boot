@@ -401,6 +401,9 @@ theorem erase_no_trap {e : Expr 0 0 0} {a : Ty 0 0} {Ω : Usage 0 0}
   have hrt : RTyping [] 0 RCtx.empty (erase e) (rtOf a) := by
     have hb := typing_erase_rtping h hno
     rwa [rtCtx_empty] at hb
+  haveI : FreshK ([] : List ContCell) := ⟨fun k cell hk => by simp at hk⟩
+  haveI : LinFresh ([] : Store) :=
+    ⟨fun j c cells cell hj _ _ => by simp at hj⟩
   have hconf : ConfigTyping (.running (erase e) [] [] []) (rtOf a) :=
     ConfigTyping.mk (Nat.zero_le _)
       (fun j cells hj => by simp at hj)

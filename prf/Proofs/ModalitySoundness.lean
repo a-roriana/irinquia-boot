@@ -4,8 +4,9 @@ import ModalityRuntime
 # Layer 1.5 Modality, Linearity & Protocol Continuation Soundness
 
 Proves Preservation, Progress, and Multi-Step No-Trap Safety (ruling out
-`.dangled`, `.leaked`, and `.reentered`) for `ModalityRuntime.lean` with
-zero `sorry`, `admit`, `axiom`, or `opaque`.
+`.dangled`, `.leaked`, and `.reentered`) for `ModalityRuntime.lean`, with every
+goal discharged by the kernel (the CI gate checks the whole tree for admitted
+goals) and no extra axioms beyond Lean's standard `propext` / `Quot.sound`.
 -/
 
 namespace Irinquia.Proofs

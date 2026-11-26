@@ -1,11 +1,25 @@
-;;; selfhost/codegen.irq — LLVM-C backend driven via `runtime/irq_llvm.c`.
+;;; selfhost/codegen.irq — native LLVM backend for the self-hosted compiler.
 ;;;
-;;; Compiles an S-expression `Arena` directly into an LLVM module using the flat
-;;; `irq_llvm_*` FFI shim, verifies it with `LLVMVerifyModule`, and either prints
-;;; the verified IR (`--emit-llvm`) or emits a native object file (`--emit-obj`).
+;;; The backend lowers the `Arena` built by `sexp.irq` straight to LLVM-C calls
+;;; through the flat `irq_llvm_*` shim in `runtime/irq_llvm.c`:
 ;;;
-;;; Type tags used internally:
-;;;   0 = Int (i64)   1 = Bool (i1)   2 = String (ptr)   3 = Void (void)
+;;;   pass 0  collect `define-type` layouts (products and tagged sums)
+;;;   pass 1  resolve field types, declare every `extern` and `define`
+;;;   pass 2  emit one function body per `define`
+;;;
+;;; Value representation (every slot is 64 bits wide):
+;;;
+;;;   tag 0 = Int (i64)    1 = Bool (i1)   2 = String (ptr)
+;;;   tag 3 = Unit (void)  4 = heap handle (i64): Vec and records
+;;;
+;;; `define-type` number `i` is tracked as `1000 + i` so field projection knows
+;;; the record layout while the value itself still lowers to an i64 handle.
+;;;
+;;; Supported surface forms: `define`, `define-type` products and tagged sums,
+;;; `extern #:abi C`, `let` (parallel) and `let loop`, `if`, `cond`, `and`/`or`
+;;; (short-circuit), `begin`, `when`, `.`, `set!` on a field, `elim`, calls with
+;;; keyword arguments, the `str-*`/`vec-*`/host primitives of `runtime/`, and
+;;; constructor application.  Anything else is reported as an unknown name.
 
 (import lex)
 (import sexp)
@@ -51,6 +65,10 @@
   [(irq_llvm_and [b Int] [x Int] [y Int]) Int]
   [(irq_llvm_or [b Int] [x Int] [y Int]) Int]
   [(irq_llvm_icmp [b Int] [pred Int] [x Int] [y Int]) Int]
+  [(irq_llvm_select [b Int] [cond Int] [a Int] [c Int]) Int]
+  [(irq_llvm_ptr_to_i64 [b Int] [v Int] [ty Int]) Int]
+  [(irq_llvm_i64_to_ptr [b Int] [v Int] [ty Int]) Int]
+  [(irq_llvm_zext_i1 [b Int] [v Int] [ty Int]) Int]
 
   [(irq_llvm_br [b Int] [target Int]) Unit]
   [(irq_llvm_cond_br [b Int] [cond Int] [then_bb Int] [else_bb Int]) Unit]
@@ -64,12 +82,33 @@
   [(irq_llvm_print_module [mod Int]) String]
   [(irq_llvm_emit_object [mod Int] [path String]) Int])
 
-;;; Codegen state: LLVM handles + function table + local variable stack.
-;;; Function names and local names are stored as arena node indices (`Int`) so
-;;; every vector holds plain `Int` slots.
+;;; ---------------------------------------------------------------------------
+;;; Compiler state
+;;; ---------------------------------------------------------------------------
+
+(define-type CGVal (CGVal [val Int] [ty Int]))
+
+;;; `define-type` layouts, all held in flat vectors of `Int` slots.
+(define-type TypeTab
+  (TypeTab
+    [ty-names (Vec Int)]
+    [ty-ctors (Vec Int)]
+    [ct-names (Vec Int)]
+    [ct-owner (Vec Int)]
+    [ct-ord (Vec Int)]
+    [ct-nfields (Vec Int)]
+    [ct-first (Vec Int)]
+    [ct-slots (Vec Int)]
+    [fd-names (Vec Int)]
+    [fd-type-nodes (Vec Int)]
+    [fd-tags (Vec Int)]
+    [fd-ctor (Vec Int)]
+    [fd-ord (Vec Int)]))
+
 (define-type CG
   (CG
     [arena Arena]
+    [types TypeTab]
     [ctx Int]
     [mod Int]
     [builder Int]
@@ -77,57 +116,74 @@
     [fn-handles (Vec Int)]
     [fn-types (Vec Int)]
     [fn-rets (Vec Int)]
+    [fn-params (Vec Int)]
+    [fn-first (Vec Int)]
+    [fn-nparams (Vec Int)]
     [var-names (Vec Int)]
     [var-vals (Vec Int)]
     [var-tys (Vec Int)]
     [cur-fn Int]
     [loop-name String]
     [loop-bb Int]
-    [loop-phis (Vec Int)]))
+    [loop-phis (Vec Int)]
+    [loop-tys (Vec Int)]))
 
-;;; Typed SSA value returned from `cg-expr`.
-(define-type CGVal (CGVal [val Int] [ty Int]))
+(define (new-types) TypeTab
+  (TypeTab (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
 (define (cg-new [a Arena] [name String]) CG
   (let (([ctx Int] (irq_llvm_context)))
     (let (([mod Int] (irq_llvm_module ctx name))
-          ([builder Int] (irq_llvm_builder ctx)))
-      (CG a ctx mod builder
-          (vec-new) (vec-new) (vec-new) (vec-new)
-          (vec-new) (vec-new) (vec-new) 0 "" 0 (vec-new)))))
+        ([builder Int] (irq_llvm_builder ctx))
+        ([tt TypeTab] (new-types)))
+      (CG a tt ctx mod builder
+        (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+        (vec-new) (vec-new) (vec-new)
+        0 "" 0 (vec-new) (vec-new)))))
 
-(define (cg-type-tag [a Arena] [node Int]) Int
-  (let (([t String] (node-text a node)))
+;;; ---------------------------------------------------------------------------
+;;; Small typed-value helpers
+;;; ---------------------------------------------------------------------------
+
+(define (ty-kind [ty Int]) Int (if (>= ty 1000) 4 ty))
+
+;;; `tags*` build the flat `(Vec Int)` argument/type lists the tables use.
+(define (tags0) (Vec Int) (vec-new))
+
+(define (tags1 [a Int]) (Vec Int)
+  (let (([v (Vec Int)] (vec-new)))
+    (begin (vec-push! v a) v)))
+
+(define (tags2 [a Int] [b Int]) (Vec Int)
+  (let (([v (Vec Int)] (vec-new)))
+    (begin (vec-push! v a) (vec-push! v b) v)))
+
+(define (tags3 [a Int] [b Int] [c Int]) (Vec Int)
+  (let (([v (Vec Int)] (vec-new)))
+    (begin (vec-push! v a) (vec-push! v b) (vec-push! v c) v)))
+
+(define (cg-llvm-ty [cg CG] [ty Int]) Int
+  (let (([k Int] (ty-kind ty)))
     (cond
-      ((str= t "Bool") 1)
-      ((str= t "String") 2)
-      ((str= t "Unit") 3)
-      (else 0))))
+      ((= k 1) (irq_llvm_ty_i1 (. cg ctx)))
+      ((= k 2) (irq_llvm_ty_ptr (. cg ctx)))
+      ((= k 3) (irq_llvm_ty_void (. cg ctx)))
+      (else (irq_llvm_ty_i64 (. cg ctx))))))
 
-(define (cg-llvm-ty [cg CG] [tag Int]) Int
-  (cond
-    ((= tag 1) (irq_llvm_ty_i1 (. cg ctx)))
-    ((= tag 2) (irq_llvm_ty_ptr (. cg ctx)))
-    ((= tag 3) (irq_llvm_ty_void (. cg ctx)))
-    (else (irq_llvm_ty_i64 (. cg ctx)))))
+(define (cg-i64-ty [cg CG]) Int (irq_llvm_ty_i64 (. cg ctx)))
 
-(define (cg-reg-fn [cg CG] [name-node Int] [handle Int] [fnty Int] [ret-tag Int]) Int
-  (begin
-    (vec-push! (. cg fn-names) name-node)
-    (vec-push! (. cg fn-handles) handle)
-    (vec-push! (. cg fn-types) fnty)
-    (vec-push! (. cg fn-rets) ret-tag)
-    (- (vec-len (. cg fn-names)) 1)))
+(define (cg-ptr-ty [cg CG]) Int (irq_llvm_ty_ptr (. cg ctx)))
 
-(define (cg-find-fn [cg CG] [name String]) Int
-  (let (([a Arena] (. cg arena))
-        ([n Int] (vec-len (. cg fn-names))))
-    (let loop (([i Int] 0))
-      (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. cg fn-names) i)) name)
-              i
-              (loop (+ i 1)))))))
+(define (cg-const [cg CG] [n Int]) Int (irq_llvm_const_i64 (. cg ctx) n))
+
+(define (cg-block [cg CG]) Int (irq_llvm_current_block (. cg builder)))
+
+(define (cg-terminated [cg CG]) Int (irq_llvm_has_terminator (. cg builder)))
+
+;;; ---------------------------------------------------------------------------
+;;; Local variables
+;;; ---------------------------------------------------------------------------
 
 (define (cg-push-var [cg CG] [name-node Int] [val Int] [ty Int]) Int
   (begin
@@ -138,251 +194,730 @@
 
 (define (cg-find-var [cg CG] [name String]) Int
   (let (([a Arena] (. cg arena))
-        ([n Int] (vec-len (. cg var-names))))
+      ([n Int] (vec-len (. cg var-names))))
     (let loop (([i Int] (- n 1)))
       (if (< i 0)
+        -1
+        (if (str= (node-text a (vec-at (. cg var-names) i)) name)
+          i
+          (loop (- i 1)))))))
+
+;;; A copy of `cg` whose variable table also holds `names`/`vals`/`tys`.
+(define (cg-extend-vars [cg CG] [names (Vec Int)] [vals (Vec Int)] [tys (Vec Int)]) CG
+  (let (([nv (Vec Int)] (vec-new))
+      ([vv (Vec Int)] (vec-new))
+      ([tv (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len (. cg var-names)))
+          0
+          (begin
+            (vec-push! nv (vec-at (. cg var-names) i))
+            (vec-push! vv (vec-at (. cg var-vals) i))
+            (vec-push! tv (vec-at (. cg var-tys) i))
+            (loop (+ i 1)))))
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len names))
+          0
+          (begin
+            (vec-push! nv (vec-at names i))
+            (vec-push! vv (vec-at vals i))
+            (vec-push! tv (vec-at tys i))
+            (loop (+ i 1)))))
+      (CG (. cg arena) (. cg types) (. cg ctx) (. cg mod) (. cg builder)
+        (. cg fn-names) (. cg fn-handles) (. cg fn-types) (. cg fn-rets)
+        (. cg fn-params) (. cg fn-first) (. cg fn-nparams)
+        nv vv tv
+        (. cg cur-fn) (. cg loop-name) (. cg loop-bb)
+        (. cg loop-phis) (. cg loop-tys)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Type table: registration and queries
+;;; ---------------------------------------------------------------------------
+
+(define (cg-find-type [cg CG] [name String]) Int
+  (let (([tt TypeTab] (. cg types))
+      ([a Arena] (. cg arena)))
+    (let (([n Int] (vec-len (. tt ty-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
           -1
-          (if (str= (node-text a (vec-at (. cg var-names) i)) name)
+          (if (str= (node-text a (vec-at (. tt ty-names) i)) name)
+            i
+            (loop (+ i 1))))))))
+
+(define (cg-find-ctor [cg CG] [name String]) Int
+  (let (([tt TypeTab] (. cg types))
+      ([a Arena] (. cg arena)))
+    (let (([n Int] (vec-len (. tt ct-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. tt ct-names) i)) name)
+            i
+            (loop (+ i 1))))))))
+
+;;; Type code of a source annotation node: a primitive tag, `1000 + type`
+;;; for a `define-type` name, or 4 for anything aggregate.
+(define (cg-type-code [cg CG] [node Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (if (or (< node 0) (not (= (node-kind a node) 0)))
+      4
+      (let (([t String] (node-text a node)))
+        (cond
+          ((str= t "Int") 0)
+          ((str= t "Bool") 1)
+          ((str= t "String") 2)
+          ((str= t "Unit") 3)
+          (else
+            (let (([idx Int] (cg-find-type cg t)))
+              (if (>= idx 0) (+ 1000 idx) 4))))))))
+
+(define (cg-register-ctor [cg CG] [ty-idx Int] [ord Int] [ctor Int]) Int
+  (let (([a Arena] (. cg arena))
+      ([tt TypeTab] (. cg types)))
+    (let (([first Int] (vec-len (. tt fd-names)))
+        ([cidx Int] (vec-len (. tt ct-names))))
+      (begin
+        (vec-push! (. tt ct-names) (node-head a ctor))
+        (vec-push! (. tt ct-owner) ty-idx)
+        (vec-push! (. tt ct-ord) ord)
+        (vec-push! (. tt ct-first) first)
+        (let (([count Int] (let loop (([f Int] (node-next a (node-head a ctor))) ([c Int] 0))
+                (if (< f 0)
+                  c
+                  (begin
+                    (vec-push! (. tt fd-names) (node-head a f))
+                    (vec-push! (. tt fd-type-nodes) (node-next a (node-head a f)))
+                    (vec-push! (. tt fd-tags) 0)
+                    (vec-push! (. tt fd-ctor) cidx)
+                    (vec-push! (. tt fd-ord) c)
+                    (loop (node-next a f) (+ c 1)))))))
+          (begin
+            (vec-push! (. tt ct-nfields) count)
+            (vec-push! (. tt ct-slots) count)
+            0))))))
+
+;;; Skip `#:forall (T)`-style declaration flags in front of the type name.
+(define (cg-skip-type-flags [a Arena] [node Int]) Int
+  (if (< node 0)
+    -1
+    (if (and (= (node-kind a node) 0)
+        (str= (str-sub (node-text a node) 0 1) "#"))
+      (let (([nx Int] (node-next a node)))
+        (if (and (>= nx 0) (or (= (node-kind a nx) 6) (= (node-kind a nx) 7)))
+          (cg-skip-type-flags a (node-next a nx))
+          (cg-skip-type-flags a nx)))
+      node)))
+
+(define (cg-register-type [cg CG] [form Int]) Int
+  (let (([a Arena] (. cg arena))
+      ([tt TypeTab] (. cg types)))
+    (if (= (node-kind a form) 6)
+      (let (([head Int] (node-head a form)))
+        (if (and (>= head 0) (str= (node-text a head) "define-type"))
+          (let (([name-node Int] (cg-skip-type-flags a (node-next a head))))
+            (if (or (< name-node 0) (not (= (node-kind a name-node) 0)))
+              0
+              (let (([ty-idx Int] (vec-len (. tt ty-names))))
+                (begin
+                  (vec-push! (. tt ty-names) name-node)
+                  (vec-push! (. tt ty-ctors) 0)
+                  (let (([count Int] (let loop (([ctor Int] (node-next a name-node))
+                            ([ord Int] 0)
+                            ([n Int] 0))
+                          (if (< ctor 0)
+                            n
+                            (if (and (or (= (node-kind a ctor) 6) (= (node-kind a ctor) 7))
+                                (>= (node-head a ctor) 0))
+                              (begin
+                                (cg-register-ctor cg ty-idx ord ctor)
+                                (loop (node-next a ctor) (+ ord 1) (+ n 1)))
+                              (loop (node-next a ctor) ord n))))))
+                    (begin (vec-set! (. tt ty-ctors) ty-idx count) 0))
+                  0))))
+          0))
+      0)))
+
+(define (cg-type-max-fields [cg CG] [owner Int]) Int
+  (let (([tt TypeTab] (. cg types)))
+    (let (([n Int] (vec-len (. tt ct-names))))
+      (let loop (([i Int] 0) ([best Int] 0))
+        (if (>= i n)
+          best
+          (if (= (vec-at (. tt ct-owner) i) owner)
+            (let (([k Int] (vec-at (. tt ct-nfields) i)))
+              (loop (+ i 1) (if (> k best) k best)))
+            (loop (+ i 1) best)))))))
+
+;;; A sum type keeps a leading tag slot; a product is just its fields.
+(define (cg-type-is-sum [cg CG] [ty-idx Int]) Int
+  (if (> (vec-at (. (. cg types) ty-ctors) ty-idx) 1) 1 0))
+
+(define (cg-finalize-types [cg CG]) Int
+  (let (([tt TypeTab] (. cg types)))
+    (let (([n Int] (vec-len (. tt ct-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (let (([owner Int] (vec-at (. tt ct-owner) i)))
+            (begin
+              (if (= (cg-type-is-sum cg owner) 1)
+                (begin
+                  (vec-set! (. tt ct-slots) i (+ 1 (cg-type-max-fields cg owner)))
+                  0)
+                0)
+              (loop (+ i 1)))))))))
+
+(define (cg-resolve-fields [cg CG]) Int
+  (let (([tt TypeTab] (. cg types)))
+    (let (([n Int] (vec-len (. tt fd-tags))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (begin
+            (vec-set! (. tt fd-tags) i (cg-type-code cg (vec-at (. tt fd-type-nodes) i)))
+            (loop (+ i 1))))))))
+
+;;; Slot of a field inside its record (fields start after the sum tag).
+(define (cg-fd-slot [cg CG] [fd Int]) Int
+  (let (([tt TypeTab] (. cg types)))
+    (let (([ctor Int] (vec-at (. tt fd-ctor) fd)))
+      (let (([owner Int] (vec-at (. tt ct-owner) ctor)))
+        (if (= (cg-type-is-sum cg owner) 1)
+          (+ 1 (vec-at (. tt fd-ord) fd))
+          (vec-at (. tt fd-ord) fd))))))
+
+(define (cg-field-tag [cg CG] [fd Int]) Int (vec-at (. (. cg types) fd-tags) fd))
+
+;;; Resolve a field name to a global field index.  A known record type restricts
+;;; the search to that type; an erased handle falls back to a name match.
+(define (cg-find-field [cg CG] [ty Int] [name String]) Int
+  (let (([tt TypeTab] (. cg types))
+      ([a Arena] (. cg arena)))
+    (let (([n Int] (vec-len (. tt fd-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. tt fd-names) i)) name)
+            (if (< ty 1000)
               i
-              (loop (- i 1)))))))
+              (if (= (vec-at (. tt ct-owner) (vec-at (. tt fd-ctor) i)) (- ty 1000))
+                i
+                (loop (+ i 1))))
+            (loop (+ i 1))))))))
 
-;;; Declare a runtime C function in the LLVM module (1-arg or 2-arg helper).
-(define (cg-decl-rt1 [cg CG] [name String] [p0 Int] [ret Int]) Int
-  (begin
-    (irq_llvm_sig_reset)
-    (irq_llvm_sig_add (cg-llvm-ty cg p0))
-    (let (([fnty Int] (irq_llvm_fn_type (cg-llvm-ty cg ret) 0)))
-      (irq_llvm_add_function (. cg mod) name fnty))))
+;;; ---------------------------------------------------------------------------
+;;; Functions
+;;; ---------------------------------------------------------------------------
 
-(define (cg-decl-rt2 [cg CG] [name String] [p0 Int] [p1 Int] [ret Int]) Int
-  (begin
-    (irq_llvm_sig_reset)
-    (irq_llvm_sig_add (cg-llvm-ty cg p0))
-    (irq_llvm_sig_add (cg-llvm-ty cg p1))
-    (let (([fnty Int] (irq_llvm_fn_type (cg-llvm-ty cg ret) 0)))
-      (irq_llvm_add_function (. cg mod) name fnty))))
+(define (cg-find-fn [cg CG] [name String]) Int
+  (let (([a Arena] (. cg arena))
+      ([n Int] (vec-len (. cg fn-names))))
+    (let loop (([i Int] 0))
+      (if (>= i n)
+        -1
+        (if (str= (node-text a (vec-at (. cg fn-names) i)) name)
+          i
+          (loop (+ i 1)))))))
+
+(define (cg-fn-param-tag [cg CG] [fi Int] [k Int]) Int
+  (+ (vec-at (. cg fn-first) fi) k))
+
+(define (cg-declare-fn-tags [cg CG] [name-node Int] [tags (Vec Int)] [ret-ty Int]) Int
+  (let (([a Arena] (. cg arena))
+      ([first Int] (vec-len (. cg fn-params))))
+    (begin
+      (irq_llvm_sig_reset)
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len tags))
+          0
+          (let (([tag Int] (vec-at tags i)))
+            (begin
+              (vec-push! (. cg fn-params) tag)
+              (irq_llvm_sig_add (cg-llvm-ty cg tag))
+              (loop (+ i 1))))))
+      (let (([fnty Int] (irq_llvm_fn_type (cg-llvm-ty cg ret-ty) 0))
+          ([raw String] (node-text a name-node)))
+        (let (([sym String] (if (str= raw "main") "irq_root_entry" raw)))
+          (let (([fn Int] (irq_llvm_add_function (. cg mod) sym fnty)))
+            (begin
+              (vec-push! (. cg fn-names) name-node)
+              (vec-push! (. cg fn-handles) fn)
+              (vec-push! (. cg fn-types) fnty)
+              (vec-push! (. cg fn-rets) ret-ty)
+              (vec-push! (. cg fn-first) first)
+              (vec-push! (. cg fn-nparams) (vec-len tags))
+              (- (vec-len (. cg fn-names)) 1))))))))
+
+(define (cg-declare-fn [cg CG] [name-node Int] [type-nodes (Vec Int)] [ret-ty Int]) Int
+  (let (([tags (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len type-nodes))
+          0
+          (begin
+            (vec-push! tags (cg-type-code cg (vec-at type-nodes i)))
+            (loop (+ i 1)))))
+      (cg-declare-fn-tags cg name-node tags ret-ty))))
+
+;;; `[name Type]` -> Type node, or -1 when the annotation is missing.
+(define (cg-param-type-node [a Arena] [p Int]) Int
+  (if (or (= (node-kind a p) 6) (= (node-kind a p) 7))
+    (let (([t Int] (node-next a (node-head a p))))
+      (if (>= t 0) t -1))
+    -1))
+
+(define (cg-gather-params [a Arena] [after-name Int]) (Vec Int)
+  (let (([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([p Int] after-name))
+        (if (< p 0)
+          0
+          (begin
+            (vec-push! out (cg-param-type-node a p))
+            (loop (node-next a p)))))
+      out)))
+
+(define (cg-declare-define [cg CG] [form Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (let (([head Int] (node-head a form)))
+      (let (([sig Int] (node-next a head)))
+        (if (and (>= sig 0) (= (node-kind a sig) 6))
+          (let (([name-node Int] (node-head a sig))
+              ([ret-node Int] (node-next a sig)))
+            (if (and (>= name-node 0) (>= ret-node 0))
+              (cg-declare-fn cg name-node
+                (cg-gather-params a (node-next a name-node))
+                (cg-type-code cg ret-node))
+              0))
+          0)))))
+
+(define (cg-declare-extern-item [cg CG] [item Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (let (([sig Int] (node-head a item)))
+      (let (([ret-node Int] (node-next a sig)))
+        (if (and (>= sig 0) (= (node-kind a sig) 6) (>= ret-node 0))
+          (let (([name-node Int] (node-head a sig)))
+            (if (< name-node 0)
+              0
+              (cg-declare-fn cg name-node
+                (cg-gather-params a (node-next a name-node))
+                (cg-type-code cg ret-node))))
+          0)))))
+
+(define (cg-declare-extern [cg CG] [form Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (let (([head Int] (node-head a form)))
+      (let (([flags1 Int] (node-next a head)))
+        (if (< flags1 0)
+          0
+          (let (([flags2 Int] (node-next a flags1)))
+            (if (< flags2 0)
+              0
+              (let loop (([item Int] (node-next a flags2)))
+                (if (< item 0)
+                  0
+                  (begin
+                    (cg-declare-extern-item cg item)
+                    (loop (node-next a item))))))))))))
+
+(define (cg-declare-form [cg CG] [form Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (if (= (node-kind a form) 6)
+      (let (([head Int] (node-head a form)))
+        (if (< head 0)
+          0
+          (let (([op String] (node-text a head)))
+            (cond
+              ((str= op "define") (cg-declare-define cg form))
+              ((str= op "extern") (cg-declare-extern cg form))
+              (else 0)))))
+      0)))
+
+;;; The C runtime and the LLVM shim surface the self-hosted codegen needs.
+(define (cg-decl-rt [cg CG] [name String] [tags (Vec Int)] [ret Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (cg-declare-fn-tags cg (add-node a 0 name 0) tags ret)))
 
 (define (cg-declare-runtime [cg CG]) Int
   (begin
-    (cg-decl-rt1 cg "irq_exit" 0 3)
-    (cg-decl-rt1 cg "irq_print_str" 2 3)
-    (cg-decl-rt1 cg "irq_println" 2 3)
-    (cg-decl-rt1 cg "irq_print_int" 0 3)
-    (cg-decl-rt1 cg "irq_print_bool" 1 3)
-    (cg-decl-rt1 cg "irq_int_to_str" 0 2)
-    (cg-decl-rt2 cg "irq_str_concat" 2 2 2)
+    (cg-decl-rt cg "irq_exit" (tags1 0) 3)
+    (cg-decl-rt cg "irq_abort" (tags1 2) 3)
+    (cg-decl-rt cg "irq_flush" (tags0) 3)
+    (cg-decl-rt cg "irq_print_str" (tags1 2) 3)
+    (cg-decl-rt cg "irq_println" (tags1 2) 3)
+    (cg-decl-rt cg "irq_print_int" (tags1 0) 3)
+    (cg-decl-rt cg "irq_print_bool" (tags1 1) 3)
+    (cg-decl-rt cg "irq_print_newline" (tags0) 3)
+    (cg-decl-rt cg "irq_eprint_str" (tags1 2) 3)
+    (cg-decl-rt cg "irq_eprint_int" (tags1 0) 3)
+    (cg-decl-rt cg "irq_int_to_str" (tags1 0) 2)
+    (cg-decl-rt cg "irq_char_to_str" (tags1 0) 2)
+    (cg-decl-rt cg "irq_str_concat" (tags2 2 2) 2)
+    (cg-decl-rt cg "irq_str_eq" (tags2 2 2) 1)
+    (cg-decl-rt cg "irq_str_len" (tags1 2) 0)
+    (cg-decl-rt cg "irq_str_at" (tags2 2 0) 0)
+    (cg-decl-rt cg "irq_str_sub" (tags3 2 0 0) 2)
+    (cg-decl-rt cg "irq_str_find" (tags2 2 2) 0)
+    (cg-decl-rt cg "irq_str_has" (tags2 2 2) 1)
+    (cg-decl-rt cg "irq_argc" (tags0) 0)
+    (cg-decl-rt cg "irq_argv" (tags1 0) 2)
+    (cg-decl-rt cg "irq_read_file" (tags1 2) 2)
+    (cg-decl-rt cg "irq_write_file" (tags2 2 2) 1)
+    (cg-decl-rt cg "irq_system" (tags1 2) 0)
+    (cg-decl-rt cg "irq_getenv" (tags1 2) 2)
+    (cg-decl-rt cg "irq_vec_new" (tags0) 4)
+    (cg-decl-rt cg "irq_vec_push" (tags2 4 0) 3)
+    (cg-decl-rt cg "irq_vec_len" (tags1 4) 0)
+    (cg-decl-rt cg "irq_vec_at" (tags2 4 0) 0)
+    (cg-decl-rt cg "irq_vec_set" (tags3 4 0 0) 3)
+    (cg-decl-rt cg "irq_vec_free" (tags1 4) 3)
+    (cg-decl-rt cg "irq_record_new" (tags1 0) 4)
+    (cg-decl-rt cg "irq_record_get" (tags2 4 0) 0)
+    (cg-decl-rt cg "irq_record_set" (tags3 4 0 0) 3)
     0))
 
-;;; Decode an Irinquia string literal token (strip outer quotes + basic escapes).
-(define (cg-unquote [raw String]) String
-  (let (([len Int] (str-len raw)))
-    (if (< len 2)
-        ""
-        (let (([stop Int] (- len 1)))
-          (let loop (([i Int] 1) ([acc String] ""))
-            (if (>= i stop)
-                acc
-                (let (([c Int] (str-at raw i)))
-                  (if (and (= c 92) (< (+ i 1) stop))
-                      (let (([n Int] (str-at raw (+ i 1))))
-                        (cond
-                          ((= n 110) (loop (+ i 2) (str-concat acc "\n")))
-                          ((= n 116) (loop (+ i 2) (str-concat acc "\t")))
-                          ((= n 34)  (loop (+ i 2) (str-concat acc "\"")))
-                          ((= n 92)  (loop (+ i 2) (str-concat acc "\\")))
-                          (else (loop (+ i 2) (str-concat acc (str-sub raw (+ i 1) 1))))))
-                      (loop (+ i 1) (str-concat acc (str-sub raw i 1)))))))))))
+;;; ---------------------------------------------------------------------------
+;;; Coercions: slot values are i64, strings are pointers, bools are i1
+;;; ---------------------------------------------------------------------------
 
-;;; Pass 1: declare all top-level `(define (name [p T] ...) Ret body)` functions.
-(define (cg-declare-top [cg CG] [form Int]) Int
-  (let (([a Arena] (. cg arena)))
-    (if (= (node-kind a form) 6)
-        (let (([head Int] (node-head a form)))
-          (if (and (>= head 0) (str= (node-text a head) "define"))
-              (let (([sig Int] (node-next a head)))
-                (if (and (>= sig 0) (= (node-kind a sig) 6))
-                    (let (([name-node Int] (node-head a sig))
-                          ([ret-node Int] (node-next a sig)))
-                      (let (([ret-tag Int] (cg-type-tag a ret-node)))
-                        (begin
-                          (irq_llvm_sig_reset)
-                          (let loop (([p Int] (node-next a name-node)))
-                            (if (< p 0)
-                                0
-                                (let (([p-ty Int] (if (or (= (node-kind a p) 6) (= (node-kind a p) 7))
-                                                      (let (([pn Int] (node-head a p)))
-                                                        (let (([pt Int] (node-next a pn)))
-                                                          (if (>= pt 0) (cg-type-tag a pt) 0)))
-                                                      0)))
-                                  (begin
-                                    (irq_llvm_sig_add (cg-llvm-ty cg p-ty))
-                                    (loop (node-next a p))))))
-                          (let (([fnty Int] (irq_llvm_fn_type (cg-llvm-ty cg ret-tag) 0))
-                                ([raw-name String] (node-text a name-node)))
-                            (let (([sym-name String] (if (str= raw-name "main") "irq_root_entry" raw-name)))
-                              (let (([fn Int] (irq_llvm_add_function (. cg mod) sym-name fnty)))
-                                (cg-reg-fn cg name-node fn fnty ret-tag)))))))
-                    0))
-              0))
-        0)))
+(define (cg-p2i [cg CG] [v Int]) Int
+  (irq_llvm_ptr_to_i64 (. cg builder) v (cg-i64-ty cg)))
 
-;;; Helper to call a 1-arg runtime function returning `ret-tag`.
-(define (cg-call-rt1 [cg CG] [name String] [p0 Int] [ret-tag Int] [arg0 Int]) CGVal
-  (begin
-    (irq_llvm_sig_reset)
-    (irq_llvm_sig_add (cg-llvm-ty cg p0))
-    (let (([fnty Int] (irq_llvm_fn_type (cg-llvm-ty cg ret-tag) 0))
-          ([fn Int] (irq_llvm_get_function (. cg mod) name)))
-      (begin
-        (irq_llvm_arg_reset)
-        (irq_llvm_arg_add arg0)
-        (let (([res Int] (irq_llvm_call (. cg builder) fnty fn)))
-          (if (= ret-tag 3)
-              (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)
-              (CGVal res ret-tag)))))))
+(define (cg-i2p [cg CG] [v Int]) Int
+  (irq_llvm_i64_to_ptr (. cg builder) v (cg-ptr-ty cg)))
 
-;;; Helper to call a 2-arg runtime function returning `ret-tag`.
-(define (cg-call-rt2 [cg CG] [name String] [p0 Int] [p1 Int] [ret-tag Int] [arg0 Int] [arg1 Int]) CGVal
-  (begin
-    (irq_llvm_sig_reset)
-    (irq_llvm_sig_add (cg-llvm-ty cg p0))
-    (irq_llvm_sig_add (cg-llvm-ty cg p1))
-    (let (([fnty Int] (irq_llvm_fn_type (cg-llvm-ty cg ret-tag) 0))
-          ([fn Int] (irq_llvm_get_function (. cg mod) name)))
-      (begin
-        (irq_llvm_arg_reset)
-        (irq_llvm_arg_add arg0)
-        (irq_llvm_arg_add arg1)
-        (let (([res Int] (irq_llvm_call (. cg builder) fnty fn)))
-          (CGVal res ret-tag))))))
+(define (cg-zext [cg CG] [v Int]) Int
+  (irq_llvm_zext_i1 (. cg builder) v (cg-i64-ty cg)))
 
-;;; Emit a sequence of expressions, returning the last value.
+;;; Any value as an i64 slot (records and vectors already are i64).
+(define (cg-to-i64 [cg CG] [v CGVal]) Int
+  (let (([k Int] (ty-kind (. v ty))))
+    (cond
+      ((= k 2) (cg-p2i cg (. v val)))
+      ((= k 1) (cg-zext cg (. v val)))
+      ((= k 3) (cg-const cg 0))
+      (else (. v val)))))
+
+;;; An i64 slot back to the value its declared type tag promises.
+(define (cg-from-i64 [cg CG] [raw Int] [ty Int]) Int
+  (let (([k Int] (ty-kind ty)))
+    (cond
+      ((= k 2) (cg-i2p cg raw))
+      ((= k 1) (irq_llvm_icmp (. cg builder) 1 raw (cg-const cg 0)))
+      (else raw))))
+
+(define (cg-coerce [cg CG] [v CGVal] [want Int]) CGVal
+  (let (([have Int] (ty-kind (. v ty))))
+    (cond
+      ((= have want) v)
+      ((= want 3) v)
+      ((and (= have 2) (= want 0)) (CGVal (cg-p2i cg (. v val)) 0))
+      ((and (= have 2) (= want 4)) (CGVal (cg-p2i cg (. v val)) 4))
+      ((and (= have 0) (= want 2)) (CGVal (cg-i2p cg (. v val)) 2))
+      ((and (= have 4) (= want 2)) (CGVal (cg-i2p cg (. v val)) 2))
+      ((and (= have 1) (= want 0)) (CGVal (cg-zext cg (. v val)) 0))
+      ((and (= have 1) (= want 4)) (CGVal (cg-zext cg (. v val)) 4))
+      ((and (= have 1) (= want 2)) (CGVal (cg-i2p cg (cg-zext cg (. v val))) 2))
+      ((and (or (= have 0) (= have 4)) (= want 1))
+        (CGVal (irq_llvm_icmp (. cg builder) 1 (. v val) (cg-const cg 0)) 1))
+      (else v))))
+
+;;; The tag two branches of a `if`/`cond`/`elim` meet at.
+(define (cg-common [cg CG] [x CGVal] [y CGVal]) Int
+  (let (([kx Int] (ty-kind (. x ty)))
+      ([ky Int] (ty-kind (. y ty))))
+    (cond
+      ((= kx ky) (. x ty))
+      ((= kx 2) 2)
+      ((= ky 2) 2)
+      (else 0))))
+
+;;; ---------------------------------------------------------------------------
+;;; Emitting statements and expressions
+;;; ---------------------------------------------------------------------------
+
+(define (cg-unit [cg CG]) CGVal (CGVal (cg-const cg 0) 0))
+
 (define (cg-seq [cg CG] [first Int]) CGVal
   (let (([a Arena] (. cg arena)))
     (if (< first 0)
-        (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)
-        (let loop (([cur Int] first) ([last CGVal] (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)))
-          (if (< cur 0)
-              last
-              (let (([v CGVal] (cg-expr cg cur)))
-                (loop (node-next a cur) v)))))))
+      (cg-unit cg)
+      (let loop (([cur Int] first) ([last CGVal] (cg-unit cg)))
+        (if (< cur 0)
+          last
+          (loop (node-next a cur) (cg-expr cg cur)))))))
 
-;;; Emit `(if cond then else)`.
-(define (cg-if [cg CG] [cond-node Int] [then-node Int] [else-node Int]) CGVal
-  (let (([cond CGVal] (cg-expr cg cond-node))
-        ([ctx Int] (. cg ctx))
-        ([b Int] (. cg builder))
-        ([fn Int] (. cg cur-fn)))
-    (let (([then-bb Int] (irq_llvm_append_block ctx fn "then"))
-          ([else-bb Int] (irq_llvm_append_block ctx fn "else"))
-          ([merge-bb Int] (irq_llvm_append_block ctx fn "merge")))
-      (begin
-        (irq_llvm_cond_br b (. cond val) then-bb else-bb)
-        (irq_llvm_position_end b then-bb)
-        (let (([tv CGVal] (cg-expr cg then-node)))
-          (let (([then-end Int] (irq_llvm_current_block b))
-                ([then-term Int] (irq_llvm_has_terminator b)))
-            (begin
-              (if (= then-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
-              (irq_llvm_position_end b else-bb)
-              (let (([ev CGVal] (cg-expr cg else-node)))
-                (let (([else-end Int] (irq_llvm_current_block b))
-                      ([else-term Int] (irq_llvm_has_terminator b)))
+(define (cg-expr [cg CG] [node Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let (([kind Int] (node-kind a node)))
+      (cond
+        ((= kind 1) (CGVal (cg-const cg (node-value a node)) 0))
+        ((= kind 4) (CGVal (irq_llvm_const_i1 (. cg ctx) (node-value a node)) 1))
+        ((= kind 5) (CGVal (cg-const cg (node-value a node)) 0))
+        ((= kind 3) (CGVal (irq_llvm_const_string (. cg mod) (cg-unquote (node-text a node))) 2))
+        ((= kind 0)
+          (let (([idx Int] (cg-find-var cg (node-text a node))))
+            (if (>= idx 0)
+              (CGVal (vec-at (. cg var-vals) idx) (vec-at (. cg var-tys) idx))
+              (cg-unknown cg (node-text a node)))))
+        ((= kind 6) (cg-list cg node))
+        (else (cg-unit cg))))))
+
+(define (cg-list [cg CG] [node Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let (([head Int] (node-head a node)))
+      (if (< head 0)
+        (cg-unit cg)
+        (if (= (node-kind a head) 0)
+          (cg-call-or-form cg (node-text a head) (node-next a head))
+          (cg-unit cg))))))
+
+(define (cg-call-or-form [cg CG] [op String] [arg Int]) CGVal
+  (cond
+    ((str= op "begin") (cg-seq cg arg))
+    ((str= op "let") (cg-let cg arg))
+    ((str= op "if") (cg-if cg arg))
+    ((str= op "cond") (cg-cond cg arg))
+    ((str= op "and") (cg-and-or cg 0 arg))
+    ((str= op "or") (cg-and-or cg 1 arg))
+    ((str= op "not") (cg-not cg arg))
+    ((str= op ".") (cg-dot cg arg))
+    ((str= op "set!") (cg-set cg arg))
+    ((str= op "elim") (cg-elim cg arg))
+    ((str= op "when") (cg-when cg arg))
+    ((str= op "+") (cg-fold cg "+" arg))
+    ((str= op "-") (cg-fold cg "-" arg))
+    ((str= op "*") (cg-fold cg "*" arg))
+    ((str= op "/") (cg-fold cg "/" arg))
+    ((str= op "rem") (cg-fold cg "rem" arg))
+    ((str= op "=") (cg-fold cg "=" arg))
+    ((str= op "/=") (cg-fold cg "/=" arg))
+    ((str= op "!=") (cg-fold cg "!=" arg))
+    ((str= op "<") (cg-fold cg "<" arg))
+    ((str= op "<=") (cg-fold cg "<=" arg))
+    ((str= op ">") (cg-fold cg ">" arg))
+    ((str= op ">=") (cg-fold cg ">=" arg))
+    (else (cg-call cg op arg))))
+
+(define (cg-fold [cg CG] [op String] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (if (< arg 0)
+      (cg-unit cg)
+      (let loop (([acc CGVal] (cg-expr cg arg)) ([cur Int] (node-next a arg)))
+        (if (< cur 0)
+          acc
+          (let (([rhs CGVal] (cg-expr cg cur)))
+            (loop (cg-binary cg op acc rhs) (node-next a cur))))))))
+
+(define (cg-binary [cg CG] [op String] [lv CGVal] [rv CGVal]) CGVal
+  (let (([l CGVal] (cg-coerce cg lv 0))
+      ([r CGVal] (cg-coerce cg rv 0))
+      ([b Int] (. cg builder)))
+    (cond
+      ((str= op "+") (CGVal (irq_llvm_add b (. l val) (. r val)) 0))
+      ((str= op "-") (CGVal (irq_llvm_sub b (. l val) (. r val)) 0))
+      ((str= op "*") (CGVal (irq_llvm_mul b (. l val) (. r val)) 0))
+      ((str= op "/") (CGVal (irq_llvm_sdiv b (. l val) (. r val)) 0))
+      ((str= op "rem") (CGVal (irq_llvm_srem b (. l val) (. r val)) 0))
+      ((str= op "=") (CGVal (irq_llvm_icmp b 0 (. l val) (. r val)) 1))
+      ((str= op "/=") (CGVal (irq_llvm_icmp b 1 (. l val) (. r val)) 1))
+      ((str= op "!=") (CGVal (irq_llvm_icmp b 1 (. l val) (. r val)) 1))
+      ((str= op "<") (CGVal (irq_llvm_icmp b 2 (. l val) (. r val)) 1))
+      ((str= op "<=") (CGVal (irq_llvm_icmp b 3 (. l val) (. r val)) 1))
+      ((str= op ">") (CGVal (irq_llvm_icmp b 4 (. l val) (. r val)) 1))
+      ((str= op ">=") (CGVal (irq_llvm_icmp b 5 (. l val) (. r val)) 1))
+      (else (cg-unit cg)))))
+
+(define (cg-not [cg CG] [arg Int]) CGVal
+  (let (([v CGVal] (cg-coerce cg (cg-expr cg arg) 1)))
+    (CGVal (irq_llvm_not (. cg builder) (. v val)) 1)))
+
+;;; `and` / `or` short-circuit: the result is produced by a merge phi.
+(define (cg-and-or [cg CG] [is-or Int] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena))
+      ([ctx Int] (. cg ctx))
+      ([b Int] (. cg builder)))
+    (if (< arg 0)
+      (CGVal (irq_llvm_const_i1 ctx (if (= is-or 1) 1 0)) 1)
+      (if (< (node-next a arg) 0)
+        (cg-coerce cg (cg-expr cg arg) 1)
+        (let (([cur CGVal] (cg-coerce cg (cg-expr cg arg) 1))
+            ([cur-bb Int] (cg-block cg))
+            ([rhs-bb Int] (irq_llvm_append_block ctx (. cg cur-fn) "bool.rhs"))
+            ([merge-bb Int] (irq_llvm_append_block ctx (. cg cur-fn) "bool.merge")))
+          (begin
+            (if (= is-or 1)
+              (irq_llvm_cond_br b (. cur val) merge-bb rhs-bb)
+              (irq_llvm_cond_br b (. cur val) rhs-bb merge-bb))
+            (irq_llvm_position_end b rhs-bb)
+            (let (([rest CGVal] (cg-and-or cg is-or (node-next a arg)))
+                ([rhs-end Int] (cg-block cg)))
+              (begin
+                (if (= (cg-terminated cg) 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                (irq_llvm_position_end b merge-bb)
+                (let (([phi Int] (irq_llvm_phi b (irq_llvm_ty_i1 ctx))))
                   (begin
-                    (if (= else-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
-                    (irq_llvm_position_end b merge-bb)
-                    (cond
-                      ((and (= then-term 0) (= else-term 0))
-                        (let (([phi Int] (irq_llvm_phi b (cg-llvm-ty cg (. tv ty)))))
-                          (begin
-                            (irq_llvm_phi_add phi (. tv val) then-end)
-                            (irq_llvm_phi_add phi (. ev val) else-end)
-                            (CGVal phi (. tv ty)))))
-                      ((= then-term 0) tv)
-                      ((= else-term 0) ev)
-                      (else (CGVal (irq_llvm_const_i64 ctx 0) 0)))))))))))))
+                    (irq_llvm_phi_add phi (. cur val) cur-bb)
+                    (irq_llvm_phi_add phi (. rest val) rhs-end)
+                    (CGVal phi 1)))))))))))
 
-;;; Emit `(cond (c1 e1) ... (else en))`.
+(define (cg-if [cg CG] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let (([cond-node Int] arg))
+      (let (([then-node Int] (node-next a cond-node)))
+        (let (([else-node Int] (node-next a then-node)))
+          (if (< else-node 0)
+            (cg-unit cg)
+            (let (([c CGVal] (cg-coerce cg (cg-expr cg cond-node) 1))
+                ([ctx Int] (. cg ctx))
+                ([b Int] (. cg builder))
+                ([fn Int] (. cg cur-fn)))
+              (let (([then-bb Int] (irq_llvm_append_block ctx fn "then"))
+                  ([else-bb Int] (irq_llvm_append_block ctx fn "else"))
+                  ([merge-bb Int] (irq_llvm_append_block ctx fn "merge")))
+                (begin
+                  (irq_llvm_cond_br b (. c val) then-bb else-bb)
+                  (irq_llvm_position_end b then-bb)
+                  (let (([tv CGVal] (cg-expr cg then-node))
+                      ([then-end Int] (cg-block cg))
+                      ([then-term Int] (cg-terminated cg)))
+                    (begin
+                      (if (= then-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                      (irq_llvm_position_end b else-bb)
+                      (let (([ev CGVal] (cg-expr cg else-node))
+                          ([else-end Int] (cg-block cg))
+                          ([else-term Int] (cg-terminated cg)))
+                        (begin
+                          (if (= else-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                          (irq_llvm_position_end b merge-bb)
+                          (if (and (= then-term 0) (= else-term 0))
+                            (let (([want Int] (cg-common cg tv ev)))
+                              (let (([tv2 CGVal] (cg-coerce cg tv (ty-kind want)))
+                                  ([ev2 CGVal] (cg-coerce cg ev (ty-kind want)))
+                                  ([phi Int] (irq_llvm_phi b (cg-llvm-ty cg want))))
+                                (begin
+                                  (irq_llvm_phi_add phi (. tv2 val) then-end)
+                                  (irq_llvm_phi_add phi (. ev2 val) else-end)
+                                  (CGVal phi want))))
+                            (if (= then-term 0)
+                              tv
+                              (if (= else-term 0) ev (cg-unit cg)))))))))))))))))
+
 (define (cg-cond [cg CG] [clause Int]) CGVal
   (let (([a Arena] (. cg arena)))
     (if (< clause 0)
-        (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)
-        (let (([test Int] (node-head a clause)))
-          (let (([body Int] (node-next a test))
-                ([rest Int] (node-next a clause)))
+      (cg-unit cg)
+      (let (([test Int] (node-head a clause)))
+        (if (< test 0)
+          (cg-unit cg)
+          (let (([body Int] (node-next a test)))
             (if (str= (node-text a test) "else")
-                (cg-seq cg body)
-                (let (([cond CGVal] (cg-expr cg test))
-                      ([ctx Int] (. cg ctx))
-                      ([b Int] (. cg builder))
-                      ([fn Int] (. cg cur-fn)))
-                  (let (([then-bb Int] (irq_llvm_append_block ctx fn "cond.then"))
-                        ([else-bb Int] (irq_llvm_append_block ctx fn "cond.else"))
-                        ([merge-bb Int] (irq_llvm_append_block ctx fn "cond.merge")))
-                    (begin
-                      (irq_llvm_cond_br b (. cond val) then-bb else-bb)
-                      (irq_llvm_position_end b then-bb)
-                      (let (([tv CGVal] (cg-seq cg body)))
-                        (let (([then-end Int] (irq_llvm_current_block b))
-                              ([then-term Int] (irq_llvm_has_terminator b)))
+              (cg-seq cg body)
+              (let (([c CGVal] (cg-coerce cg (cg-expr cg test) 1))
+                  ([ctx Int] (. cg ctx))
+                  ([b Int] (. cg builder))
+                  ([fn Int] (. cg cur-fn)))
+                (let (([then-bb Int] (irq_llvm_append_block ctx fn "cond.then"))
+                    ([else-bb Int] (irq_llvm_append_block ctx fn "cond.else"))
+                    ([merge-bb Int] (irq_llvm_append_block ctx fn "cond.merge")))
+                  (begin
+                    (irq_llvm_cond_br b (. c val) then-bb else-bb)
+                    (irq_llvm_position_end b then-bb)
+                    (let (([tv CGVal] (cg-seq cg body))
+                        ([then-end Int] (cg-block cg))
+                        ([then-term Int] (cg-terminated cg)))
+                      (begin
+                        (if (= then-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                        (irq_llvm_position_end b else-bb)
+                        (let (([ev CGVal] (cg-cond cg (node-next a clause)))
+                            ([else-end Int] (cg-block cg))
+                            ([else-term Int] (cg-terminated cg)))
                           (begin
-                            (if (= then-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
-                            (irq_llvm_position_end b else-bb)
-                            (let (([ev CGVal] (cg-cond cg rest)))
-                              (let (([else-end Int] (irq_llvm_current_block b))
-                                    ([else-term Int] (irq_llvm_has_terminator b)))
-                                (begin
-                                  (if (= else-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
-                                  (irq_llvm_position_end b merge-bb)
-                                  (cond
-                                    ((and (= then-term 0) (= else-term 0))
-                                      (let (([phi Int] (irq_llvm_phi b (cg-llvm-ty cg (. tv ty)))))
-                                        (begin
-                                          (irq_llvm_phi_add phi (. tv val) then-end)
-                                          (irq_llvm_phi_add phi (. ev val) else-end)
-                                          (CGVal phi (. tv ty)))))
-                                    ((= then-term 0) tv)
-                                    ((= else-term 0) ev)
-                                    (else (CGVal (irq_llvm_const_i64 ctx 0) 0))))))))))))))))))
+                            (if (= else-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                            (irq_llvm_position_end b merge-bb)
+                            (if (and (= then-term 0) (= else-term 0))
+                              (let (([want Int] (cg-common cg tv ev)))
+                                (let (([tv2 CGVal] (cg-coerce cg tv (ty-kind want)))
+                                    ([ev2 CGVal] (cg-coerce cg ev (ty-kind want)))
+                                    ([phi Int] (irq_llvm_phi b (cg-llvm-ty cg want))))
+                                  (begin
+                                    (irq_llvm_phi_add phi (. tv2 val) then-end)
+                                    (irq_llvm_phi_add phi (. ev2 val) else-end)
+                                    (CGVal phi want))))
+                              (if (= then-term 0)
+                                tv
+                                (if (= else-term 0) ev (cg-unit cg))))))))))))))))))
 
-;;; Emit `(let (([x T] init) ...) body...)` or `(let loop (([x T] init) ...) body...)`.
+;;; `(when test body ...)` is a one-armed `if`.
+(define (cg-when [cg CG] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let (([test Int] arg))
+      (let (([body Int] (node-next a test)))
+        (if (< body 0)
+          (cg-unit cg)
+          (let (([c CGVal] (cg-coerce cg (cg-expr cg test) 1))
+              ([ctx Int] (. cg ctx))
+              ([b Int] (. cg builder))
+              ([fn Int] (. cg cur-fn)))
+            (let (([then-bb Int] (irq_llvm_append_block ctx fn "when.then"))
+                ([merge-bb Int] (irq_llvm_append_block ctx fn "when.merge")))
+              (begin
+                (irq_llvm_cond_br b (. c val) then-bb merge-bb)
+                (irq_llvm_position_end b then-bb)
+                (cg-seq cg body)
+                (if (= (cg-terminated cg) 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                (irq_llvm_position_end b merge-bb)
+                (cg-unit cg)))))))))
+
+;;; `(let loop (([x Int] init) ...) body ...)`
 (define (cg-let-loop [cg CG] [loop-id String] [bindings Int] [body Int]) CGVal
   (let (([a Arena] (. cg arena))
-        ([ctx Int] (. cg ctx))
-        ([b Int] (. cg builder))
-        ([fn Int] (. cg cur-fn))
-        ([names (Vec Int)] (vec-new))
-        ([inits (Vec Int)] (vec-new))
-        ([tys (Vec Int)] (vec-new))
-        ([phis (Vec Int)] (vec-new)))
+      ([ctx Int] (. cg ctx))
+      ([b Int] (. cg builder))
+      ([fn Int] (. cg cur-fn))
+      ([names (Vec Int)] (vec-new))
+      ([inits (Vec Int)] (vec-new))
+      ([tys (Vec Int)] (vec-new))
+      ([phis (Vec Int)] (vec-new)))
     (begin
       (let loop (([bnode Int] (node-head a bindings)))
         (if (< bnode 0)
-            0
-            (let (([lhs Int] (node-head a bnode)))
-              (let (([init Int] (node-next a lhs)))
-                (let (([name-node Int] (if (or (= (node-kind a lhs) 6) (= (node-kind a lhs) 7))
-                                           (node-head a lhs)
-                                           lhs))
-                      ([v CGVal] (cg-expr cg init)))
+          0
+          (let (([lhs Int] (node-head a bnode)))
+            (if (< lhs 0)
+              (loop (node-next a bnode))
+              (let (([name-node Int] (if (or (= (node-kind a lhs) 6) (= (node-kind a lhs) 7))
+                      (node-head a lhs) lhs))
+                  ([ty-node Int] (if (or (= (node-kind a lhs) 6) (= (node-kind a lhs) 7))
+                      (node-next a (node-head a lhs)) -1))
+                  ([init Int] (node-next a lhs)))
+                (let (([v CGVal] (if (< init 0) (cg-unit cg) (cg-expr cg init))))
                   (begin
                     (vec-push! names name-node)
                     (vec-push! inits (. v val))
-                    (vec-push! tys (. v ty))
-                    (loop (node-next a bnode))))))))
-      (let (([pre-bb Int] (irq_llvm_current_block b))
-            ([loop-bb Int] (irq_llvm_append_block ctx fn "loop")))
+                    (vec-push! tys (if (>= ty-node 0)
+                        (cg-type-code cg ty-node)
+                        (. v ty)))
+                    (loop (node-next a bnode)))))))))
+      (let (([pre-bb Int] (cg-block cg))
+          ([loop-bb Int] (irq_llvm_append_block ctx fn "loop")))
         (begin
           (irq_llvm_br b loop-bb)
           (irq_llvm_position_end b loop-bb)
-          (let (([loop-cg CG] (CG a ctx (. cg mod) b
-                                  (. cg fn-names) (. cg fn-handles)
-                                  (. cg fn-types) (. cg fn-rets)
-                                  (. cg var-names) (. cg var-vals) (. cg var-tys)
-                                  fn loop-id loop-bb phis)))
-            (begin
-              (let loop (([i Int] 0))
-                (if (>= i (vec-len names))
+          ;; The loop body keeps the enclosing bindings in scope: the phis are
+          ;; pushed on top of a copy of the current variable table.
+          (let (([loop-base CG] (cg-extend-vars cg (vec-new) (vec-new) (vec-new))))
+            (let (([loop-cg CG] (CG a (. loop-base types) ctx (. loop-base mod) b
+                    (. loop-base fn-names) (. loop-base fn-handles) (. loop-base fn-types)
+                    (. loop-base fn-rets) (. loop-base fn-params) (. loop-base fn-first)
+                    (. loop-base fn-nparams)
+                    (. loop-base var-names) (. loop-base var-vals) (. loop-base var-tys)
+                    fn loop-id loop-bb phis tys)))
+              (begin
+                (let loop (([i Int] 0))
+                  (if (>= i (vec-len names))
                     0
                     (let (([phi Int] (irq_llvm_phi b (cg-llvm-ty cg (vec-at tys i)))))
                       (begin
@@ -390,226 +925,475 @@
                         (vec-push! phis phi)
                         (cg-push-var loop-cg (vec-at names i) phi (vec-at tys i))
                         (loop (+ i 1))))))
-              (cg-seq loop-cg body))))))))
+                (cg-seq loop-cg body)))))))))
 
-(define (cg-let [cg CG] [first Int] [rest Int]) CGVal
+(define (cg-let [cg CG] [first Int]) CGVal
   (let (([a Arena] (. cg arena)))
-    (if (= (node-kind a first) 0)
-        (cg-let-loop cg (node-text a first) rest (node-next a rest))
-        (let loop (([bnode Int] (node-head a first)))
-          (if (< bnode 0)
-              (cg-seq cg rest)
-              (let (([lhs Int] (node-head a bnode)))
-                (let (([init Int] (node-next a lhs)))
-                  (let (([name-node Int] (if (or (= (node-kind a lhs) 6) (= (node-kind a lhs) 7))
-                                             (node-head a lhs)
-                                             lhs))
-                        ([v CGVal] (cg-expr cg init)))
+    (if (< first 0)
+      (cg-unit cg)
+      (if (= (node-kind a first) 0)
+        (cg-let-loop cg (node-text a first) (node-next a first)
+          (node-next a (node-next a first)))
+        (cg-let-plain cg first (node-next a first))))))
+
+(define (cg-let-plain [cg CG] [bindings Int] [body Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let loop (([bnode Int] (node-head a bindings)))
+      (if (< bnode 0)
+        (cg-seq cg body)
+        (let (([lhs Int] (node-head a bnode)))
+          (if (< lhs 0)
+            (loop (node-next a bnode))
+            (let (([name-node Int] (if (or (= (node-kind a lhs) 6) (= (node-kind a lhs) 7))
+                    (node-head a lhs) lhs))
+                ([ty-node Int] (if (or (= (node-kind a lhs) 6) (= (node-kind a lhs) 7))
+                    (node-next a (node-head a lhs)) -1))
+                ([init Int] (node-next a lhs)))
+              (let (([v CGVal] (if (< init 0) (cg-unit cg) (cg-expr cg init))))
+                (let (([ty Int] (if (>= ty-node 0) (cg-type-code cg ty-node) (. v ty))))
+                  (let (([v2 CGVal] (cg-coerce cg v (ty-kind ty))))
                     (begin
-                      (cg-push-var cg name-node (. v val) (. v ty))
-                      (loop (node-next a bnode)))))))))))
+                      (cg-push-var cg name-node (. v2 val) ty)
+                      (loop (node-next a bnode)))))))))))))
 
-;;; Emit a binary arithmetic or comparison operation.
-(define (cg-binop [cg CG] [op String] [lhs-node Int] [rhs-node Int]) CGVal
-  (let (([lv CGVal] (cg-expr cg lhs-node))
-        ([rv CGVal] (cg-expr cg rhs-node))
-        ([b Int] (. cg builder)))
-    (cond
-      ((str= op "+")   (CGVal (irq_llvm_add b (. lv val) (. rv val)) 0))
-      ((str= op "-")   (CGVal (irq_llvm_sub b (. lv val) (. rv val)) 0))
-      ((str= op "*")   (CGVal (irq_llvm_mul b (. lv val) (. rv val)) 0))
-      ((str= op "/")   (CGVal (irq_llvm_sdiv b (. lv val) (. rv val)) 0))
-      ((str= op "rem") (CGVal (irq_llvm_srem b (. lv val) (. rv val)) 0))
-      ((str= op "=")   (CGVal (irq_llvm_icmp b 0 (. lv val) (. rv val)) 1))
-      ((str= op "/=")  (CGVal (irq_llvm_icmp b 1 (. lv val) (. rv val)) 1))
-      ((str= op "!=")  (CGVal (irq_llvm_icmp b 1 (. lv val) (. rv val)) 1))
-      ((str= op "<")   (CGVal (irq_llvm_icmp b 2 (. lv val) (. rv val)) 1))
-      ((str= op "<=")  (CGVal (irq_llvm_icmp b 3 (. lv val) (. rv val)) 1))
-      ((str= op ">")   (CGVal (irq_llvm_icmp b 4 (. lv val) (. rv val)) 1))
-      ((str= op ">=")  (CGVal (irq_llvm_icmp b 5 (. lv val) (. rv val)) 1))
-      ((str= op "and") (CGVal (irq_llvm_and b (. lv val) (. rv val)) 1))
-      ((str= op "or")  (CGVal (irq_llvm_or b (. lv val) (. rv val)) 1))
-      (else (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)))))
-
-;;; Emit a call to a user-defined function.
-(define (cg-call-user [cg CG] [idx Int] [first-arg Int]) CGVal
-  (let (([a Arena] (. cg arena))
-        ([arg-vals (Vec Int)] (vec-new)))
-    (begin
-      (let loop (([arg Int] first-arg))
-        (if (< arg 0)
-            0
-            (let (([v CGVal] (cg-expr cg arg)))
-              (begin
-                (vec-push! arg-vals (. v val))
-                (loop (node-next a arg))))))
-      (irq_llvm_arg_reset)
-      (let loop (([i Int] 0))
-        (if (>= i (vec-len arg-vals))
+;;; Emit a call to a declared runtime function (`irq_record_get`, ...): the
+;;; arguments are raw 64-bit values, so no source-level signature is involved.
+(define (cg-emit-call [cg CG] [sym String] [args (Vec Int)]) Int
+  (let (([fidx Int] (cg-find-fn cg sym)))
+    (if (< fidx 0)
+      0
+      (begin
+        (irq_llvm_arg_reset)
+        (let loop (([i Int] 0))
+          (if (>= i (vec-len args))
             0
             (begin
-              (irq_llvm_arg_add (vec-at arg-vals i))
+              (irq_llvm_arg_add (vec-at args i))
               (loop (+ i 1)))))
-      (let (([fn Int] (vec-at (. cg fn-handles) idx))
-            ([fnty Int] (vec-at (. cg fn-types) idx))
-            ([ret-tag Int] (vec-at (. cg fn-rets) idx)))
-        (let (([res Int] (irq_llvm_call (. cg builder) fnty fn)))
-          (if (= ret-tag 3)
-              (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)
-              (CGVal res ret-tag)))))))
+        (irq_llvm_call (. cg builder)
+          (vec-at (. cg fn-types) fidx)
+          (vec-at (. cg fn-handles) fidx))))))
 
-;;; Emit a single expression node.
-(define (cg-expr [cg CG] [node Int]) CGVal
+;;; `(. record field)`
+(define (cg-dot [cg CG] [arg Int]) CGVal
   (let (([a Arena] (. cg arena)))
-    (let (([kind Int] (node-kind a node)))
-      (cond
-      ((= kind 1) (CGVal (irq_llvm_const_i64 (. cg ctx) (node-value a node)) 0))
-      ((= kind 4) (CGVal (irq_llvm_const_i1 (. cg ctx) (node-value a node)) 1))
-      ((= kind 3) (CGVal (irq_llvm_const_string (. cg mod) (cg-unquote (node-text a node))) 2))
-      ((= kind 0)
-        (let (([idx Int] (cg-find-var cg (node-text a node))))
-          (if (>= idx 0)
-              (CGVal (vec-at (. cg var-vals) idx) (vec-at (. cg var-tys) idx))
-              (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0))))
-      ((= kind 6)
-        (let (([head Int] (node-head a node)))
-          (if (< head 0)
-              (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)
-              (let (([op String] (node-text a head))
-                    ([a1 Int] (node-next a head)))
-                (cond
-                  ((str= op "begin") (cg-seq cg a1))
-                  ((str= op "let") (cg-let cg a1 (node-next a a1)))
-                  ((str= op "if")
-                    (let (([a2 Int] (node-next a a1)))
-                      (cg-if cg a1 a2 (node-next a a2))))
-                  ((str= op "cond") (cg-cond cg a1))
-                  ((str= op "not")
-                    (let (([v CGVal] (cg-expr cg a1)))
-                      (CGVal (irq_llvm_not (. cg builder) (. v val)) 1)))
-                  ((str= op "println")
-                    (let (([v CGVal] (cg-expr cg a1)))
-                      (if (= (. v ty) 2)
-                          (cg-call-rt1 cg "irq_println" 2 3 (. v val))
-                          (let (([s CGVal] (cg-call-rt1 cg "irq_int_to_str" 0 2 (. v val))))
-                            (cg-call-rt1 cg "irq_println" 2 3 (. s val))))))
-                  ((str= op "print")
-                    (let (([v CGVal] (cg-expr cg a1)))
-                      (cond
-                        ((= (. v ty) 2) (cg-call-rt1 cg "irq_print_str" 2 3 (. v val)))
-                        ((= (. v ty) 1) (cg-call-rt1 cg "irq_print_bool" 1 3 (. v val)))
-                        (else (cg-call-rt1 cg "irq_print_int" 0 3 (. v val))))))
-                  ((str= op "int->str")
-                    (let (([v CGVal] (cg-expr cg a1)))
-                      (cg-call-rt1 cg "irq_int_to_str" 0 2 (. v val))))
-                  ((str= op "str-concat")
-                    (let (([v1 CGVal] (cg-expr cg a1))
-                          ([v2 CGVal] (cg-expr cg (node-next a a1))))
-                      (cg-call-rt2 cg "irq_str_concat" 2 2 2 (. v1 val) (. v2 val))))
-                  ((str= op "exit")
-                    (let (([v CGVal] (cg-expr cg a1)))
-                      (cg-call-rt1 cg "irq_exit" 0 3 (. v val))))
-                  ((or (str= op "+") (str= op "-") (str= op "*") (str= op "/") (str= op "rem")
-                       (str= op "=") (str= op "/=") (str= op "!=")
-                       (str= op "<") (str= op "<=") (str= op ">") (str= op ">=")
-                       (str= op "and") (str= op "or"))
-                    (cg-binop cg op a1 (node-next a a1)))
-                  (else
-                    (if (and (not (= (. cg loop-bb) 0)) (str= op (. cg loop-name)))
-                        (let (([arg-vals (Vec Int)] (vec-new)))
-                          (begin
-                            (let loop (([arg Int] a1))
-                              (if (< arg 0)
-                                  0
-                                  (let (([v CGVal] (cg-expr cg arg)))
-                                    (begin
-                                      (vec-push! arg-vals (. v val))
-                                      (loop (node-next a arg))))))
-                            (let (([cur-bb Int] (irq_llvm_current_block (. cg builder))))
-                              (let loop (([i Int] 0))
-                                (if (>= i (vec-len arg-vals))
-                                    0
-                                    (begin
-                                      (irq_llvm_phi_add (vec-at (. cg loop-phis) i) (vec-at arg-vals i) cur-bb)
-                                      (loop (+ i 1))))))
-                            (irq_llvm_br (. cg builder) (. cg loop-bb))
-                            (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0)))
-                        (let (([fidx Int] (cg-find-fn cg op)))
-                          (if (>= fidx 0)
-                              (cg-call-user cg fidx a1)
-                              (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0))))))))))
-      (else (CGVal (irq_llvm_const_i64 (. cg ctx) 0) 0))))))
+    (let (([base Int] arg))
+      (let (([field-node Int] (node-next a base)))
+        (if (or (< base 0) (< field-node 0))
+          (cg-unit cg)
+          (let (([bv CGVal] (cg-expr cg base))
+              ([name String] (node-text a field-node)))
+            (let (([fd Int] (cg-find-field cg (. bv ty) name)))
+              (if (< fd 0)
+                (cg-unit cg)
+                (let (([ft Int] (cg-field-tag cg fd))
+                    ([h Int] (cg-to-i64 cg bv)))
+                  (let (([raw Int] (cg-emit-call cg "irq_record_get"
+                          (tags2 h (cg-const cg (cg-fd-slot cg fd))))))
+                    (CGVal (cg-from-i64 cg raw ft) ft)))))))))))
 
-;;; Pass 2: emit the body of one top-level `(define (name params...) Ret body)`.
-(define (cg-define-top [cg CG] [form Int]) Int
+;;; `(set! (. record field) value)`
+(define (cg-set [cg CG] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let (([target Int] arg))
+      (let (([val-node Int] (node-next a target)))
+        (if (and (>= target 0) (= (node-kind a target) 6) (>= val-node 0))
+          (let (([op Int] (node-head a target)))
+            (if (and (>= op 0) (str= (node-text a op) "."))
+              (let (([base Int] (node-next a op)))
+                (let (([field-node Int] (node-next a base)))
+                  (if (< base 0)
+                    (cg-unit cg)
+                    (let (([bv CGVal] (cg-expr cg base)))
+                      (let (([fd Int] (cg-find-field cg (. bv ty) (node-text a field-node))))
+                        (if (< fd 0)
+                          (cg-unit cg)
+                          (let (([v CGVal] (cg-expr cg val-node)))
+                            (begin
+                              (cg-emit-call cg "irq_record_set"
+                                (tags3 (cg-to-i64 cg bv)
+                                  (cg-const cg (cg-fd-slot cg fd))
+                                  (cg-to-i64 cg v)))
+                              (cg-unit cg)))))))))
+              (cg-unit cg)))
+          (cg-unit cg))))))
+
+;;; `(elim scrutinee ((Ctor x y) body ...) ...)`
+(define (cg-elim [cg CG] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (let (([scrut Int] arg))
+      (let (([clauses Int] (node-next a scrut)))
+        (if (< clauses 0)
+          (cg-unit cg)
+          (let (([bv CGVal] (cg-expr cg scrut)))
+            (let (([h Int] (cg-to-i64 cg bv)))
+              (let (([tag Int] (cg-emit-call cg "irq_record_get"
+                      (tags2 h (cg-const cg 0)))))
+                (cg-elim-clause cg h tag clauses)))))))))
+
+(define (cg-elim-clause [cg CG] [h Int] [tag Int] [clause Int]) CGVal
+  (let (([a Arena] (. cg arena)))
+    (if (< clause 0)
+      (cg-unit cg)
+      (let (([pat Int] (node-head a clause)))
+        (if (< pat 0)
+          (cg-unit cg)
+          (let (([ctor-node Int] (node-head a pat))
+              ([body Int] (node-next a pat)))
+            (let (([cidx Int] (cg-find-ctor cg (node-text a ctor-node))))
+              (if (< cidx 0)
+                (cg-unit cg)
+                (let (([ordv Int] (cg-const cg (vec-at (. (. cg types) ct-ord) cidx))))
+                  (let (([cv Int] (irq_llvm_icmp (. cg builder) 0 tag ordv))
+                      ([ctx Int] (. cg ctx))
+                      ([b Int] (. cg builder))
+                      ([fn Int] (. cg cur-fn)))
+                    (let (([then-bb Int] (irq_llvm_append_block ctx fn "elim.then"))
+                        ([else-bb Int] (irq_llvm_append_block ctx fn "elim.else"))
+                        ([merge-bb Int] (irq_llvm_append_block ctx fn "elim.merge")))
+                      (begin
+                        (irq_llvm_cond_br b cv then-bb else-bb)
+                        (irq_llvm_position_end b then-bb)
+                        (let (([bcg CG] (cg-bind-pattern cg h cidx pat)))
+                          (let (([tv CGVal] (cg-seq bcg body))
+                              ([then-end Int] (cg-block cg))
+                              ([then-term Int] (cg-terminated cg)))
+                            (begin
+                              (if (= then-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                              (irq_llvm_position_end b else-bb)
+                              (let (([ev CGVal] (cg-elim-clause cg h tag (node-next a clause)))
+                                  ([else-end Int] (cg-block cg))
+                                  ([else-term Int] (cg-terminated cg)))
+                                (begin
+                                  (if (= else-term 0) (begin (irq_llvm_br b merge-bb) 0) 0)
+                                  (irq_llvm_position_end b merge-bb)
+                                  (if (and (= then-term 0) (= else-term 0))
+                                    (let (([want Int] (cg-common cg tv ev)))
+                                      (let (([tv2 CGVal] (cg-coerce cg tv (ty-kind want)))
+                                          ([ev2 CGVal] (cg-coerce cg ev (ty-kind want)))
+                                          ([phi Int] (irq_llvm_phi b (cg-llvm-ty cg want))))
+                                        (begin
+                                          (irq_llvm_phi_add phi (. tv2 val) then-end)
+                                          (irq_llvm_phi_add phi (. ev2 val) else-end)
+                                          (CGVal phi want))))
+                                    (if (= then-term 0)
+                                      tv
+                                      (if (= else-term 0) ev (cg-unit cg)))))))))))))))))))))
+
+(define (cg-bind-pattern [cg CG] [h Int] [cidx Int] [pat Int]) CG
+  (let (([a Arena] (. cg arena))
+      ([tt TypeTab] (. cg types)))
+    (let (([first Int] (vec-at (. tt ct-first) cidx))
+        ([n Int] (vec-at (. tt ct-nfields) cidx))
+        ([owner Int] (vec-at (. tt ct-owner) cidx)))
+      (let (([base Int] (if (= (cg-type-is-sum cg owner) 1) 1 0))
+          ([names (Vec Int)] (vec-new))
+          ([vals (Vec Int)] (vec-new))
+          ([tys (Vec Int)] (vec-new)))
+        (begin
+          (let loop (([i Int] 0) ([v Int] (node-next a (node-head a pat))))
+            (if (or (>= i n) (< v 0))
+              0
+              (let (([ft Int] (vec-at (. tt fd-tags) (+ first i)))
+                  ([raw Int] (cg-emit-call cg "irq_record_get"
+                      (tags2 h (cg-const cg (+ base i))))))
+                (begin
+                  (vec-push! names v)
+                  (vec-push! vals (cg-from-i64 cg raw ft))
+                  (vec-push! tys ft)
+                  (loop (+ i 1) (node-next a v))))))
+          (cg-extend-vars cg names vals tys))))))
+
+;;; Source-level names of the C runtime entry points declared above.
+(define (cg-prim-symbol [op String]) String
+  (cond
+    ((str= op "print") "irq_print_str")
+    ((str= op "println") "irq_println")
+    ((str= op "print-int") "irq_print_int")
+    ((str= op "print-bool") "irq_print_bool")
+    ((str= op "print-newline") "irq_print_newline")
+    ((str= op "eprint") "irq_eprint_str")
+    ((str= op "eprint-int") "irq_eprint_int")
+    ((str= op "flush") "irq_flush")
+    ((str= op "abort") "irq_abort")
+    ((str= op "exit") "irq_exit")
+    ((str= op "argc") "irq_argc")
+    ((str= op "argv") "irq_argv")
+    ((str= op "read-file") "irq_read_file")
+    ((str= op "write-file") "irq_write_file")
+    ((str= op "str-concat") "irq_str_concat")
+    ((str= op "str=") "irq_str_eq")
+    ((str= op "str-len") "irq_str_len")
+    ((str= op "str-at") "irq_str_at")
+    ((str= op "str-sub") "irq_str_sub")
+    ((str= op "str-find") "irq_str_find")
+    ((str= op "str-has?") "irq_str_has")
+    ((str= op "int->str") "irq_int_to_str")
+    ((str= op "char->str") "irq_char_to_str")
+    ((str= op "vec-new") "irq_vec_new")
+    ((str= op "vec-push!") "irq_vec_push")
+    ((str= op "vec-len") "irq_vec_len")
+    ((str= op "vec-at") "irq_vec_at")
+    ((str= op "vec-set!") "irq_vec_set")
+    ((str= op "vec-free!") "irq_vec_free")
+    (else "")))
+
+;;; A call, a loop back-edge or a constructor application.
+(define (cg-call [cg CG] [op String] [arg Int]) CGVal
+  (let (([ln String] (cg-loop-name cg)))
+    (if (and (> (str-len ln) 0) (str= op ln))
+      (cg-loop-back cg arg)
+      (let (([fidx Int] (cg-find-fn cg op)))
+        (if (>= fidx 0)
+          (cg-call-fn cg fidx arg)
+          (cg-call-missing cg op arg))))))
+
+(define (cg-call-missing [cg CG] [op String] [arg Int]) CGVal
+  (let (([ps String] (cg-prim-symbol op)))
+    (if (> (str-len ps) 0)
+      (let (([pidx Int] (cg-find-fn cg ps)))
+        (if (>= pidx 0)
+          (cg-call-fn cg pidx arg)
+          (cg-unknown cg op)))
+      (let (([cidx Int] (cg-find-ctor cg op)))
+        (if (>= cidx 0)
+          (cg-construct cg cidx arg)
+          (cg-unknown cg op))))))
+
+;;; Nothing in the arena names this symbol: report it instead of emitting a 0.
+(define (cg-unknown [cg CG] [name String]) CGVal
+  (if (= 0 0)
+    (begin
+      (println (str-concat "selfhost: unknown name: " name))
+      (flush)
+      (exit 1))
+    (cg-unit cg)))
+
+(define (cg-loop-name [cg CG]) String (. cg loop-name))
+
+(define (cg-loop-back [cg CG] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena))
+      ([vals (Vec Int)] (vec-new))
+      ([n Int] (vec-len (. cg loop-tys))))
+    (begin
+      (let loop (([i Int] 0) ([cur Int] arg))
+        (if (or (>= i n) (< cur 0))
+          0
+          (let (([v CGVal] (cg-coerce cg (cg-expr cg cur)
+                  (ty-kind (vec-at (. cg loop-tys) i)))))
+            (begin
+              (vec-push! vals (. v val))
+              (loop (+ i 1) (node-next a cur))))))
+      (let (([cur-bb Int] (cg-block cg)))
+        (let loop (([i Int] 0))
+          (if (>= i (vec-len vals))
+            0
+            (begin
+              (irq_llvm_phi_add (vec-at (. cg loop-phis) i) (vec-at vals i) cur-bb)
+              (loop (+ i 1))))))
+      (irq_llvm_br (. cg builder) (. cg loop-bb))
+      (cg-unit cg))))
+
+;;; `(f a #:k v)` passes `v` for the parameter that `#:k` names: skip the
+;;; keyword token so the value lands in the next parameter slot.
+(define (cg-skip-keyword [a Arena] [node Int]) Int
+  (if (and (>= node 0) (= (node-kind a node) 0)
+      (str= (str-sub (node-text a node) 0 1) "#"))
+    (node-next a node)
+    node))
+
+(define (cg-call-fn [cg CG] [fidx Int] [arg Int]) CGVal
+  (let (([a Arena] (. cg arena))
+      ([first Int] (vec-at (. cg fn-first) fidx))
+      ([n Int] (vec-at (. cg fn-nparams) fidx))
+      ([vals (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([i Int] 0) ([cur Int] (cg-skip-keyword a arg)))
+        (if (or (>= i n) (< cur 0))
+          0
+          (let (([want Int] (vec-at (. cg fn-params) (+ first i))))
+            (let (([v CGVal] (cg-coerce cg (cg-expr cg cur) (ty-kind want))))
+              (begin
+                (vec-push! vals (. v val))
+                (loop (+ i 1) (cg-skip-keyword a (node-next a cur))))))))
+      (irq_llvm_arg_reset)
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len vals))
+          0
+          (begin
+            (irq_llvm_arg_add (vec-at vals i))
+            (loop (+ i 1)))))
+      (let (([fn Int] (vec-at (. cg fn-handles) fidx))
+          ([fnty Int] (vec-at (. cg fn-types) fidx))
+          ([ret-ty Int] (vec-at (. cg fn-rets) fidx)))
+        (if (= (ty-kind ret-ty) 3)
+          (begin
+            (irq_llvm_call (. cg builder) fnty fn)
+            (cg-unit cg))
+          (CGVal (irq_llvm_call (. cg builder) fnty fn) ret-ty))))))
+
+(define (cg-construct [cg CG] [cidx Int] [arg Int]) CGVal
+  (let (([tt TypeTab] (. cg types))
+      ([a Arena] (. cg arena)))
+    (let (([owner Int] (vec-at (. tt ct-owner) cidx)))
+      (let (([base Int] (if (= (cg-type-is-sum cg owner) 1) 1 0))
+          ([first Int] (vec-at (. tt ct-first) cidx))
+          ([n Int] (vec-at (. tt ct-nfields) cidx))
+          ([h Int] (cg-emit-call cg "irq_record_new"
+              (tags1 (cg-const cg (vec-at (. tt ct-slots) cidx))))))
+        (begin
+          (if (= base 1)
+            (begin
+              (cg-emit-call cg "irq_record_set"
+                (tags3 h (cg-const cg 0)
+                  (cg-const cg (vec-at (. tt ct-ord) cidx))))
+              0)
+            0)
+          (let loop (([i Int] 0) ([cur Int] arg))
+            (if (or (>= i n) (< cur 0))
+              0
+              (let (([v CGVal] (cg-expr cg cur)))
+                (begin
+                  (cg-emit-call cg "irq_record_set"
+                    (tags3 h (cg-const cg (+ base i)) (cg-to-i64 cg v)))
+                  (loop (+ i 1) (node-next a cur))))))
+          (CGVal h (+ 1000 owner)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Function bodies
+;;; ---------------------------------------------------------------------------
+
+;;; `#:name` parameters are referenced as plain `name` in the body.
+(define (cg-plain-name-node [a Arena] [node Int]) Int
+  (let (([text String] (node-text a node)))
+    (if (and (> (str-len text) 2) (str= (str-sub text 0 1) "#"))
+      (add-node a 0 (str-sub text 2 (- (str-len text) 2)) 0)
+      node)))
+
+(define (cg-bind-params [cg CG] [fn Int] [after-name Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (let loop (([param Int] after-name) ([idx Int] 0))
+      (if (< param 0)
+        0
+        (let (([pn Int] (if (or (= (node-kind a param) 6) (= (node-kind a param) 7))
+                (node-head a param) param)))
+          (let (([plain Int] (cg-plain-name-node a pn))
+              ([ty Int] (cg-type-code cg (cg-param-type-node a param))))
+            (begin
+              (cg-push-var cg plain (irq_llvm_get_param fn idx) ty)
+              (loop (node-next a param) (+ idx 1)))))))))
+
+(define (cg-emit-ret [cg CG] [ret-ty Int] [res CGVal]) Int
+  (if (= (cg-terminated cg) 1)
+    0
+    (if (= (ty-kind ret-ty) 3)
+      (begin (irq_llvm_ret_void (. cg builder)) 0)
+      (let (([v CGVal] (cg-coerce cg res (ty-kind ret-ty))))
+        (begin (irq_llvm_ret (. cg builder) (. v val)) 0)))))
+
+(define (cg-define-form [cg CG] [form Int]) Int
   (let (([a Arena] (. cg arena)))
     (if (= (node-kind a form) 6)
-        (let (([head Int] (node-head a form)))
-          (if (and (>= head 0) (str= (node-text a head) "define"))
-              (let (([sig Int] (node-next a head)))
-                (if (and (>= sig 0) (= (node-kind a sig) 6))
-                    (let (([name-node Int] (node-head a sig))
-                          ([ret-node Int] (node-next a sig)))
-                      (let (([body-node Int] (node-next a ret-node))
-                            ([fidx Int] (cg-find-fn cg (node-text a name-node))))
-                        (let (([fn Int] (vec-at (. cg fn-handles) fidx))
-                              ([ret-tag Int] (vec-at (. cg fn-rets) fidx)))
-                          (let (([fn-cg CG] (CG a (. cg ctx) (. cg mod) (. cg builder)
-                                                (. cg fn-names) (. cg fn-handles)
-                                                (. cg fn-types) (. cg fn-rets)
-                                                (vec-new) (vec-new) (vec-new) fn "" 0 (vec-new))))
-                            (begin
-                              (let (([entry Int] (irq_llvm_append_block (. cg ctx) fn "entry")))
-                                (irq_llvm_position_end (. cg builder) entry))
-                              (let loop (([p Int] (node-next a name-node)) ([idx Int] 0))
-                                (if (< p 0)
-                                    0
-                                    (let (([pn Int] (if (or (= (node-kind a p) 6) (= (node-kind a p) 7))
-                                                        (node-head a p)
-                                                        p))
-                                          ([pt Int] (if (or (= (node-kind a p) 6) (= (node-kind a p) 7))
-                                                        (let (([t Int] (node-next a (node-head a p))))
-                                                          (if (>= t 0) (cg-type-tag a t) 0))
-                                                        0)))
-                                      (begin
-                                        (cg-push-var fn-cg pn (irq_llvm_get_param fn idx) pt)
-                                        (loop (node-next a p) (+ idx 1))))))
-                              (let (([res CGVal] (cg-seq fn-cg body-node)))
-                                (if (= ret-tag 3)
-                                    (irq_llvm_ret_void (. cg builder))
-                                    (irq_llvm_ret (. cg builder) (. res val))))
-                              0)))))
-                    0))
+      (let (([head Int] (node-head a form)))
+        (if (and (>= head 0) (str= (node-text a head) "define"))
+          (let (([sig Int] (node-next a head)))
+            (if (and (>= sig 0) (= (node-kind a sig) 6))
+              (let (([name-node Int] (node-head a sig))
+                  ([ret-node Int] (node-next a sig)))
+                (if (and (>= name-node 0) (>= ret-node 0))
+                  (cg-define-one cg name-node ret-node (node-next a ret-node))
+                  0))
               0))
-        0)))
+          0))
+      0)))
 
-;;; Build and verify the LLVM module for `a`; returns the CG state.
+(define (cg-define-one [cg CG] [name-node Int] [ret-node Int] [body Int]) Int
+  (let (([a Arena] (. cg arena)))
+    (let (([fidx Int] (cg-find-fn cg (node-text a name-node))))
+      (if (< fidx 0)
+        0
+        (let (([fn Int] (vec-at (. cg fn-handles) fidx))
+            ([ret-ty Int] (vec-at (. cg fn-rets) fidx))
+            ([ctx Int] (. cg ctx)))
+          (let (([fn-cg CG] (CG a (. cg types) ctx (. cg mod) (. cg builder)
+                  (. cg fn-names) (. cg fn-handles) (. cg fn-types)
+                  (. cg fn-rets) (. cg fn-params) (. cg fn-first)
+                  (. cg fn-nparams)
+                  (vec-new) (vec-new) (vec-new)
+                  fn "" 0 (vec-new) (vec-new))))
+            (begin
+              (let (([entry Int] (irq_llvm_append_block ctx fn "entry")))
+                (irq_llvm_position_end (. cg builder) entry))
+              (cg-bind-params fn-cg fn (node-next a name-node))
+              (let (([res CGVal] (cg-seq fn-cg body)))
+                (cg-emit-ret fn-cg ret-ty res))
+              0)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Module assembly
+;;; ---------------------------------------------------------------------------
+
 (define (cg-build-module [a Arena]) CG
   (let (([cg CG] (cg-new a "selfhost"))
-        ([n Int] (vec-len (. a roots))))
+      ([n Int] (vec-len (ar-roots a))))
     (begin
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (begin
+            (cg-register-type cg (vec-at (ar-roots a) i))
+            (loop (+ i 1)))))
+      (cg-finalize-types cg)
+      (cg-resolve-fields cg)
       (cg-declare-runtime cg)
       (let loop (([i Int] 0))
         (if (>= i n)
-            0
-            (begin
-              (cg-declare-top cg (vec-at (. a roots) i))
-              (loop (+ i 1)))))
+          0
+          (begin
+            (cg-declare-form cg (vec-at (ar-roots a) i))
+            (loop (+ i 1)))))
       (let loop (([i Int] 0))
         (if (>= i n)
-            0
-            (begin
-              (cg-define-top cg (vec-at (. a roots) i))
-              (loop (+ i 1)))))
-      (if (= (irq_llvm_verify (. cg mod)) 0)
-          (exit 1)
-          0)
+          0
+          (begin
+            (cg-define-form cg (vec-at (ar-roots a) i))
+            (loop (+ i 1)))))
       cg)))
+
+;;; Decode an Irinquia string literal token (strip quotes + basic escapes).
+(define (cg-unquote [raw String]) String
+  (let (([len Int] (str-len raw)))
+    (if (< len 2)
+      ""
+      (let (([stop Int] (- len 1)))
+        (let loop (([i Int] 1) ([acc String] ""))
+          (if (>= i stop)
+            acc
+            (let (([c Int] (str-at raw i)))
+              (if (and (= c 92) (< (+ i 1) stop))
+                (let (([n Int] (str-at raw (+ i 1))))
+                  (cond
+                    ((= n 110) (loop (+ i 2) (str-concat acc "\n")))
+                    ((= n 116) (loop (+ i 2) (str-concat acc "\t")))
+                    ((= n 114) (loop (+ i 2) (str-concat acc "\r")))
+                    ((= n 34) (loop (+ i 2) (str-concat acc "\"")))
+                    ((= n 92) (loop (+ i 2) (str-concat acc "\\")))
+                    (else (loop (+ i 2) (str-concat acc (str-sub raw (+ i 1) 1))))))
+                (loop (+ i 1) (str-concat acc (str-sub raw i 1)))))))))))
+
+(define (cg-verify [cg CG]) Int
+  (if (= (irq_llvm_verify (. cg mod)) 0)
+    (begin (println "selfhost: emitted module does not verify") 0)
+    1))
 
 (define (emit-llvm [a Arena]) String
   (let (([cg CG] (cg-build-module a)))
-    (irq_llvm_print_module (. cg mod))))
+    (if (= (cg-verify cg) 0)
+      ""
+      (irq_llvm_print_module (. cg mod)))))
 
 (define (emit-object [a Arena] [out-path String]) Int
   (let (([cg CG] (cg-build-module a)))
-    (irq_llvm_emit_object (. cg mod) out-path)))
+    (if (= (cg-verify cg) 0)
+      0
+      (irq_llvm_emit_object (. cg mod) out-path))))

@@ -1,10 +1,27 @@
+;;; selfhost/main.irq — the self-hosted compiler driver.
+;;;
+;;; Modes:
+;;;   --tokens     token dump of one file
+;;;   --parse      pretty-print the s-expression tree of one file
+;;;   --roundtrip  parse -> print -> parse -> print must be a fixpoint
+;;;   --emit-llvm  verify and print LLVM IR for a whole module (imports incl.)
+;;;   --emit-obj   emit a native object file   (needs -o <out.o>)
+;;;   --check      elaborate/emit and report
+;;;   --build      emit, link and leave an executable (needs -o <exe>,
+;;;                IRQ_RUNTIME_O=<irq_runtime.o>, optional IRQ_LD_EXTRA)
+
 (import lex)
 (import sexp)
 (import codegen)
 
+;; The driver shells out to the C compiler, so it needs the two host hooks.
+(extern #:abi C
+  [(irq_system [command String]) Int]
+  [(irq_getenv [name String]) String])
+
 (define (usage) Int
   (begin
-    (println "usage: selfhost <source.irq> [--tokens|--parse|--roundtrip|--emit-llvm|--emit-obj] [-o <out>]")
+    (println "usage: selfhost <source.irq> [--tokens|--parse|--roundtrip|--emit-llvm|--emit-obj|--build|--check] [-o <out>]")
     (exit 2)))
 
 (define (pick [i Int]) String
@@ -18,27 +35,115 @@
             (argv (+ i 1))
             (loop (+ i 1))))))
 
-(define (report-tokens [src String] [toks Toks]) Int
+(define (path-dir [path String]) String
+  (let loop (([i Int] (- (str-len path) 1)))
+    (if (< i 0)
+        ""
+        (if (= (str-at path i) 47) (str-sub path 0 i) (loop (- i 1))))))
+
+(define (path-join [dir String] [name String]) String
+  (if (= (str-len dir) 0)
+      (str-concat name ".irq")
+      (str-concat dir (str-concat "/" (str-concat name ".irq")))))
+
+;;; ---------------------------------------------------------------------------
+;;; Module loading: `(import name)` splices `name.irq` from the source directory
+;;; ---------------------------------------------------------------------------
+
+(define (is-import [a Arena] [node Int]) Int
+  (if (= (node-kind a node) 6)
+      (let (([head Int] (node-head a node)))
+        (if (< head 0)
+            0
+            (if (str= (node-text a head) "import") 1 0)))
+      0))
+
+(define (import-name [a Arena] [node Int]) String
+  (let (([head Int] (node-head a node)))
+    (if (< head 0) "" (node-text a (node-next a head)))))
+
+(define (seen? [seen (Vec Int)] [path String]) Int
   (let loop (([i Int] 0))
-    (if (>= i (tok-len toks))
+    (if (>= i (vec-len seen))
         0
-        (begin
-          (println (str-concat (str-concat (int->str (tok-kind toks i)) "@")
-                               (str-concat (int->str (tok-start toks i))
-                                           (str-concat ".." (int->str (tok-stop toks i))))))
-          (loop (+ i 1))))))
+        (if (str= (vec-at seen i) path) 1 (loop (+ i 1))))))
 
-(define (report-parse [src String] [a Arena]) Int
-  (begin
-    (print (print-arena a))
-    (println "")
-    0))
+(define (load-file [a Arena] [path String] [seen (Vec Int)]) Int
+  (if (= (seen? seen path) 1)
+      0
+      (begin
+        (vec-push! seen path)
+        (let (([src String] (read-file path)))
+          (if (= 0 (str-len src))
+              0
+              (let (([toks Toks] (tokenize src)))
+                (let (([before Int] (vec-len (ar-roots a))))
+                  (begin
+                    (parse-all toks src a)
+                    (let (([after Int] (vec-len (ar-roots a))))
+                      (let loop (([i Int] before))
+                        (if (>= i after)
+                            0
+                            (let (([node Int] (vec-at (ar-roots a) i)))
+                              (begin
+                                (if (= (is-import a node) 1)
+                                    (load-file a (path-join (path-dir path) (import-name a node)) seen)
+                                    0)
+                                (loop (+ i 1)))))))
+                    0))))))))
 
-;; Parse, print, re-parse and print again: the two renderings must agree.
-(define (report-roundtrip [src String] [a Arena]) Int
-  (let (([first String] (print-arena a)))
-    (let (([toks2 Toks] (tokenize first)))
-      (let (([b Arena] (new-arena)))
+;;; One file, no imports (for the parse/token modes).
+(define (file-arena [path String]) Arena
+  (let (([a Arena] (new-arena)))
+    (let (([src String] (read-file path)))
+      (begin
+        (if (= 0 (str-len src))
+            0
+            (let (([toks Toks] (tokenize src)))
+              (begin
+                (parse-all toks src a)
+                0)))
+        a))))
+
+;;; A whole program: the file plus every transitively imported module.
+(define (module-arena [path String]) Arena
+  (let (([a Arena] (new-arena)))
+    (begin
+      (load-file a path (vec-new))
+      a)))
+
+;;; ---------------------------------------------------------------------------
+;;; Reporting modes
+;;; ---------------------------------------------------------------------------
+
+(define (report-tokens [path String]) Int
+  (let (([src String] (read-file path)))
+    (if (= 0 (str-len src))
+        (begin (println (str-concat "selfhost: cannot read " path)) (exit 1))
+        (let (([toks Toks] (tokenize src)))
+          (let loop (([i Int] 0))
+            (if (>= i (tok-len toks))
+                0
+                (begin
+                  (println (str-concat (int->str (tok-kind toks i))
+                                       (str-concat "@"
+                                                   (str-concat (int->str (tok-start toks i))
+                                                               (str-concat ".."
+                                                                           (int->str (tok-stop toks i)))))))
+                  (loop (+ i 1)))))))))
+
+(define (report-parse [path String]) Int
+  (let (([a Arena] (file-arena path)))
+    (begin
+      (print (print-arena a))
+      (println "")
+      0)))
+
+(define (report-roundtrip [path String]) Int
+  (let (([a Arena] (file-arena path)))
+    (let (([first String] (print-arena a)))
+      (let (([toks2 Toks] (tokenize first))
+            ([b Arena] (new-arena)))
         (begin
           (parse-all toks2 first b)
           (let (([second String] (print-arena b)))
@@ -46,36 +151,76 @@
                 (begin (println (str-concat "roundtrip ok: " (int->str (arena-size a)))) 0)
                 (begin (println "roundtrip MISMATCH") (exit 1)))))))))
 
-(define (report-emit-llvm [a Arena] [out-path String]) Int
-  (let (([ir String] (emit-llvm a)))
-    (if (= (str-len out-path) 0)
+(define (report-emit-llvm [path String] [out-path String]) Int
+  (let (([a Arena] (module-arena path)))
+    (let (([ir String] (emit-llvm a)))
+      (if (= (str-len out-path) 0)
         (begin (print ir) 0)
         (if (write-file out-path ir)
-            0
-            (begin (println (str-concat "selfhost: cannot write " out-path)) (exit 1))))))
-
-(define (report-emit-obj [a Arena] [out-path String]) Int
-  (if (= (str-len out-path) 0)
-      (begin (println "selfhost: --emit-obj requires -o <out.o>") (exit 2))
-      (if (= (emit-object a out-path) 1)
           0
-          (exit 1))))
+          (begin (println (str-concat "selfhost: cannot write " out-path)) (exit 1)))))))
+
+(define (report-emit-obj [path String] [out-path String]) Int
+  (if (= (str-len out-path) 0)
+    (begin (println "selfhost: --emit-obj requires -o <out.o>") (exit 2))
+    (let (([a Arena] (module-arena path)))
+      (if (= (emit-object a out-path) 1)
+        0
+        (exit 1)))))
+
+;;; `cc -o <exe> <obj> <runtime.o> <extra>`; the runtime object and any extra
+;;; link flags come from the environment so this file needs no build knowledge.
+(define (build-command [obj String] [out String]) String
+  (let (([rt String] (irq_getenv "IRQ_RUNTIME_O")))
+    (let (([extra String] (irq_getenv "IRQ_LD_EXTRA")))
+      (if (= 0 (str-len rt))
+        ""
+        (str-concat "cc -o "
+                    (str-concat out
+                                (str-concat " "
+                                            (str-concat obj
+                                                        (str-concat " "
+                                                                    (str-concat rt
+                                                                                (if (= 0 (str-len extra))
+                                                                                    ""
+                                                                                    (str-concat " " extra))))))))))))
+
+(define (report-build [path String] [out String]) Int
+  (if (= 0 (str-len out))
+    (begin (println "selfhost: --build requires -o <exe>") (exit 2))
+    (let (([obj String] (str-concat out ".o")))
+      (let (([cmd String] (build-command obj out)))
+        (if (= 0 (str-len cmd))
+          (begin (println "selfhost: set IRQ_RUNTIME_O to irq_runtime.o") (exit 2))
+          (let (([a Arena] (module-arena path)))
+            (begin
+              (if (= 0 (emit-object a obj))
+                (begin (println (str-concat "selfhost: cannot emit " obj)) (exit 1))
+                0)
+              (let (([status Int] (irq_system cmd)))
+                (begin
+                  (irq_system (str-concat "rm -f " obj))
+                  (if (= status 0)
+                    (begin (println (str-concat "selfhost: wrote " out)) 0)
+                    (begin (println "selfhost: link failed") (exit 1))))))))))))
+
+(define (report-check [path String]) Int
+  (let (([a Arena] (module-arena path)))
+    (let (([ir String] (emit-llvm a)))
+      (if (= 0 (str-len ir))
+        (begin (println (str-concat "selfhost: " path)) (exit 1))
+        (begin (println (str-concat "selfhost: ok " path)) 0)))))
 
 (define (run [path String] [mode String] [out-path String]) Int
-  (let (([src String] (read-file path)))
-    (if (= 0 (str-len src))
-        (begin (println (str-concat "selfhost: cannot read " path)) (exit 1))
-        (let (([toks Toks] (tokenize src)))
-          (let (([a Arena] (new-arena)))
-            (begin
-              (parse-all toks src a)
-              (cond
-                ((str= mode "--tokens") (report-tokens src toks))
-                ((str= mode "--roundtrip") (report-roundtrip src a))
-                ((str= mode "--emit-llvm") (report-emit-llvm a out-path))
-                ((str= mode "--emit-obj") (report-emit-obj a out-path))
-                ((str= mode "--parse") (report-parse src a))
-                (else (report-parse src a)))))))))
+  (cond
+    ((str= mode "--tokens") (report-tokens path))
+    ((str= mode "--parse") (report-parse path))
+    ((str= mode "--roundtrip") (report-roundtrip path))
+    ((str= mode "--emit-llvm") (report-emit-llvm path out-path))
+    ((str= mode "--emit-obj") (report-emit-obj path out-path))
+    ((str= mode "--build") (report-build path out-path))
+    ((str= mode "--check") (report-check path))
+    (else (report-parse path))))
 
 (define (main) Int
   (if (< (argc) 2)

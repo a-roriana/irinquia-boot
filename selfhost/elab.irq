@@ -1,0 +1,1974 @@
+;;; selfhost/elab.irq — the type-directed elaborator (`docs/compiler.md` §3).
+;;;
+;;; Surface `Syntax` from `sexp.irq` is turned into the typed Core IR of
+;;; `core.irq`.  The pass is *bidirectional* (every expression can be elaborated
+;;; against an `expected` type) and falls back on Rank-1 Hindley–Milner
+;;; inference: unannotated positions get a fresh metavariable (`?α`) that
+;;; unification solves, with an occurs-checked Union-Find in `core.irq`.
+;;;
+;;; Alongside the types, every name is resolved here — locals to var ids,
+;;; functions to globals, constructors to ctor ids, `.` to field slots, effect
+;;; operations to `#:effect` ids — so later passes never look a name up again.
+;;;
+;;; Errors accumulate in `Diags` (a structured log carrying the offending
+;;; `Syntax` node plus a message); `BotCoerce` is the only place that lets `Bot`
+;;; flow into another type without constraining it (`docs/compiler.md` §4).
+
+(import lex)
+(import sexp)
+(import core)
+
+;; ---------------------------------------------------------------------------
+;;; Diagnostics
+;; ---------------------------------------------------------------------------
+
+(define (diag-at [p Prog]) Diags (. p diags))
+
+;;; Record `msg` against the surface form `at`; returns `0` so it can sit inline.
+(define (diag [p Prog] [at Int] [msg String]) Int
+  (let (([d Diags] (. p diags))
+      ([a Arena] (. p arena)))
+    (begin
+      (vec-push! (. d dg-at) at)
+      (vec-push! (. d dg-msgs) (add-node a 0 msg 0))
+      0)))
+
+(define (diag-count-of [d Diags]) Int (vec-len (. d dg-at)))
+(define (diag-at-i [d Diags] [i Int]) Int (vec-at (. d dg-at) i))
+(define (diag-msg-i [d Diags] [i Int]) Int (vec-at (. d dg-msgs) i))
+
+;;; Text of the offending form (its symbol, or the head of the list).
+(define (diag-form-text [p Prog] [i Int]) String
+  (let (([a Arena] (. p arena))
+        ([at Int] (diag-at-i (. p diags) i)))
+    (if (< at 0)
+      ""
+      (if (= (kind-of p at) 0)
+        (node-text a at)
+        (if (< (head-of p at) 0) "()" (node-text a (head-of p at)))))))
+
+;; ---------------------------------------------------------------------------
+;;; Small helpers
+;; ---------------------------------------------------------------------------
+
+(define (name-of [p Prog] [node Int]) String (node-text (. p arena) node))
+(define (kind-of [p Prog] [node Int]) Int (node-kind (. p arena) node))
+(define (head-of [p Prog] [node Int]) Int
+  (if (< node 0) -1 (node-head (. p arena) node)))
+(define (next-of [p Prog] [node Int]) Int
+  (if (< node 0) -1 (node-next (. p arena) node)))
+(define (value-of [p Prog] [node Int]) Int (node-value (. p arena) node))
+
+(define (is-kw [s String]) Int
+  (if (> (str-len s) 1)
+    (if (str= (str-sub s 0 1) "#") 1 0)
+    0))
+
+(define (list? [p Prog] [node Int]) Bool (= (is-list? p node) 1))
+
+(define (is-list? [p Prog] [node Int]) Int
+  (let (([k Int] (kind-of p node)))
+    (if (or (= k 6) (= k 7)) 1 0)))
+
+;;; The `k`-th child of `node` (0-based), or -1.
+(define (child [p Prog] [node Int] [k Int]) Int
+  (let (([i Arena] (. p arena)))
+    (let loop (([cur Int] (node-head i node)) ([n Int] 0))
+      (if (< cur 0)
+        -1
+        (if (= n k) cur (loop (node-next i cur) (+ n 1)))))))
+
+(define (child-count [p Prog] [node Int]) Int
+  (let (([i Arena] (. p arena)))
+    (let loop (([cur Int] (node-head i node)) ([n Int] 0))
+      (if (< cur 0) n (loop (node-next i cur) (+ n 1))))))
+
+;;; Children of `node` as a Core list spine of surface nodes (for replaying
+;;; argument lists through the arena).
+(define (surf-list [p Prog] [node Int]) Int
+  (let (([i Arena] (. p arena))
+      ([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([cur Int] (node-head i node)))
+        (if (< cur 0)
+          0
+          (begin (vec-push! out cur) (loop (node-next i cur)))))
+      (c-list-of p out))))
+
+;;; Children of `node` skipping `#:`-prefixed tags *and* their value argument.
+(define (surf-args [p Prog] [node Int]) Int
+  (let (([i Arena] (. p arena))
+      ([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([cur Int] (node-head i node)))
+        (if (< cur 0)
+          0
+          (if (and (= (node-kind i cur) 0) (= (is-kw (node-text i cur)) 1))
+            (let (([nx Int] (node-next i cur)))
+              (if (< nx 0) 0 (loop (node-next i nx))))
+            (begin (vec-push! out cur) (loop (node-next i cur))))))
+      (c-list-of p out))))
+
+;; ---------------------------------------------------------------------------
+;;; Types: interning, ADT instantiation, unification
+;; ---------------------------------------------------------------------------
+
+(define (ty-vec [p Prog] [elem Int]) Int
+  (let (([args (Vec Int)] (vec-new)))
+    (begin (vec-push! args elem) (ty-new (. p types) 2 -1 args))))
+
+(define (ty-ref [p Prog] [elem Int]) Int
+  (let (([args (Vec Int)] (vec-new)))
+    (begin (vec-push! args elem) (ty-new (. p types) 3 -1 args))))
+
+(define (ty-fn [p Prog] [params (Vec Int)] [ret Int]) Int
+  (let (([args (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len params))
+          0
+          (begin (vec-push! args (vec-at params i)) (loop (+ i 1)))))
+      (vec-push! args ret)
+      (ty-new (. p types) 1 (vec-len params) args))))
+
+(define (ty-mvar-fresh [p Prog]) Int (mvar-fresh (. p types)))
+
+;;; Build a `name -> type` environment as alternating slots.
+(define (tenv-new) (Vec Int) (vec-new))
+
+(define (tenv-bind [env (Vec Int)] [name Int] [ty Int]) Int
+  (begin
+    (vec-push! env name)
+    (vec-push! env ty)
+    (vec-len env)))
+
+(define (tenv-find [env (Vec Int)] [name Int]) Int
+  (let loop (([i Int] (- (vec-len env) 2)))
+    (if (< i 0)
+      -1
+      (if (= (vec-at env i) name) (vec-at env (+ i 1)) (loop (- i 2))))))
+
+(define (adt-find [p Prog] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([n Int] (vec-len (. g ad-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. g ad-names) i)) name) i (loop (+ i 1))))))))
+
+(define (adb-kind [p Prog] [name String]) Int
+  (let (([a Arena] (. p arena)))
+    (cond
+      ((str= name "Int") 2)
+      ((str= name "Bool") 1)
+      ((str= name "String") 3)
+      ((str= name "Unit") 0)
+      ((str= name "Float") 4)
+      ((str= name "Bot") 5)
+      ((str= name "Any") 6)
+      ((str= name "Opaque") 6)
+      ((str= name "RawPtr") 6)
+      (else -1))))
+
+;;; Instantiate `(adt args...)`, interning the instance so identical
+;;; applications share one type id.
+(define (adt-inst [p Prog] [ad Int] [args (Vec Int)]) Int
+  (let (([tt Types] (. p types)))
+    (let (([found Int] (adt-inst-scan p ad args)))
+      (if (>= found 0)
+        found
+        (ty-new tt 0 ad args)))))
+
+;;; Scan the interned instances for `(ad args...)`.
+(define (adt-inst-scan [p Prog] [ad Int] [args (Vec Int)]) Int
+  (let (([tt Types] (. p types)))
+    (let (([n Int] (vec-len (. tt in-kinds))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (and (= (vec-at (. tt in-kinds) i) 0)
+              (= (vec-at (. tt in-heads) i) ad)
+              (= (ty-args-match p i args) 1))
+            (ty-instance i)
+            (loop (+ i 1))))))))
+
+(define (ty-args-match [p Prog] [inst Int] [args (Vec Int)]) Int
+  (let (([tt Types] (. p types))
+      ([n Int] (vec-len args)))
+    (if (not (= (ty-arity tt (ty-instance inst)) n))
+      0
+      (let (([first Int] (vec-at (. tt in-first) inst)))
+        (let loop (([k Int] 0))
+          (if (>= k n)
+            1
+            (if (= (vec-at (. tt in-args) (+ first k)) (vec-at args k))
+              (loop (+ k 1))
+              0)))))))
+
+(define (spine-len [p Prog] [cur Int]) Int
+  (let (([c Core] (. p core)))
+    (let loop (([s Int] cur) ([n Int] 0))
+      (if (< s 0) n (loop (p-b c s) (+ n 1))))))
+
+(define (spine-at [p Prog] [cur Int] [k Int]) Int
+  (let (([c Core] (. p core)))
+    (if (< cur 0)
+      -1
+      (if (<= k 0) (p-a c cur) (spine-at p (p-b c cur) (- k 1))))))
+
+(define (adt-nparams [p Prog] [ad Int]) Int
+  (spine-len p (vec-at (. (. p globals) ad-tpnames) ad)))
+
+(define (adt-targ [p Prog] [ty Int] [k Int]) Int
+  (ty-arg (. p types) ty k))
+
+;;; Resolve a surface type node under `tenv`.
+(define (elab-type [p Prog] [node Int] [tenv (Vec Int)]) Int
+  (let (([tt Types] (. p types)))
+    (if (< node 0)
+      6
+      (if (= (kind-of p node) 0)
+        (let (([t String] (name-of p node)))
+          (let (([prim Int] (adb-kind p t))
+              ([param Int] (tenv-find tenv node)))
+            (cond
+              ((>= param 0) param)
+              ((>= prim 0) prim)
+              ((str= t "Vec") 6)
+              ((str= t "Ref") 6)
+              ((str= t "Box") 6)
+              (else
+                (let (([ad Int] (adt-find p t)))
+                  (if (< ad 0)
+                    (begin (diag p node (str-concat "unknown type " t)) 6)
+                    (if (= (adt-nparams p ad) 0)
+                      (adt-inst p ad (vec-new))
+                      (begin
+                        (diag p node (str-concat (str-concat "generic type " t) " needs type arguments"))
+                        6))))))))
+        (let (([head Int] (head-of p node)))
+          (if (< head 0)
+            6
+            (let (([op String] (name-of p head)))
+              (cond
+                ((and (str= op "Vec") (>= (child-count p node) 2))
+                  (ty-vec p (elab-type p (child p node 1) tenv)))
+                ((and (or (str= op "Ref") (str= op "Box")) (>= (child-count p node) 1))
+                  (ty-ref p (elab-type p (child p node (- (child-count p node) 1)) tenv)))
+                ((str= op "fn")
+                  (let (([last Int] (- (child-count p node) 1)))
+                    (let (([ps (Vec Int)] (vec-new)))
+                      (begin
+                        (let loop (([k Int] 1))
+                          (if (>= k last)
+                            0
+                            (begin
+                              (vec-push! ps (elab-type p (child p node k) tenv))
+                              (loop (+ k 1)))))
+                        (ty-fn p ps (elab-type p (child p node last) tenv))))))
+                ((str= op "dyn") 6)
+                (else
+                  (let (([ad Int] (adt-find p op)))
+                    (if (< ad 0)
+                      (begin
+                        (diag p node (str-concat "unknown type constructor " op))
+                        6)
+                      (let (([n Int] (child-count p node))
+                          ([args (Vec Int)] (vec-new)))
+                        (begin
+                          (let loop (([k Int] 1))
+                            (if (>= k n)
+                              0
+                              (begin
+                                (vec-push! args (elab-type p (child p node k) tenv))
+                                (loop (+ k 1)))))
+                          (if (= (vec-len args) (adt-nparams p ad))
+                            (adt-inst p ad args)
+                            (begin
+                              (diag p node
+                                (str-concat "wrong number of type arguments for " op))
+                              6)))))))))))))))
+
+;;; Unify `a` with `b` (Rank-1 HM, `Bot` never constrains the other side).
+(define (unify [p Prog] [at Int] [a Int] [b Int]) Int
+  (let (([tt Types] (. p types)))
+    (let (([x Int] (ty-solved tt a))
+        ([y Int] (ty-solved tt b)))
+      (cond
+        ((= x y) 1)
+        ((= (ty-is-mvar x) 1) (begin (ty-bind tt x y) 1))
+        ((= (ty-is-mvar y) 1) (begin (ty-bind tt y x) 1))
+        ((or (= x 5) (= y 5)) 1)
+        ((or (= x 6) (= y 6)) 1)
+        ((and (= (ty-is-instance x) 1) (= (ty-is-instance y) 1))
+          (if (and (= (ty-kind tt x) (ty-kind tt y)) (= (ty-head tt x) (ty-head tt y)))
+            (if (= (ty-arity tt x) (ty-arity tt y))
+              (let loop (([k Int] 0))
+                (if (>= k (ty-arity tt x))
+                  1
+                  (if (= (unify p at (ty-arg tt x k) (ty-arg tt y k)) 1)
+                    (loop (+ k 1))
+                    0)))
+              (begin
+                (diag p at "type mismatch: arity")
+                0))
+            (begin
+              (diag p at (str-concat "type mismatch: " (ty-show p x)))
+              0)))
+        (else
+          (begin
+            (diag p at (str-concat (str-concat "expected " (ty-show p y))
+                (str-concat ", found " (ty-show p x))))
+            0))))))
+
+(define (ty-show [p Prog] [ty Int]) String
+  (let (([tt Types] (. p types))
+      ([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([t Int] (ty-solved tt ty)))
+      (cond
+        ((= t 0) "Unit")
+        ((= t 1) "Bool")
+        ((= t 2) "Int")
+        ((= t 3) "String")
+        ((= t 4) "Float")
+        ((= t 5) "Bot")
+        ((= t 6) "Handle")
+        ((and (>= t 100000) (< t 1000000)) "?α")
+        ((= (ty-is-instance t) 1)
+          (cond
+            ((= (ty-kind tt t) 1)
+              (str-concat "fn/"
+                (str-concat (int->str (ty-arity tt t)) "")))
+            ((= (ty-kind tt t) 2) (str-concat "Vec " (ty-show p (ty-arg tt t 0))))
+            ((= (ty-kind tt t) 3) (str-concat "Ref " (ty-show p (ty-arg tt t 0))))
+            (else
+              (str-concat (node-text a (vec-at (. g ad-names) (ty-head tt t))) "/inst"))))
+        (else "?")))))
+
+;;; Coerce the typed Core node `n` (type `got`) to `want`.
+;;;
+;;; Unification first; if that fails, the erased bootstrap rule applies when one
+;;; side is an opaque `Handle` (a `Vec`, `Ref`, `dyn`, ...): an explicit
+;;; `coerce` node keeps the representation change visible to codegen.
+(define (coerce [p Prog] [at Int] [n Int] [got Int] [want Int]) Int
+  (let (([tt Types] (. p types)))
+    (if (or (< want 0) (= (unify p at got want) 1))
+      n
+      (if (or (= (ty-repr tt got) 4) (= (ty-repr tt want) 4))
+        (c-coerce p n want want)
+        n))))
+
+;;; Coerce `n` to `want` when `want >= 0`; the node's own type otherwise.
+(define (coerce-to [p Prog] [at Int] [n Int] [want Int]) Int
+  (let (([c Core] (. p core)))
+    (if (< want 0) n (coerce p at n (p-ty c n) want))))
+
+;; ---------------------------------------------------------------------------
+;;; Globals, constructors, fields, signatures, algebras
+;; ---------------------------------------------------------------------------
+
+(define (global-add [p Prog] [name Int] [kind Int] [fty Int] [surf Int]) Int
+  (let (([g Globals] (. p globals)))
+    (begin
+      (vec-push! (. g gl-names) name)
+      (vec-push! (. g gl-kinds) kind)
+      (vec-push! (. g gl-surf) surf)
+      (vec-push! (. g gl-fty) fty)
+      (vec-push! (. g gl-bodies) -1)
+      (vec-push! (. g gl-templates) -1)
+      (vec-push! (. g gl-targs) -1)
+      (vec-push! (. g gl-insts) -1)
+      (vec-push! (. g gl-pvars) -1)
+      (- (vec-len (. g gl-names)) 1))))
+
+(define (global-find [p Prog] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([n Int] (vec-len (. g gl-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. g gl-names) i)) name) i (loop (+ i 1))))))))
+
+(define (ctor-add [p Prog] [name Int] [owner Int] [ord Int] [first Int] [nfields Int] [next Int]) Int
+  (let (([g Globals] (. p globals)))
+    (begin
+      (vec-push! (. g ct-names) name)
+      (vec-push! (. g ct-owner) owner)
+      (vec-push! (. g ct-ord) ord)
+      (vec-push! (. g ct-first) first)
+      (vec-push! (. g ct-nfields) nfields)
+      (vec-push! (. g ct-next) next)
+      (- (vec-len (. g ct-names)) 1))))
+
+(define (ctor-find [p Prog] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([n Int] (vec-len (. g ct-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. g ct-names) i)) name) i (loop (+ i 1))))))))
+
+(define (field-add [p Prog] [name Int] [node Int]) Int
+  (let (([g Globals] (. p globals)))
+    (begin
+      (vec-push! (. g fd-names) name)
+      (vec-push! (. g fd-nodes) node)
+      (vec-push! (. g fd-tys) -1)
+      (- (vec-len (. g fd-names)) 1))))
+
+(define (ctor-field-count [p Prog] [ct Int]) Int
+  (vec-at (. (. p globals) ct-nfields) ct))
+
+(define (ctor-field [p Prog] [ct Int] [k Int]) Int
+  (+ (vec-at (. (. p globals) ct-first) ct) k))
+
+(define (ctor-owner [p Prog] [ct Int]) Int (vec-at (. (. p globals) ct-owner) ct))
+
+(define (ctor-ordinal [p Prog] [ct Int]) Int (vec-at (. (. p globals) ct-ord) ct))
+
+(define (field-find [p Prog] [ct Int] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena))
+      ([n Int] (ctor-field-count p ct)))
+    (let loop (([k Int] 0))
+      (if (>= k n)
+        -1
+        (if (str= (node-text a (vec-at (. g fd-names) (ctor-field p ct k))) name)
+          k
+          (loop (+ k 1)))))))
+
+(define (ctor-count [p Prog] [ad Int]) Int
+  (let (([g Globals] (. p globals)))
+    (let loop (([cur Int] (vec-at (. g ad-ctors) ad)) ([n Int] 0))
+      (if (< cur 0) n (loop (vec-at (. g ct-next) cur) (+ n 1))))))
+
+(define (ctor-at [p Prog] [ad Int] [k Int]) Int
+  (let (([g Globals] (. p globals)))
+    (let loop (([cur Int] (vec-at (. g ad-ctors) ad)) ([n Int] 0))
+      (if (< cur 0) -1 (if (= n k) cur (loop (vec-at (. g ct-next) cur) (+ n 1)))))))
+
+;;; The declared type of constructor field `fd`, with the ADT's parameters
+;;; substituted by the instance arguments of `ty`.
+(define (field-ty [p Prog] [fd Int] [ty Int]) Int
+  (let (([g Globals] (. p globals))
+      ([tt Types] (. p types)))
+    (let (([ad Int] (ty-head tt ty)))
+      (let (([env (Vec Int)] (vec-new)))
+        (begin
+          (let (([n Int] (spine-len p (vec-at (. g ad-tpnames) ad))))
+            (begin
+              (let loop (([k Int] 0))
+                (if (>= k n)
+                  0
+                  (begin
+                    (tenv-bind env (spine-at p (vec-at (. g ad-tpnames) ad) k)
+                               (if (< k (ty-arity tt ty)) (ty-arg tt ty k) 6))
+                    (loop (+ k 1)))))
+              (elab-type p (vec-at (. g fd-nodes) fd) env)))))))
+
+;;; The result type of applying constructor `ct` at instance `ty`.
+(define (ctor-type [p Prog] [ct Int] [ty Int]) Int ty)
+
+(define (sig-find [p Prog] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([n Int] (vec-len (. g sg-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. g sg-names) i)) name) i (loop (+ i 1))))))))
+
+(define (effect-add [p Prog] [name Int] [owner Int] [params Int] [nparams Int] [ret Int]) Int
+  (let (([g Globals] (. p globals)))
+    (begin
+      (vec-push! (. g ef-names) name)
+      (vec-push! (. g ef-owner) owner)
+      (vec-push! (. g ef-nparams) nparams)
+      (vec-push! (. g ef-params) params)
+      (vec-push! (. g ef-ret) ret)
+      (- (vec-len (. g ef-names)) 1))))
+
+(define (effect-find [p Prog] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([n Int] (vec-len (. g ef-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. g ef-names) i)) name) i (loop (+ i 1))))))))
+
+(define (alg-find [p Prog] [name String]) Int
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena)))
+    (let (([n Int] (vec-len (. g al-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          -1
+          (if (str= (node-text a (vec-at (. g al-names) i)) name) i (loop (+ i 1))))))))
+
+;;; Name resolution for top-level value references (0 global, 1 ctor, 2 algebra).
+(define (gv-add [p Prog] [name Int] [kind Int] [id Int]) Int
+  (let (([g Globals] (. p globals)))
+    (begin
+      (vec-push! (. g gv-names) name)
+      (vec-push! (. g gv-kinds) kind)
+      (vec-push! (. g gv-ids) id)
+      (- (vec-len (. g gv-names)) 1))))
+
+(define (gv-find [p Prog] [name Int]) Int
+  (let (([g Globals] (. p globals)))
+    (let (([n Int] (vec-len (. g gv-names))))
+      (let loop (([i Int] (- n 1)))
+        (if (< i 0) -1 (if (= (vec-at (. g gv-names) i) name) i (loop (- i 1))))))))
+
+;; ---------------------------------------------------------------------------
+;;; Instantiation (monomorphisation) of `#:forall` functions
+;; ---------------------------------------------------------------------------
+
+(define (inst-find [p Prog] [tmpl Int] [targs (Vec Int)]) Int
+  (let (([g Globals] (. p globals))
+        ([c Core] (. p core)))
+    (let loop (([cur Int] (vec-at (. g gl-insts) tmpl)))
+      (if (< cur 0)
+        -1
+        (let (([inst Int] (p-a c cur)))
+          (if (= (targs-equal p (vec-at (. g gl-targs) inst) targs) 1)
+            inst
+            (loop (p-b c cur))))))))
+
+(define (targs-equal [p Prog] [spine Int] [targs (Vec Int)]) Int
+  (let (([c Core] (. p core)))
+    (let loop (([cur Int] spine) ([k Int] 0))
+      (if (< cur 0)
+        (if (= k (vec-len targs)) 1 0)
+        (if (>= k (vec-len targs))
+          0
+          (if (= (p-a c cur) (vec-at targs k))
+            (loop (p-b c cur) (+ k 1))
+            0))))))
+
+;; ---------------------------------------------------------------------------
+;;; Elaboration of expressions
+;; ---------------------------------------------------------------------------
+
+;;; `expected < 0` means "infer"; `tenv` maps `#:forall` parameters to types;
+;;; `ret` is the enclosing function's result type (for `Bot` positions).
+(define (elab-expr [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([k Int] (kind-of p node)))
+    (cond
+      ((= k 1) (coerce-to p node (c-int p (value-of p node)) expected))
+      ((= k 4) (coerce-to p node (c-bool p (value-of p node)) expected))
+      ((= k 3) (coerce-to p node (c-str p node) expected))
+      ((= k 5) (coerce-to p node (c-int p (value-of p node)) expected))
+      ((= k 0) (elab-ident p node expected tenv))
+      ((= k 6) (elab-list p node expected tenv ret))
+      (else (begin (diag p node "unsupported expression") (c-unit p))))))
+
+(define (elab-ident [p Prog] [node Int] [expected Int] [tenv (Vec Int)]) Int
+  (let (([tt Types] (. p types))
+      ([g Globals] (. p globals))
+      ([v Int] (scope-lookup p node)))
+    (if (>= v 0)
+      (coerce-to p node (c-local p v (var-ty p v)) expected)
+      (let (([t String] (name-of p node)))
+        (let (([prim Int] (adb-kind p t)))
+          (cond
+            ((= prim 0) (coerce-to p node (c-unit p) expected))
+            (else
+              (let (([gvid Int] (gv-find p node)))
+                (if (>= gvid 0)
+                  (elab-global-ref p node gvid expected tenv)
+                  (begin
+                    (diag p node (str-concat "unbound identifier " t))
+                    (coerce-to p node (c-unit p) expected)))))))))))
+
+;;; A top-level value used in expression position (function value or ctor).
+(define (elab-global-ref [p Prog] [node Int] [gvid Int] [expected Int] [tenv (Vec Int)]) Int
+  (let (([g Globals] (. p globals)))
+    (let (([kind Int] (vec-at (. g gv-kinds) gvid))
+        ([id Int] (vec-at (. g gv-ids) gvid)))
+      (cond
+        ((= kind 1) (elab-ctor p node id -1 expected))
+        ((= kind 2) (begin (diag p node "algebra values are not first-class yet") (c-unit p)))
+        (else
+          (let (([fty Int] (vec-at (. g gl-fty) id)))
+            (if (>= fty 0)
+              (coerce-to p node (c-global p id fty) expected)
+              (begin (diag p node "generic function used as a value") (c-unit p)))))))))
+
+;;; `(name arg ...)`; dispatch on what `name` resolves to.
+(define (elab-list [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([head Int] (head-of p node)))
+    (if (< head 0)
+      (coerce-to p node (c-unit p) expected)
+      (if (not (= (kind-of p head) 0))
+        (elab-app-expr p node expected tenv ret)
+        (let (([op String] (name-of p head)))
+          (cond
+            ((str= op "begin") (elab-begin p node expected tenv ret))
+            ((str= op "if") (elab-if p node expected tenv ret))
+            ((str= op "cond") (elab-cond p node expected tenv ret))
+            ((str= op "and") (elab-andor p node expected tenv ret 1))
+            ((str= op "or") (elab-andor p node expected tenv ret 0))
+            ((str= op "not")
+              (let (([v Int] (elab-expr p (child p node 1) 1 tenv ret)))
+                (coerce-to p node
+                  (c-prim p 13 (c-list p v -1) 1) expected)))
+            ((str= op "when") (elab-when p node expected tenv ret))
+            ((str= op "let") (elab-let p node expected tenv ret))
+            ((str= op "letrec") (elab-letrec p node expected tenv ret))
+            ((str= op "lambda") (elab-lambda p node expected tenv ret))
+            ((str= op "elim") (elab-elim p node expected tenv ret))
+            ((str= op ".") (elab-dot p node expected tenv ret))
+            ((str= op "set!") (elab-set p node expected tenv ret))
+            ((str= op ":") (elab-ascribe p node expected tenv ret))
+            ((str= op "with-alg") (elab-withalg p node expected tenv ret))
+            ((str= op "with-alg*") (elab-withalg p node expected tenv ret))
+            ((str= op "call/alg") (elab-callalg p node expected tenv ret))
+            ((str= op "continue") (elab-continue p node expected tenv ret))
+            ((str= op "replace") (elab-ref-op p node 23 1 expected tenv ret))
+            ((str= op "get") (elab-ref-op p node 22 0 expected tenv ret))
+            (else (elab-app-expr p node expected tenv ret))))))))
+
+(define (elab-begin [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([cur Int] (node-next i (head-of p node))))
+        (if (< cur 0)
+          0
+          (let (([tail Int] (node-next i cur)))
+            (begin
+              (if (< tail 0)
+                (vec-push! out (elab-expr p cur expected tenv ret))
+                (let (([v Int] (elab-expr p cur -1 tenv ret)))
+                  (begin
+                    (if (= (p-ty (. p core) v) 5)
+                      (diag p cur "unreachable code after a Bot expression")
+                      0)
+                    (vec-push! out v))))
+              (loop tail)))))
+      (let (([items Int] (c-list-of p out)))
+        (if (< items 0)
+          (coerce-to p node (c-unit p) expected)
+          (let (([ty Int] (p-ty (. p core) (vec-at out (- (vec-len out) 1)))))
+            (c-seq p items ty)))))))
+
+(define (elab-if [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([cond-n Int] (child p node 1))
+      ([then-n Int] (child p node 2))
+      ([else-n Int] (child p node 3)))
+    (if (< else-n 0)
+      (begin (diag p node "if expects a condition, a then and an else branch") (c-unit p))
+      (let (([c Int] (elab-expr p cond-n 1 tenv ret))
+          ([t Int] (elab-expr p then-n expected tenv ret))
+          ([e Int] (elab-expr p else-n expected tenv ret)))
+        (let (([cty Int] (p-ty (. p core) c))
+            ([tty Int] (p-ty (. p core) t))
+            ([ety Int] (p-ty (. p core) e)))
+          (begin
+            (if (= (unify p cond-n cty 1) 0)
+              (diag p cond-n "if condition is not Bool")
+              0)
+            (let (([ty Int]
+                  (cond
+                    ((= tty 5) ety)
+                    ((= ety 5) tty)
+                    ((= (unify p node tty ety) 1) tty)
+                    ((and (>= expected 0) (= (unify p node tty expected) 1)) expected)
+                    (else tty))))
+              (let (([t2 Int] (coerce p then-n t tty ty))
+                  ([e2 Int] (coerce p else-n e ety ty)))
+                (c-if p c t2 e2 ty)))))))))
+
+(define (elab-cond [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena)))
+    (let (([clause Int] (node-next i (head-of p node))))
+      (if (< clause 0)
+        (coerce-to p node (c-unit p) expected)
+        (let (([test Int] (head-of p clause)))
+          (if (< test 0)
+            (coerce-to p node (c-unit p) expected)
+            (let (([body Int] (node-next i test)))
+              (if (and (= (kind-of p test) 0) (str= (name-of p test) "else"))
+                (let (([v Int] (elab-body p body expected tenv ret)))
+                  (coerce-to p node v expected))
+                (let (([c Int] (elab-expr p test 1 tenv ret))
+                    ([t Int] (elab-body p body expected tenv ret))
+                    ([rest Int] (elab-cond-clause p (node-next i clause) expected tenv ret)))
+                  (let (([tty Int] (p-ty (. p core) t))
+                      ([rty Int] (p-ty (. p core) rest)))
+                    (let (([ty Int]
+                          (cond
+                            ((= tty 5) rty)
+                            ((= rty 5) tty)
+                            ((= (unify p node tty rty) 1) tty)
+                            (else tty))))
+                      (let (([t2 Int] (coerce p clause t tty ty))
+                          ([r2 Int] (coerce p clause rest rty ty)))
+                        (coerce-to p node (c-if p c t2 r2 ty) expected)))))))))))))
+
+(define (elab-cond-clause [p Prog] [clause Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena)))
+    (if (< clause 0)
+      (c-unit p)
+      (let (([test Int] (head-of p clause)))
+        (if (< test 0)
+          (c-unit p)
+          (let (([body Int] (node-next i test)))
+            (if (and (= (kind-of p test) 0) (str= (name-of p test) "else"))
+              (elab-body p body expected tenv ret)
+              (let (([c Int] (elab-expr p test 1 tenv ret))
+                  ([t Int] (elab-body p body expected tenv ret))
+                  ([rest Int] (elab-cond-clause p (node-next i clause) expected tenv ret)))
+                (let (([tty Int] (p-ty (. p core) t))
+                    ([rty Int] (p-ty (. p core) rest)))
+                  (let (([ty Int]
+                        (cond
+                          ((= tty 5) rty)
+                          ((= rty 5) tty)
+                          ((= (unify p clause tty rty) 1) tty)
+                          (else tty))))
+                    (c-if p c (coerce p clause t tty ty) (coerce p clause rest rty ty) ty)))))))))))
+
+;;; Elaborate a body (one or more expressions, value = the last one).
+(define (elab-body [p Prog] [first Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([cur Int] first))
+        (if (< cur 0)
+          0
+          (let (([tail Int] (node-next i cur)))
+            (begin
+              (if (< tail 0)
+                (vec-push! out (elab-expr p cur expected tenv ret))
+                (vec-push! out (elab-expr p cur -1 tenv ret)))
+              (loop tail)))))
+      (if (= (vec-len out) 0)
+        (c-unit p)
+        (if (= (vec-len out) 1)
+          (vec-at out 0)
+          (let (([ty Int] (p-ty (. p core) (vec-at out (- (vec-len out) 1)))))
+            (c-seq p (c-list-of p out) ty)))))))
+
+;;; `(and a b ...)` / `(or a b ...)`: short-circuiting `if` chains, as in
+;;; `docs/syntax.md`.
+(define (elab-andor [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int] [is-and Int]) Int
+  (let (([i Arena] (. p arena))
+      ([first Int] (child p node 1)))
+    (if (< first 0)
+      (if (= is-and 1) (c-bool p 1) (c-bool p 0))
+      (if (< (node-next i first) 0)
+        (coerce-to p node (elab-expr p first expected tenv ret) expected)
+        (elab-andor-step p node (node-next i first) expected tenv ret is-and)))))
+
+(define (elab-andor-step [p Prog] [node Int] [arg Int] [expected Int] [tenv (Vec Int)] [ret Int] [is-and Int]) Int
+  (let (([i Arena] (. p arena))
+      ([v Int] (elab-expr p arg 1 tenv ret)))
+    (let (([vty Int] (p-ty (. p core) v)))
+      (begin
+        (if (= (unify p arg vty 1) 0) (diag p arg "and/or expects Bool operands") 0)
+        (if (< (node-next i arg) 0)
+          (coerce p arg v vty 1)
+          (let (([rest Int] (elab-andor-step p node (node-next i arg) 1 tenv ret is-and)))
+            (if (= is-and 1)
+              (c-if p v rest (c-bool p 0) 1)
+              (c-if p v (c-bool p 1) rest 1))))))))
+
+(define (elab-when [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([test Int] (child p node 1)))
+    (let (([body Int] (node-next i test)))
+      (let (([c Int] (elab-expr p test 1 tenv ret))
+          ([b Int] (elab-body p body -1 tenv ret)))
+        (begin
+          (if (= (unify p test (p-ty (. p core) c) 1) 0)
+            (diag p test "when expects a Bool condition")
+            0)
+          (coerce-to p node (c-if p c b (c-unit p) 0) expected))))))
+
+;;; `(let (([x T] init) ...) body ...)` and `(let loop (...) body ...)`.
+(define (elab-let [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([form Int] (child p node 1)))
+    (if (< form 0)
+      (begin (diag p node "malformed let") (c-unit p))
+      (if (and (= (kind-of p form) 0) (= (is-list? p (next-of p form)) 1))
+        (elab-loop p node form expected tenv ret)
+        (elab-let-plain p node form expected tenv ret)))))
+
+(define (elab-let-plain [p Prog] [node Int] [bindings Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([names (Vec Int)] (vec-new))
+      ([inits (Vec Int)] (vec-new)))
+    (begin
+      ;; Initialisers are elaborated (and checked) before any name is bound:
+      ;; `let` is parallel (`docs/syntax.md`).
+      (let loop (([b Int] (if (< bindings 0) -1 (node-head i bindings))))
+        (if (< b 0)
+          0
+          (let (([lhs Int] (head-of p b)))
+            (if (< lhs 0)
+              (loop (node-next i b))
+              (let (([name-n Int] (if (= (kind-of p lhs) 0) lhs (head-of p lhs)))
+                  ([ann Int] (if (= (kind-of p lhs) 0) -1 (child p lhs 1))))
+                (let (([declared Int] (if (< ann 0) -1 (elab-type p ann tenv)))
+                    ([init-n Int] (next-of p lhs)))
+                  (let (([exp Int] (if (< declared 0) (ty-mvar-fresh p) declared)))
+                    (let (([val Int] (if (< init-n 0)
+                            (c-unit p)
+                            (elab-expr p init-n exp tenv ret))))
+                      (begin
+                        (vec-push! names name-n)
+                        (vec-push! inits (coerce p b val (p-ty (. p core) val) exp))
+                        (loop (node-next i b)))))))))))
+      (let (([vars (Vec Int)] (vec-new)))
+        (begin
+          (let loop2 (([k Int] 0))
+            (if (>= k (vec-len names))
+              0
+              (begin
+                (vec-push! vars (var-new p (vec-at names k) (p-ty (. p core) (vec-at inits k))))
+                (loop2 (+ k 1)))))
+          (let (([body Int] (next-of p bindings)))
+            (let (([out (Vec Int)] (vec-new)))
+              (begin
+                (scope-push p)
+                (let loop3 (([k Int] 0))
+                  (if (>= k (vec-len vars))
+                    0
+                    (begin
+                      (scope-bind p (vec-at vars k))
+                      (loop3 (+ k 1)))))
+                (let (([b Int] (elab-body p body expected tenv ret)))
+                  (scope-pop p)
+                  (let loop4 (([k Int] 0))
+                    (if (>= k (vec-len vars))
+                      0
+                      (begin
+                        (vec-push! out
+                          (c-binding p (vec-at vars k) (vec-at inits k)))
+                        (loop4 (+ k 1)))))
+                  (c-let p (c-list-of p out) b (p-ty (. p core) b)))))))))))
+
+;;; `(let loop (([x T] init) ...) body ...)`: a real loop in the Core IR, so the
+;;; back-edge never needs a closure.
+(define (elab-loop [p Prog] [node Int] [loop-name Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([bindings Int] (next-of p loop-name)))
+    (let (([body Int] (next-of p bindings))
+        ([loop-id Int] (prog-mk p 24 -1 -1 -1 -1 (if (< expected 0) 0 expected))))
+      (begin
+        (loop-push p loop-name loop-id)
+        (let (([names (Vec Int)] (vec-new))
+            ([inits (Vec Int)] (vec-new)))
+          (begin
+            (let loop (([b Int] (if (< bindings 0) -1 (node-head i bindings))))
+              (if (< b 0)
+                0
+                (let (([lhs Int] (head-of p b)))
+                  (if (< lhs 0)
+                    (loop (node-next i b))
+                    (let (([name-n Int] (if (= (kind-of p lhs) 0) lhs (head-of p lhs)))
+                        ([ann Int] (if (= (kind-of p lhs) 0) -1 (child p lhs 1))))
+                      (let (([declared Int] (if (< ann 0) -1 (elab-type p ann tenv)))
+                          ([init-n Int] (next-of p lhs)))
+                        (let (([val Int] (if (< init-n 0)
+                                (c-unit p)
+                                (elab-expr p init-n declared tenv ret))))
+                          (begin
+                            (vec-push! names name-n)
+                            (vec-push! inits (coerce p b val (p-ty (. p core) val) declared))
+                            (loop (node-next i b))))))))))
+            (let (([vars (Vec Int)] (vec-new)))
+              (begin
+                (let loop2 (([k Int] 0))
+                  (if (>= k (vec-len names))
+                    0
+                    (begin
+                      (vec-push! vars (var-new p (vec-at names k) (p-ty (. p core) (vec-at inits k))))
+                      (loop2 (+ k 1)))))
+                (scope-push p)
+                (let loop3 (([k Int] 0))
+                  (if (>= k (vec-len vars))
+                    0
+                    (begin
+                      (scope-bind p (vec-at vars k))
+                      (loop3 (+ k 1)))))
+                (let (([b Int] (elab-body p body expected tenv ret)))
+                  (scope-pop p)
+                  (begin
+                    ;; patch the loop node: params, inits, body, result type
+                    (let (([c Core] (. p core)))
+                      (begin
+                        (p-set-a c loop-id (c-list-of p vars))
+                        (p-set-b c loop-id (c-list-of p inits))
+                        (p-set-c c loop-id b)
+                        (p-set-d c loop-id loop-id)
+                        (p-set-ty c loop-id (p-ty c b))))
+                    (scope-close-loop p)
+                    (coerce-to p node loop-id expected)))))))))))
+
+(define (scope-close-loop [p Prog]) Int
+  (scope-pop p)
+  (scope-pop p))
+
+;;; (letrec ((f [x T] ...) ...) body)
+(define (elab-letrec [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (begin
+    (diag p node "letrec is not lowered yet")
+    (coerce-to p node (c-unit p) expected)))
+
+(define (elab-lambda [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (begin
+    (diag p node "lambda is not lowered yet")
+    (coerce-to p node (c-unit p) expected)))
+
+;;; `(. recv field)` / `(. recv field1 field2 ...)`
+(define (elab-dot [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([base-n Int] (child p node 1))
+      ([first Int] (child p node 2)))
+    (if (< first 0)
+      (begin (diag p node ". expects a target and a field") (c-unit p))
+      (let (([v Int] (elab-expr p base-n -1 tenv ret)))
+        (let loop (([cur Int] first) ([acc Int] v))
+          (if (< cur 0)
+            (coerce-to p node acc expected)
+            (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) acc)))
+                ([name String] (name-of p cur)))
+              (if (not (= (ty-is-instance vty) 1))
+                (begin
+                  (diag p cur (str-concat "projection needs a product, found "
+                      (ty-show p vty)))
+                  (loop (next-of p cur) (c-unit p)))
+                (let (([ct Int] (ctor-at p (ty-head (. p types) vty) 0))
+                    ([n Int] (ctor-count p (ty-head (. p types) vty))))
+                  (if (not (= n 1))
+                    (begin
+                      (diag p cur "projection needs a single-constructor product")
+                      (loop (next-of p cur) (c-unit p)))
+                    (let (([k Int] (field-find p ct name)))
+                      (if (< k 0)
+                        (begin
+                          (diag p cur (str-concat "unknown field " name))
+                          (loop (next-of p cur) (c-unit p)))
+                        (let (([fd Int] (ctor-field p ct k)))
+                          (let (([fty Int] (field-ty p fd vty)))
+                            (loop (next-of p cur) (c-field p acc k fty))))))))))))))))
+
+(define (elab-set [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([target Int] (child p node 1))
+      ([val-n Int] (child p node 2)))
+    (if (or (< target 0) (< val-n 0))
+      (begin (diag p node "set! expects a place and a value") (c-unit p))
+      (if (and (= (kind-of p target) 6) (str= (name-of p (head-of p target)) "."))
+        (let (([base-n Int] (child p target 1))
+            ([field-n Int] (child p target 2)))
+          (let (([v Int] (elab-expr p base-n -1 tenv ret)))
+            (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) v)))
+                ([name String] (name-of p field-n)))
+              (if (not (= (ty-is-instance vty) 1))
+                (begin (diag p target "set! needs a product place") (c-unit p))
+                (let (([ct Int] (ctor-at p (ty-head (. p types) vty) 0)))
+                  (let (([k Int] (field-find p ct name)))
+                    (if (< k 0)
+                      (begin (diag p field-n (str-concat "unknown field " name)) (c-unit p))
+                      (let (([fd Int] (ctor-field p ct k)))
+                        (let (([fty Int] (field-ty p fd vty)))
+                          (let (([x Int] (elab-expr p val-n fty tenv ret)))
+                            (c-setfield p v k x 0)))))))))))
+        (begin (diag p node "set! only supports product fields for now") (c-unit p))))))
+
+(define (elab-ascribe [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([expr Int] (child p node 1))
+      ([ty-n Int] (child p node 2)))
+    (let (([want Int] (elab-type p ty-n tenv)))
+      (coerce p node (elab-expr p expr want tenv ret) want want))))
+
+;;; `(elim scrutinee ((Ctor x y) body ...) ...)`
+(define (elab-elim [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([scrut-n Int] (child p node 1))
+      ([clause Int] (child p node 2)))
+    (let (([v Int] (elab-expr p scrut-n -1 tenv ret)))
+      (let (([sty Int] (ty-solved (. p types) (p-ty (. p core) v))))
+        (if (not (= (ty-is-instance sty) 1))
+          (begin
+            (diag p node (str-concat "elim needs an ADT, found " (ty-show p sty)))
+            (coerce-to p node (c-unit p) expected))
+          (elab-elim-clauses p node v sty clause expected tenv ret))))))
+
+(define (elab-elim-clauses [p Prog] [node Int] [v Int] [sty Int] [clause Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([cl Int] clause))
+        (if (< cl 0)
+          0
+          (let (([pat Int] (head-of p cl)))
+            (if (< pat 0)
+              (loop (next-of p cl))
+              (begin
+                (elab-elim-clause p out sty pat expected tenv ret)
+                (loop (next-of p cl)))))))
+      (if (= (vec-len out) 0)
+        (coerce-to p node v expected)
+        (let (([items Int] (c-list-of p out))
+            ([ty0 Int] (clause-ty p (vec-at out 0))))
+          (coerce-to p node (c-elim p v items ty0) expected))))))
+
+(define (elab-elim-clause [p Prog] [out (Vec Int)] [sty Int] [pat Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([ctor-n Int] (head-of p pat))
+      ([body Int] (next-of p pat)))
+    (let (([ct Int] (if (< ctor-n 0) -1 (ctor-find p (name-of p ctor-n)))))
+      (if (< ct 0)
+        (begin (diag p pat "unknown constructor") 0)
+        (let (([n Int] (ctor-field-count p ct))
+            ([vars (Vec Int)] (vec-new))
+            ([ctx (Vec Int)] (vec-new)))
+          (begin
+            (let loop (([k Int] 0) ([pv Int] (next-of p (head-of p pat))))
+              (if (or (>= k n) (< pv 0))
+                0
+                (begin
+                  (vec-push! vars (var-new p pv (field-ty p (ctor-field p ct k) sty)))
+                  (vec-push! ctx (vec-at vars (- (vec-len vars) 1)))
+                  (loop (+ k 1) (next-of p pv)))))
+            (scope-push p)
+            (let loop2 (([k Int] 0))
+              (if (>= k (vec-len ctx))
+                0
+                (begin (scope-bind p (vec-at ctx k)) (loop2 (+ k 1)))))
+            (let (([b Int] (elab-body p body expected tenv ret)))
+              (begin
+                (scope-pop p)
+                (vec-push! out (mk-clause p ct (c-list-of p vars) b (p-ty (. p core) b)))
+                0))))))))
+
+(define (clause-ty [p Prog] [clause Int]) Int (p-ty (. p core) clause))
+(define (body-list [p Prog] [b Int]) Int (c-list p b -1))
+
+(define (mk-clause [p Prog] [ct Int] [vars Int] [b Int] [bt Int]) Int
+  (let (([cl Int] (c-clause p ct vars (body-list p b))))
+    (begin (p-set-ty (. p core) cl bt) cl)))
+
+;;; `(with-alg (alg) body ...)` / `(with-alg ((algebra ...)) body ...)`
+(define (elab-withalg [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (begin
+    (diag p node "with-alg is not lowered yet")
+    (coerce-to p node (c-unit p) expected)))
+
+(define (elab-callalg [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (begin
+    (diag p node "call/alg is not lowered yet")
+    (coerce-to p node (c-unit p) expected)))
+
+(define (elab-continue [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (begin
+    (diag p node "continue is not lowered yet")
+    (coerce-to p node (c-unit p) expected)))
+
+;;; `(replace cell value)` / `(get cell)` — reference cells.
+(define (elab-ref-op [p Prog] [node Int] [op Int] [argc Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([cell-n Int] (child p node 1)))
+    (let (([cell Int] (elab-expr p cell-n -1 tenv ret)))
+      (let (([cty Int] (ty-solved (. p types) (p-ty (. p core) cell))))
+        (if (not (= (ty-is-instance cty) 1))
+          (begin
+            (diag p node (str-concat "reference op needs a Ref, found " (ty-show p cty)))
+            (coerce-to p node (c-unit p) expected))
+          (let (([elem Int] (ty-arg (. p types) cty 0)))
+            (if (= op 22)
+              (coerce-to p node (c-refget p cell elem) expected)
+              (if (< (child p node 2) 0)
+                (coerce-to p node (c-unit p) expected)
+                (let (([v Int] (elab-expr p (child p node 2) elem tenv ret)))
+                  (coerce-to p node (c-refset p cell v elem) expected))))))))))
+
+;;; Application: named loop, local closure, primitive, effect, constructor,
+;;; global function.
+(define (elab-app-expr [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([head Int] (head-of p node)))
+    (let (([op String] (name-of p head)))
+      (cond
+        ((not (= (kind-of p head) 0))
+          (begin
+            (diag p node "application head must be an identifier")
+            (coerce-to p node (c-unit p) expected)))
+        ((>= (loop-lookup p head) 0)
+          (coerce-to p node
+                     (c-recur p (surf-args p node) (loop-lookup p head)
+                              (if (< expected 0) 0 expected))
+                     expected))
+        ((>= (scope-lookup p head) 0)
+          (elab-indirect p node (scope-lookup p head) expected tenv ret))
+        ((>= (prim-find op) 0)
+          (elab-prim p node (prim-find op) expected tenv ret))
+        ((>= (effect-find p op) 0)
+          (elab-perform p node (effect-find p op) expected tenv ret))
+        ((>= (ctor-find p op) 0)
+          (elab-ctor p node (ctor-find p op) expected expected))
+        ((>= (gv-find p head) 0)
+          (elab-global-call p node (gv-find p head) expected tenv ret))
+        ((>= (global-find p op) 0)
+          (elab-global-call-id p node (global-find p op) expected tenv ret))
+        (else
+          (begin
+            (diag p head (str-concat "unknown function " op))
+            (coerce-to p node (c-unit p) expected)))))))
+
+(define (elab-indirect [p Prog] [node Int] [var Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena)))
+    (let (([args Int] (node-next i (head-of p node))))
+      (let (([fty Int] (ty-solved (. p types) (var-ty p var))))
+        (if (not (= (ty-is-instance fty) 1))
+          (begin (diag p node "calling a non-function value") (c-unit p))
+          (let (([arity Int] (- (ty-arity (. p types) fty) 1))
+              ([vals (Vec Int)] (vec-new)))
+            (begin
+              (let loop (([a Int] args) ([k Int] 0))
+                (if (< a 0)
+                  0
+                  (if (>= k arity)
+                    0
+                    (let (([want Int] (ty-arg (. p types) fty k)))
+                      (let (([v Int] (elab-expr p a want tenv ret)))
+                        (begin
+                          (vec-push! vals v)
+                          (loop (next-of p a) (+ k 1))))))))
+              (let (([rty Int] (ty-arg (. p types) fty arity)))
+                (coerce-to p node
+                  (c-app p (c-local p var fty) (c-list-of p vals) rty) expected)))))))))
+
+;;; `(f args...)` where `f` is a global template: infer `#:forall` arguments by
+;;; unification, then call the monomorphic instance.
+(define (elab-global-call [p Prog] [node Int] [gvid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([g Globals] (. p globals)))
+    (let (([kind Int] (vec-at (. g gv-kinds) gvid)))
+      (if (not (= kind 0))
+        (begin (diag p node "callee is not a function") (c-unit p))
+        (elab-global-call-id p node (vec-at (. g gv-ids) gvid) expected tenv ret)))))
+
+(define (elab-global-call-id [p Prog] [node Int] [gid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([g Globals] (. p globals)))
+    (if (= (vec-at (. g gl-kinds) gid) 1)
+      (elab-extern-call p node gid expected tenv ret)
+      (elab-template-call p node gid expected tenv ret))))
+
+(define (elab-extern-call [p Prog] [node Int] [gid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([g Globals] (. p globals)))
+    (let (([fty Int] (vec-at (. g gl-fty) gid))
+        ([i Arena] (. p arena)))
+      (let (([args Int] (node-next i (head-of p node))))
+        (let (([arity Int] (- (ty-arity (. p types) fty) 1)))
+          (elab-call-with p node gid fty arity args expected tenv ret))))))
+
+(define (elab-call-with [p Prog] [node Int] [gid Int] [fty Int] [arity Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([vals (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([a Int] args) ([k Int] 0))
+        (if (< a 0)
+          0
+          (if (>= k arity)
+            0
+            (let (([want Int] (ty-arg (. p types) fty k)))
+              (if (and (= (kind-of p a) 0) (= (is-kw (name-of p a)) 1))
+                (loop (next-of p a) k)
+                (let (([v Int] (elab-expr p a want tenv ret)))
+                  (begin
+                    (vec-push! vals (coerce p a v (p-ty (. p core) v) want))
+                    (loop (next-of p a) (+ k 1)))))))))
+      (let (([rty Int] (ty-arg (. p types) fty arity)))
+        (coerce-to p node
+                   (c-app p (c-global p gid fty) (c-list-of p vals) rty)
+                   expected)))))
+
+;;; Template call: fresh metavariables for the `#:forall` parameters, elaborate
+;;; the arguments, instantiate the template, then re-elaborate against the
+;;; instance's concrete types.
+(define (elab-template-call [p Prog] [node Int] [tmpl Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (template-call p node tmpl (node-next (. p arena) (head-of p node)) expected tenv ret))
+
+;;; `(Ctor args...)`
+(define (elab-ctor [p Prog] [at Int] [ct Int] [hint Int] [expected Int]) Int
+  (let (([g Globals] (. p globals))
+      ([tt Types] (. p types))
+      ([ad Int] (ctor-owner p ct))
+      ([n Int] (ctor-field-count p ct)))
+    (let (([inst Int] (ctor-instance p at ct hint expected)))
+      (if (< inst 0)
+        (begin (diag p at "cannot infer the constructor's type arguments") (c-unit p))
+        (let (([i Arena] (. p arena)))
+          (let (([args Int] (node-next i (head-of p at)))
+              ([vals (Vec Int)] (vec-new)))
+            (begin
+              (let loop (([a Int] args) ([k Int] 0))
+                (if (< a 0)
+                  0
+                  (if (>= k n)
+                    0
+                    (let (([fd Int] (ctor-field p ct k)))
+                      (let (([fty Int] (field-ty p fd inst)))
+                        (let (([v Int] (if (and (= (kind-of p a) 0) (= (is-kw (name-of p a)) 1))
+                                (begin (diag p a "keyword arguments in constructor")
+                                  (c-unit p))
+                                (elab-expr p a fty (vec-new) -1))))
+                          (begin
+                            (vec-push! vals (coerce p a v (p-ty (. p core) v) fty))
+                            (loop (next-of p a) (+ k 1)))))))))
+              (c-ctor p ct (c-list-of p vals) inst))))))))
+
+;;; Pick (or create) the ADT instance a constructor application elaborates at.
+(define (ctor-instance [p Prog] [at Int] [ct Int] [hint Int] [expected Int]) Int
+  (let (([tt Types] (. p types))
+      ([ad Int] (ctor-owner p ct)))
+    (let (([np Int] (adt-nparams p ad)))
+      (if (= np 0)
+        (adt-inst p ad (vec-new))
+        (let (([args (Vec Int)] (vec-new)))
+          (begin
+            (let loop (([k Int] 0))
+              (if (>= k np)
+                0
+                (begin (vec-push! args (ty-mvar-fresh p)) (loop (+ k 1)))))
+            (let (([inst Int] (adt-inst p ad args)))
+              (begin
+                (if (>= expected 0) (unify p at inst expected) 0)
+                inst))))))))
+
+;; ---------------------------------------------------------------------------
+;;; Primitives
+;; ---------------------------------------------------------------------------
+
+(define (prim-find [name String]) Int
+  (cond
+    ((str= name "+") 0)
+    ((str= name "-") 1)
+    ((str= name "*") 2)
+    ((str= name "/") 3)
+    ((str= name "rem") 4)
+    ((str= name "=") 5)
+    ((str= name "/=") 6)
+    ((str= name "!=") 6)
+    ((str= name "<") 7)
+    ((str= name "<=") 8)
+    ((str= name ">") 9)
+    ((str= name ">=") 10)
+    ((str= name "and") 11)
+    ((str= name "or") 12)
+    ((str= name "not") 13)
+    ((str= name "str-concat") 20)
+    ((str= name "str=") 21)
+    ((str= name "str-len") 22)
+    ((str= name "str-at") 23)
+    ((str= name "str-sub") 24)
+    ((str= name "str-find") 25)
+    ((str= name "str-has?") 26)
+    ((str= name "int->str") 30)
+    ((str= name "char->str") 31)
+    ((str= name "vec-new") 40)
+    ((str= name "vec-push!") 41)
+    ((str= name "vec-len") 42)
+    ((str= name "vec-at") 43)
+    ((str= name "vec-set!") 44)
+    ((str= name "vec-free!") 45)
+    ((str= name "print") 50)
+    ((str= name "println") 51)
+    ((str= name "print-int") 52)
+    ((str= name "print-bool") 53)
+    ((str= name "print-newline") 54)
+    ((str= name "eprint") 55)
+    ((str= name "eprint-int") 56)
+    ((str= name "flush") 57)
+    ((str= name "abort-process") 61)
+    ((str= name "exit") 60)
+    ((str= name "argc") 62)
+    ((str= name "argv") 63)
+    ((str= name "read-file") 64)
+    ((str= name "write-file") 65)
+    ((str= name "system") 66)
+    ((str= name "getenv") 67)
+    (else -1)))
+
+(define (prim-arity [pid Int]) Int
+  (cond
+    ((and (>= pid 0) (<= pid 12)) 2)
+    ((= pid 13) 1)
+    ((= pid 20) 2)
+    ((= pid 21) 2)
+    ((= pid 22) 1)
+    ((= pid 23) 2)
+    ((= pid 24) 3)
+    ((= pid 25) 2)
+    ((= pid 26) 2)
+    ((= pid 30) 1)
+    ((= pid 31) 1)
+    ((= pid 40) 0)
+    ((= pid 41) 2)
+    ((= pid 42) 1)
+    ((= pid 43) 2)
+    ((= pid 44) 3)
+    ((= pid 45) 1)
+    ((= pid 54) 0)
+    ((= pid 57) 0)
+    ((= pid 60) 1)
+    ((= pid 61) 1)
+    ((= pid 62) 0)
+    ((= pid 63) 1)
+    ((= pid 64) 1)
+    ((= pid 65) 2)
+    ((= pid 66) 1)
+    ((= pid 67) 1)
+    (else 1)))
+
+(define (prim-param-ty [pid Int] [k Int]) Int
+  (cond
+    ((and (>= pid 0) (<= pid 4)) 2)
+    ((and (>= pid 5) (<= pid 10)) 2)
+    ((and (>= pid 11) (<= pid 13)) 1)
+    ((= pid 20) 3)
+    ((= pid 21) 3)
+    ((= pid 22) 3)
+    ((= pid 23) (if (= k 0) 3 2))
+    ((= pid 24) (if (= k 0) 3 2))
+    ((= pid 25) 3)
+    ((= pid 26) 3)
+    ((= pid 30) 2)
+    ((= pid 31) 2)
+    ((= pid 41) 6)
+    ((= pid 42) 6)
+    ((= pid 43) (if (= k 0) 6 2))
+    ((= pid 44) (if (= k 0) 6 2))
+    ((= pid 45) 6)
+    ((= pid 52) 2)
+    ((= pid 53) 1)
+    ((= pid 56) 2)
+    ((= pid 50) 3)
+    ((= pid 51) 3)
+    ((= pid 55) 3)
+    ((>= pid 60) 2)
+    (else 6)))
+
+(define (prim-ret [pid Int]) Int
+  (cond
+    ((<= pid 4) 2)
+    ((and (>= pid 5) (= pid 13)) 1)
+    ((= pid 20) 3)
+    ((= pid 21) 1)
+    ((= pid 22) 2)
+    ((= pid 23) 2)
+    ((= pid 24) 3)
+    ((= pid 25) 2)
+    ((= pid 26) 1)
+    ((= pid 30) 3)
+    ((= pid 31) 3)
+    ((= pid 40) 6)
+    ((= pid 41) 0)
+    ((= pid 42) 2)
+    ((= pid 43) 6)
+    ((= pid 44) 0)
+    ((= pid 45) 0)
+    ((and (>= pid 50) (<= pid 57)) 0)
+    ((= pid 60) 0)
+    ((= pid 61) 0)
+    ((= pid 62) 2)
+    ((= pid 63) 3)
+    ((= pid 64) 3)
+    ((= pid 65) 1)
+    ((= pid 66) 2)
+    ((= pid 67) 3)
+    (else 0)))
+
+;;; A primitive application.  `vec-new`/`vec-at`/`vec-push!`/`vec-set!` are
+;;; polymorphic in the element type, so they are elaborated from the vector's
+;;; inferred type rather than from a monomorphic signature.
+(define (elab-prim [p Prog] [node Int] [pid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena)))
+    (let (([args Int] (node-next i (head-of p node))))
+      (cond
+        ((= pid 40) (elab-vec-new p node expected))
+        ((= pid 43) (elab-vec-at p node args expected tenv ret))
+        ((= pid 41) (elab-vec-push p node args expected tenv ret))
+        ((= pid 44) (elab-vec-set p node args expected tenv ret))
+        ((= pid 45) (elab-prim-fixed p node pid args 6 0 expected tenv ret))
+        ((or (= pid 0) (= pid 1) (= pid 2) (= pid 3) (= pid 4))
+          (elab-arith p node pid args expected tenv ret))
+        ((or (= pid 5) (= pid 6) (= pid 7) (= pid 8) (= pid 9) (= pid 10))
+          (elab-compare p node pid args expected tenv ret))
+        ((or (= pid 11) (= pid 12))
+          (elab-andor p node expected tenv ret (if (= pid 11) 1 0)))
+        ((or (= pid 60) (= pid 61))
+          (elab-prim-fixed p node pid args (prim-arity pid) 5
+            expected tenv ret))
+        (else
+          (elab-prim-fixed p node pid args (prim-arity pid) (prim-ret pid)
+            expected tenv ret))))))
+
+(define (elab-prim-fixed [p Prog] [node Int] [pid Int] [args Int] [arity Int] [rty Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([vals (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([a Int] args) ([k Int] 0))
+        (if (< a 0)
+          0
+          (if (>= k arity)
+            0
+            (let (([want Int] (prim-param-ty pid k)))
+              (let (([v Int] (elab-expr p a want tenv ret)))
+                (begin
+                  (vec-push! vals (coerce p a v (p-ty (. p core) v) want))
+                  (loop (next-of p a) (+ k 1))))))))
+      (coerce p node (c-prim p pid (c-list-of p vals) rty) rty expected))))
+
+(define (elab-arith [p Prog] [node Int] [pid Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([first Int] args))
+    (if (< first 0)
+      (coerce-to p node (c-int p 0) expected)
+      (let (([v0 Int] (elab-expr p first 2 tenv ret)))
+        (begin
+          (if (= (unify p first (p-ty (. p core) v0) 2) 0)
+            (diag p first "arithmetic expects Int operands")
+            0)
+          (fold-arith p node pid (next-of p first) (coerce p first v0 (p-ty (. p core) v0) 2) 2 tenv ret)
+          (coerce p node (fold-arith p node pid (next-of p first)
+              (coerce p first v0 (p-ty (. p core) v0) 2) 2 tenv ret)
+            2 expected))))))
+
+(define (fold-arith [p Prog] [node Int] [pid Int] [a Int] [acc Int] [acc-ty Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena)))
+    (if (< a 0)
+      acc
+      (let (([v Int] (elab-expr p a 2 tenv ret)))
+        (let (([v2 Int] (coerce p a v (p-ty (. p core) v) 2)))
+          (begin
+            (if (= (unify p a (p-ty (. p core) v) 2) 0)
+              (diag p a "arithmetic expects Int operands")
+              0)
+            (fold-arith p node pid (next-of p a)
+              (c-prim p pid (c-list p acc (c-list p v2 -1)) 2)
+              2 tenv ret)))))))
+
+(define (elab-compare [p Prog] [node Int] [pid Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([a0 Int] args)
+      ([a1 Int] (next-of p args)))
+    (if (< a1 0)
+      (coerce-to p node (c-bool p 0) expected)
+      (let (([v0 Int] (elab-expr p a0 2 tenv ret))
+          ([v1 Int] (elab-expr p a1 2 tenv ret)))
+        (begin
+          (if (= (unify p a0 (p-ty (. p core) v0) 2) 0)
+            (diag p a0 "comparison expects Int operands")
+            0)
+          (if (= (unify p a1 (p-ty (. p core) v1) 2) 0)
+            (diag p a1 "comparison expects Int operands")
+            0)
+          (coerce-to p node
+            (c-prim p pid
+              (c-list p (coerce p a0 v0 2 2) (c-list p (coerce p a1 v1 2 2) -1))
+              1)
+            expected))))))
+
+(define (elab-vec-new [p Prog] [node Int] [expected Int]) Int
+  (let (([want Int] (if (< expected 0) -1 (ty-solved (. p types) expected))))
+    (if (>= want 0)
+      (if (= (ty-is-instance want) 1)
+        (if (= (ty-kind (. p types) want) 2)
+          (c-prim p 40 -1 want)
+          (c-prim p 40 -1 (ty-vec p (ty-mvar-fresh p))))
+        (c-prim p 40 -1 (ty-vec p (ty-mvar-fresh p))))
+      (c-prim p 40 -1 (ty-vec p (ty-mvar-fresh p))))))
+
+(define (elab-vec-at [p Prog] [node Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([a0 Int] args))
+    (let (([a1 Int] (next-of p a0)))
+      (let (([v0 Int] (elab-expr p a0 -1 tenv ret))
+          ([v1 Int] (elab-expr p a1 2 tenv ret)))
+        (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) v0))))
+          (if (not (= (ty-is-instance vty) 1))
+            (begin (diag p a0 "vec-at expects a vector") (coerce-to p node (c-unit p) expected))
+            (let (([elem Int] (ty-arg (. p types) vty 0)))
+              (coerce-to p node
+                (c-prim p 43 (c-list p v0 (c-list p v1 -1)) elem) expected))))))))
+
+(define (elab-vec-push [p Prog] [node Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([a0 Int] args))
+    (let (([a1 Int] (next-of p a0)))
+      (let (([v0 Int] (elab-expr p a0 -1 tenv ret)))
+        (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) v0))))
+          (if (not (= (ty-is-instance vty) 1))
+            (begin (diag p a0 "vec-push! expects a vector") (c-unit p))
+            (let (([elem Int] (ty-arg (. p types) vty 0)))
+              (let (([v1 Int] (elab-expr p a1 elem tenv ret)))
+                (coerce-to p node
+                  (c-prim p 41
+                    (c-list p v0
+                      (c-list p (coerce p a1 v1 (p-ty (. p core) v1) elem) -1))
+                    0)
+                  expected)))))))))
+
+(define (elab-vec-set [p Prog] [node Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([i Arena] (. p arena))
+      ([a0 Int] args))
+    (let (([a1 Int] (next-of p a0)))
+      (let (([a2 Int] (next-of p a1)))
+        (let (([v0 Int] (elab-expr p a0 -1 tenv ret)))
+          (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) v0))))
+            (if (not (= (ty-is-instance vty) 1))
+              (begin (diag p a0 "vec-set! expects a vector") (c-unit p))
+              (let (([elem Int] (ty-arg (. p types) vty 0))
+                  ([v1 Int] (elab-expr p a1 2 tenv ret)))
+                (let (([v2 Int] (elab-expr p a2 elem tenv ret)))
+                  (coerce-to p node
+                    (c-prim p 44
+                      (c-list p v0
+                        (c-list p v1
+                          (c-list p (coerce p a2 v2 (p-ty (. p core) v2) elem)
+                            -1)))
+                      0)
+                    expected))))))))))
+
+;; ---------------------------------------------------------------------------
+;;; Top level
+;; ---------------------------------------------------------------------------
+
+;;; A parsed function signature: parameter name/type/default nodes (flat),
+;;; the return type node, the body expression list and the `#:forall` names.
+(define-type Sig
+  (Sig
+    [s-params (Vec Int)]
+    [s-ret Int]
+    [s-body Int]
+    [s-tps Int]))
+
+(define (new-sig) Sig (Sig (vec-new) -1 -1 -1))
+
+(define (sig-add-param [s Sig] [name Int] [ty Int] [def Int]) Int
+  (begin
+    (vec-push! (. s s-params) name)
+    (vec-push! (. s s-params) ty)
+    (vec-push! (. s s-params) def)
+    (vec-len (. s s-params))))
+
+(define (sig-param-name [s Sig] [k Int]) Int (vec-at (. s s-params) (* k 3)))
+
+;;; `[#:limit Int 10]` binds the plain name `limit` inside the body.
+(define (plain-name [p Prog] [node Int]) Int
+  (let (([a Arena] (. p arena)))
+    (let (([text String] (node-text a node)))
+      (if (and (> (str-len text) 2) (str= (str-sub text 0 1) "#"))
+        (add-node a 0 (str-sub text 2 (- (str-len text) 2)) 0)
+        node))))
+(define (sig-param-ty [s Sig] [k Int]) Int (vec-at (. s s-params) (+ (* k 3) 1)))
+(define (sig-nparams [s Sig]) Int (/ (vec-len (. s s-params)) 3))
+
+;;; `#:forall (T ...)` names in front of a declaration, as a Core list spine.
+(define (forall-names [p Prog] [node Int]) Int
+  (if (< node 0)
+    -1
+    (if (and (= (kind-of p node) 0) (str= (name-of p node) "#:forall"))
+      (let (([params Int] (next-of p node)))
+        (if (< params 0)
+          -1
+          (let (([out (Vec Int)] (vec-new)))
+            (begin
+              (let loop (([q Int] (head-of p params)))
+                (if (>= q 0)
+                  (begin (vec-push! out q) (loop (next-of p q)))
+                  0))
+              (c-list-of p out)))))
+      -1)))
+
+;;; Skip a leading `#:forall` flag (and its parameter list).
+(define (skip-if-forall [p Prog] [node Int]) Int
+  (if (and (>= node 0) (= (kind-of p node) 0) (str= (name-of p node) "#:forall"))
+    (next-of p (next-of p node))
+    node))
+
+;;; Skip one `#:key value` flag pair.
+(define (skip-flag [p Prog] [node Int]) Int
+  (if (and (>= node 0) (= (kind-of p node) 0) (= (is-kw (name-of p node)) 1))
+    (next-of p (next-of p node))
+    node))
+
+;;; `(define (name [p T [default]] ...) Ret body ...)`
+(define (parse-define [p Prog] [form Int]) Sig
+  (let (([after Int] (next-of p (head-of p form))))
+    (let (([tps Int] (forall-names p after))
+          ([sig-n Int] (skip-if-forall p after)))
+      (if (< sig-n 0)
+        (begin (diag p form "malformed define") (new-sig))
+        (let (([name-n Int] (head-of p sig-n))
+              ([ret-n Int] (next-of p sig-n)))
+          (if (< ret-n 0)
+            (begin (diag p form "define needs a return type") (new-sig))
+            (parse-define-params p name-n tps
+                                 (Sig (vec-new) ret-n (next-of p ret-n) tps))))))))
+
+(define (parse-define-params [p Prog] [name-n Int] [tps Int] [s Sig]) Sig
+  (begin
+    (let loop (([q Int] (next-of p name-n)))
+      (if (>= q 0)
+        (begin
+          (sig-add-param s
+                         (if (list? p q) (head-of p q) q)
+                         (if (list? p q) (next-of p (head-of p q)) -1)
+                         (if (list? p q)
+                           (next-of p (next-of p (head-of p q)))
+                           -1))
+          (loop (next-of p q)))
+        0))
+    s))
+
+;;; `(define-type [#:forall (T ...)] Name (Ctor [f T] ...) ...)`
+(define (register-adt [p Prog] [form Int]) Int
+  (let (([g Globals] (. p globals)))
+    (if (not (and (= (kind-of p form) 6) (str= (name-of p (head-of p form)) "define-type")))
+      0
+      (let (([after Int] (next-of p (head-of p form))))
+        (let (([tps Int] (forall-names p after))
+            ([name-n Int] (skip-if-forall p after)))
+          (if (< name-n 0)
+            (begin (diag p form "malformed define-type") 0)
+            (let (([ad Int] (vec-len (. g ad-names))))
+              (begin
+                (vec-push! (. g ad-names) name-n)
+                (vec-push! (. g ad-tpnames) tps)
+                (vec-push! (. g ad-ctors) -1)
+                (let loop (([ctor Int] (next-of p name-n)) ([ord Int] 0))
+                  (if (>= ctor 0)
+                    (begin
+                      (register-ctor p ad ord ctor)
+                      (loop (next-of p ctor) (+ ord 1)))
+                    0))
+                ad))))))))
+
+;;; One constructor: name, field names and field type nodes.
+(define (register-ctor [p Prog] [ad Int] [ord Int] [ctor Int]) Int
+  (let (([g Globals] (. p globals))
+      ([name-n Int] (if (list? p ctor) (head-of p ctor) -1)))
+    (let (([first Int] (vec-len (. g fd-names))))
+      (if (< name-n 0)
+        (begin (diag p ctor "malformed constructor") 0)
+        (let (([n Int] (let loop (([f Int] (next-of p name-n)) ([k Int] 0))
+                (if (< f 0)
+                  k
+                  (begin
+                    (field-add p (head-of p f) (next-of p (head-of p f)))
+                    (loop (next-of p f) (+ k 1)))))))
+          (let (([ct Int] (ctor-add p name-n ad ord first n -1)))
+            (begin
+              (vec-set! (. g ct-next) ct (vec-at (. g ad-ctors) ad))
+              (vec-set! (. g ad-ctors) ad ct)
+              (gv-add p name-n 1 ct)
+              ct)))))))
+
+;;; `(extern #:abi C [(name [p T] ...) Ret] ...)`
+(define (register-externs [p Prog] [form Int]) Int
+  (let (([item Int] (skip-flag p (skip-flag p (next-of p (head-of p form))))))
+    (let loop (([cur Int] item))
+      (if (< cur 0)
+        0
+        (begin
+          (register-extern p cur)
+          (loop (next-of p cur)))))))
+
+(define (register-extern [p Prog] [item Int]) Int
+  (let (([sig-n Int] (head-of p item)))
+    (let (([ret-n Int] (next-of p sig-n))
+        ([name-n Int] (if (< sig-n 0) -1 (head-of p sig-n))))
+      (if (or (< sig-n 0) (< ret-n 0) (< name-n 0))
+        (begin (diag p item "malformed extern declaration") 0)
+        (let (([tys (Vec Int)] (vec-new))
+            ([tenv (Vec Int)] (vec-new)))
+          (begin
+            (let loop (([q Int] (next-of p name-n)))
+              (if (>= q 0)
+                (begin
+                  (vec-push! tys
+                    (elab-type p (if (list? p q) (next-of p q) -1) tenv))
+                  (loop (next-of p q)))
+                0))
+            (let (([gid Int] (global-add p name-n 1
+                    (ty-fn p tys (elab-type p ret-n tenv))
+                    -1)))
+              (begin (gv-add p name-n 0 gid) gid))))))))
+
+;;; `(define-sig [#:forall (T ...)] Name item ...)`
+(define (register-sig [p Prog] [form Int]) Int
+  (let (([g Globals] (. p globals))
+      ([name-n Int] (skip-if-forall p (next-of p (head-of p form)))))
+    (if (< name-n 0)
+      (begin (diag p form "malformed define-sig") 0)
+      (let (([sg Int] (vec-len (. g sg-names))))
+        (begin
+          (vec-push! (. g sg-names) name-n)
+          (let loop (([item Int] (next-of p name-n)))
+            (if (>= item 0)
+              (begin
+                (register-sig-item p sg item)
+                (loop (next-of p item)))
+              0))
+          sg)))))
+
+(define (register-sig-item [p Prog] [sg Int] [item Int]) Int
+  (if (not (list? p item))
+    0
+    (let (([first Int] (head-of p item)))
+      (cond
+        ((and (= (kind-of p first) 0) (str= (name-of p first) "#:effect"))
+          (register-effect p sg (next-of p first) (next-of p (next-of p first))))
+        ((and (= (kind-of p first) 0) (= (is-kw (name-of p first)) 1)) 0)
+        ((list? p first) (register-effect p sg first (next-of p item)))
+        (else 0)))))
+
+;;; One effect operation: `(op [p T] ...)` plus its return type node.
+(define (register-effect [p Prog] [sg Int] [sig-n Int] [ret-n Int]) Int
+  (let (([name-n Int] (if (< sig-n 0) -1 (head-of p sig-n))))
+    (if (or (< name-n 0) (< ret-n 0))
+      (begin (diag p sig-n "malformed signature item") 0)
+      (let (([ps (Vec Int)] (vec-new)))
+        (begin
+          (let loop (([q Int] (next-of p name-n)))
+            (if (>= q 0)
+              (begin
+                (vec-push! ps (if (list? p q) (next-of p q) -1))
+                (loop (next-of p q)))
+              0))
+          (let (([ef Int] (effect-add p name-n sg (c-list-of p ps)
+                  (vec-len ps) ret-n)))
+            (begin (gv-add p name-n 3 ef) ef)))))))
+
+;;; `#:as name` on `define-alg`; the signature name stands in when absent.
+(define (alg-name [p Prog] [flags Int] [fallback Int]) Int
+  (let loop (([cur Int] flags))
+    (if (< cur 0)
+      fallback
+      (if (and (= (kind-of p cur) 0) (str= (name-of p cur) "#:as"))
+        (next-of p cur)
+        (loop (skip-flag p cur))))))
+
+;;; `(define-alg (Sig) #:as name (define #:effect (op ...) body) ...)`
+(define (register-alg [p Prog] [form Int]) Int
+  (let (([g Globals] (. p globals))
+      ([sig-n Int] (if (< (next-of p (head-of p form)) 0)
+          -1
+          (head-of p (next-of p (head-of p form))))))
+    (let (([sg Int] (if (< sig-n 0) -1 (sig-find p (name-of p sig-n)))))
+      (if (< sg 0)
+        (begin (diag p form "define-alg needs a known signature") 0)
+        (let (([name-n Int] (alg-name p (next-of p (next-of p (head-of p form))) sig-n))
+            ([al Int] (vec-len (. g al-names))))
+          (begin
+            (vec-push! (. g al-names) name-n)
+            (vec-push! (. g al-sig) sg)
+            (vec-push! (. g al-hands) -1)
+            (gv-add p name-n 2 al)
+            al))))))
+
+;;; `(define (name ...) Ret body ...)`: a template, instantiated eagerly when it
+;;; is not generic.
+(define (register-define [p Prog] [form Int]) Int
+  (let (([g Globals] (. p globals))
+        ([sig-n Int] (skip-if-forall p (next-of p (head-of p form)))))
+    (if (< sig-n 0)
+      (begin (diag p form "malformed define") 0)
+      (let (([s Sig] (parse-define p form))
+            ([name-n Int] (head-of p sig-n)))
+        (if (< name-n 0)
+          (begin (diag p form "malformed define") 0)
+          (let (([tmpl Int] (global-add p name-n 0 -1 form)))
+            (begin
+              (gv-add p name-n 0 tmpl)
+              (if (< (. s s-tps) 0) (instantiate p tmpl (vec-new)) 0)
+              tmpl)))))))
+
+;;; Create (or reuse) the monomorphic instance of `tmpl` at `targs`.
+(define (instantiate [p Prog] [tmpl Int] [targs (Vec Int)]) Int
+  (let (([g Globals] (. p globals)))
+    (let (([found Int] (inst-find p tmpl targs)))
+      (if (>= found 0)
+        found
+        (let (([inst Int] (global-add p (vec-at (. g gl-names) tmpl) 2 -1
+                (vec-at (. g gl-surf) tmpl))))
+          (begin
+            (vec-set! (. g gl-templates) inst tmpl)
+            (vec-set! (. g gl-targs) inst (targs-spine p targs))
+            (vec-set! (. g gl-insts) tmpl
+              (c-list p inst (vec-at (. g gl-insts) tmpl)))
+            (vec-push! (. p p-decls) inst)
+            inst))))))
+
+(define (targs-spine [p Prog] [targs (Vec Int)]) Int
+  (let (([c Core] (. p core)))
+    (let loop (([k Int] (- (vec-len targs) 1)) ([acc Int] -1))
+      (if (< k 0) acc (loop (- k 1) (c-list p (vec-at targs k) acc))))))
+
+;;; Instantiate and elaborate the body of one instance.
+(define (elab-instance [p Prog] [inst Int]) Int
+  (let (([g Globals] (. p globals)))
+    (if (not (= (vec-at (. g gl-kinds) inst) 2))
+      0
+      (if (>= (vec-at (. g gl-bodies) inst) 0)
+        0
+        (let (([s Sig] (parse-define p (vec-at (. g gl-surf) inst)))
+            ([tenv (Vec Int)] (vec-new)))
+          (begin
+            (let bind (([tp Int] (. s s-tps))
+                ([arg Int] (vec-at (. g gl-targs) inst)))
+              (if (or (< tp 0) (< arg 0))
+                0
+                (begin
+                  (tenv-bind tenv tp (p-a (. p core) arg))
+                  (bind (next-of p tp) (p-b (. p core) arg)))))
+            (let (([tys (Vec Int)] (vec-new))
+                ([n Int] (sig-nparams s)))
+              (begin
+                (let loop (([k Int] 0))
+                  (if (>= k n)
+                    0
+                    (begin
+                      (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
+                      (loop (+ k 1)))))
+                (let (([rty Int] (elab-type p (. s s-ret) tenv)))
+                  (let (([fty Int] (ty-fn p tys rty)))
+                    (begin
+                      (vec-set! (. g gl-fty) inst fty)
+                      (scope-push p)
+                      (let (([pvs (Vec Int)] (vec-new)))
+                        (begin
+                          (let loop2 (([k Int] 0))
+                            (if (>= k n)
+                              0
+                              (let (([v Int] (var-new p
+                                                      (plain-name p (sig-param-name s k))
+                                                      (vec-at tys k))))
+                                (begin
+                                  (vec-push! pvs v)
+                                  (scope-bind p v)
+                                  (loop2 (+ k 1))))))
+                          (vec-set! (. g gl-pvars) inst (targs-spine p pvs))))
+                      (let (([body Int] (elab-body p (. s s-body) rty tenv rty)))
+                        (begin
+                          0
+                          (scope-pop p)
+                          (vec-set! (. g gl-bodies) inst
+                            (coerce p (. s s-ret) body (p-ty (. p core) body) rty))
+                          0)))))))))))))
+
+;;; A call through a template: infer its `#:forall` arguments, then call the
+;;; monomorphic instance.
+(define (template-call [p Prog] [node Int] [tmpl Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([g Globals] (. p globals)))
+    (let (([s Sig] (parse-define p (vec-at (. g gl-surf) tmpl))))
+      (if (< (. s s-tps) 0)
+        (template-call-mono p node tmpl s args expected tenv ret)
+        (template-call-generic p node tmpl s args expected tenv ret)))))
+
+(define (template-call-mono [p Prog] [node Int] [tmpl Int] [s Sig] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([g Globals] (. p globals))
+      ([inst Int] (instantiate p tmpl (vec-new))))
+    (begin
+      (elab-instance p inst)
+      (elab-call-with p node inst (vec-at (. g gl-fty) inst)
+        (sig-nparams s) args expected tenv ret))))
+
+(define (template-call-generic [p Prog] [node Int] [tmpl Int] [s Sig] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([g Globals] (. p globals))
+        ([genv (Vec Int)] (vec-new))
+      ([targs (Vec Int)] (vec-new))
+      ([n Int] (sig-nparams s))
+      ([vals (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([tp Int] (. s s-tps)))
+        (if (>= tp 0)
+          (let (([mv Int] (ty-mvar-fresh p)))
+            (begin
+              (tenv-bind genv tp mv)
+              (vec-push! targs mv)
+              (loop (next-of p tp))))
+          0))
+      (let args-loop (([a Int] args) ([k Int] 0))
+        (if (< a 0)
+          0
+          (if (>= k n)
+            0
+            (if (and (= (kind-of p a) 0) (= (is-kw (name-of p a)) 1))
+              (args-loop (next-of p a) k)
+              (let (([want Int] (elab-type p (sig-param-ty s k) genv)))
+                (let (([v Int] (elab-expr p a want tenv ret)))
+                  (begin
+                    (vec-push! vals (coerce p a v (p-ty (. p core) v) want))
+                    (args-loop (next-of p a) (+ k 1)))))))))
+      (let solve (([k Int] 0))
+        (if (>= k (vec-len targs))
+          0
+          (let (([solved Int] (ty-solved (. p types) (vec-at targs k))))
+            (begin
+              (vec-set! targs k (if (= (ty-is-mvar solved) 1) 6 solved))
+              (solve (+ k 1))))))
+      (let (([inst Int] (instantiate p tmpl targs)))
+        (begin
+          (elab-instance p inst)
+          (let (([fty Int] (vec-at (. g gl-fty) inst)))
+            (coerce-to p node
+              (c-app p (c-global p inst fty) (c-list-of p vals)
+                (ty-arg (. p types) fty
+                  (- (ty-arity (. p types) fty) 1)))
+              expected)))))))
+
+;;; `elab-program`: declarations first, then a worklist of instance bodies.
+(define (elab-program [p Prog]) Int
+  (let (([n Int] (vec-len (ar-roots (. p arena)))))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (begin
+            (register-adt p (vec-at (ar-roots (. p arena)) i))
+            (loop (+ i 1)))))
+      (let loop2 (([i Int] 0))
+        (if (>= i n)
+          0
+          (let (([form Int] (vec-at (ar-roots (. p arena)) i)))
+            (begin
+              (if (= (kind-of p form) 6)
+                (let (([op String] (name-of p (head-of p form))))
+                  (cond
+                    ((str= op "define") (register-define p form))
+                    ((str= op "extern") (register-externs p form))
+                    ((str= op "define-sig") (register-sig p form))
+                    ((str= op "define-alg") (register-alg p form))
+                    (else 0)))
+                0)
+              (loop2 (+ i 1))))))
+      (let loop3 (([k Int] 0))
+        (if (>= k (vec-len (. p p-decls)))
+          0
+          (begin
+            (elab-instance p (vec-at (. p p-decls) k))
+            (loop3 (+ k 1)))))
+      (diag-count-of (. p diags)))))
+
+;;; Driver entry: elaborate every root of `arena` and return the unit.
+(define (elab-check [arena Arena]) Prog
+  (let (([p Prog] (new-prog arena)))
+    (begin
+      (elab-program p)
+      p)))
+
+;;; Effect operations are reported until the effect lowering lands.
+(define (elab-perform [p Prog] [node Int] [ef Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (begin
+    (diag p node "effect operations are not lowered yet")
+    (coerce-to p node (c-unit p) expected)))

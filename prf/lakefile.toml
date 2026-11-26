@@ -23,5 +23,9 @@ roots = [
   "Proofs.Metatheory",
   "Proofs.Soundness",
   "Proofs.Bridge",
+  "Proofs.ModalityWitness",
+  "Proofs.LinAccounting",
+  "Proofs.RValOblig",
+  "Proofs.CellsMono",
   "Proofs.ModalitySoundness"
 ]

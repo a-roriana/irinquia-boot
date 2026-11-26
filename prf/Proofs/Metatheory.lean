@@ -24,6 +24,8 @@ private def isLoc : {s : TermSort} → {n : Nat} → ETerm s n → Bool
 private def staleAccess : {s : TermSort} → {n : Nat} → ETerm s n → Bool
   | _, _, .get v => isLoc v
   | _, _, .replace v _ => isLoc v
+  | _, _, .allocLin _ => true
+  | _, _, .consumeLin _ => true
   | _, _, _ => false
 
 set_option linter.unusedSimpArgs false in
@@ -74,5 +76,7 @@ theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Ω : Usage 0 0} 
   cases hstep with
   | getDangled hlook => simp only [he, staleAccess, isLoc, reduceCtorEq] at hok
   | replaceDangled hlook => simp only [he, staleAccess, isLoc, reduceCtorEq] at hok
+  | allocLinDangled hlook => simp [he, staleAccess] at hok
+  | consumeLinDangled hlook => simp [he, staleAccess] at hok
 
 end Irinquia.Proofs

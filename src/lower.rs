@@ -3198,10 +3198,17 @@ impl<'s> Lowerer<'s> {
         // `extern #:abi C` declarations: call the raw C symbol.
         if let Some(symbol) = head.as_ident() {
             if let Some(sig) = self.externs.get(&symbol).cloned() {
-                let mut args = Vec::with_capacity(arg_asts.len());
+                // Park each argument: a later one may open blocks, which would
+                // invalidate the block-local ids produced so far.
+                let mut held = Vec::with_capacity(arg_asts.len());
                 for (offset, arg) in arg_asts.iter().enumerate() {
                     let expected = sig.params.get(offset).cloned();
                     let val = self.require_value(arg, expected.as_ref())?;
+                    held.push(self.hold(val)?);
+                }
+                let mut args = Vec::with_capacity(held.len());
+                for var in held {
+                    let val = self.reload(var)?;
                     args.push(CallArg { name: None, value: val.id, attrs: Lens::new() });
                 }
                 let ret = self.loose_kind(&sig.ret)?;

@@ -26,6 +26,10 @@ inductive RTy where
   | mu      (a : RTy)
   /-- Linear continuation handle `cont_D(k)` abbreviated at the payload/return type `a`. -/
   | contD   (k : ContId) (a : RTy)
+  /-- Capability type of a fresh linear (`l1`) cell living in region `r`.  A location of
+      this type is the *only* way to consume the cell, so the obligation cannot be
+      duplicated. -/
+  | linRes  (r : Nat)
   deriving DecidableEq, Repr
 
 /-- Decidable check: runtime type `A` only mentions regions strictly below `bound`. -/
@@ -41,6 +45,7 @@ def RTy.wfB (bound : Nat) : RTy → Bool
   | .contP p     => decide (p < bound)
   | .mu a        => a.wfB bound
   | .contD _ a   => a.wfB bound
+  | .linRes r    => decide (r < bound)
 
 /-- Prop wrapper: `A` only mentions regions strictly below `bound`. -/
 def RTy.wf (bound : Nat) (a : RTy) : Prop :=
@@ -70,6 +75,35 @@ abbrev StoreTy := List RegTy
 
 def storeTyFree (ST : StoreTy) (regId : Nat) : StoreTy :=
   ST.set regId .freed
+
+/-- Append one cell type to region `r` of a store typing (no-op when `r` is not active). -/
+def storeTyAppendCell (ST : StoreTy) (r : Nat) (ty : RTy) : StoreTy :=
+  match ST[r]? with
+  | some (RegTy.active tys) => ST.set r (RegTy.active (tys ++ [ty]))
+  | _ => ST
+
+/-- Pointwise cell-level comparison of two region entries: active type lists may only grow
+    at the end, freed stays freed, absent stays absent. -/
+def CellListLe : Option RegTy → Option RegTy → Prop
+  | some (RegTy.active tys), some (RegTy.active tys') =>
+      tys.length ≤ tys'.length ∧ ∀ i, i < tys.length → tys'[i]? = tys[i]?
+  | some RegTy.freed, some RegTy.freed => True
+  | none, none => True
+  | _, _ => False
+
+/-- **Cell-level extension** of a store typing: same number of regions and every region
+    entry only grows its cell-type list at the end.  This is the variance needed to type a
+    store that gained a freshly allocated cell without retyping the surrounding program. -/
+def STCellsLe (ST ST' : StoreTy) : Prop :=
+  ST.length = ST'.length ∧ ∀ j, j < ST.length → CellListLe ST[j]? ST'[j]?
+
+/-- Cell-level extension truncated to the regions below `bound`: only the region entries
+    that are visible at `bound` need to be related.  This is the variance used by the
+    allocation rules (`allocLin` appends a cell to a region below the bound) and it is
+    implied by pointwise agreement below `bound`, so the region-append rules keep working
+    unchanged. -/
+def STCellsLeBelow (bound : Nat) (ST ST' : StoreTy) : Prop :=
+  ∀ j, j < bound → CellListLe ST[j]? ST'[j]?
 
 /-- Every active region in `ST` has index `< bound`. -/
 def ActiveBelow (bound : Nat) (ST : StoreTy) : Prop :=
@@ -193,7 +227,7 @@ inductive RTyping :
       (∀ (ST' : StoreTy) (p : PromptId),
         bound ≤ p →
         p = ST'.length →
-        (∀ j, j < bound → ST[j]? = ST'[j]?) →
+        STCellsLeBelow bound ST ST' →
         RTyping (ST' ++ [RegTy.active []]) (p + 1) (RCtx.extend (.contP p) Γ) e b) →
       RTyping ST bound Γ (.withAlgAct vAlg e) b
 
@@ -242,10 +276,10 @@ def StoreOk (ST : StoreTy) (S : Store) : Prop :=
   ∀ j, match ST[j]?, S[j]? with
     | none, none => True
     | some RegTy.freed, some RegionState.freed => True
-    | some (RegTy.active tys), some (RegionState.active vals) =>
-        vals.length = tys.length ∧
-        ∀ (c : Nat) (a : RTy) (v : EVal 0), tys[c]? = some a → vals[c]? = some v →
-          a.wf (j + 1) ∧ RTyping ST (j + 1) RCtx.empty v a
+    | some (RegTy.active tys), some (RegionState.active cells) =>
+        cells.length = tys.length ∧
+        ∀ (c : Nat) (a : RTy) (cell : RCell), tys[c]? = some a → cells[c]? = some cell →
+          a.wf (j + 1) ∧ RTyping ST (j + 1) RCtx.empty cell.val a
     | _, _ => False
 
 /-- Evaluation stack typing `ST; bound ⊢ F : A ⇒ B`. -/
@@ -276,6 +310,18 @@ inductive StackTyping (ST : StoreTy) : Nat → List Frame → RTy → RTy → Pr
       StackTyping ST outerBound F a b →
       StackTyping ST (p + 1) (.prompt p :: F) a b
 
+/-- The continuation table holds only *fresh* (never resumed) single-shot cells.
+    Kept as a `class` so configuration typings can carry it as an instance. -/
+class FreshK (K : List ContCell) : Prop where
+  fresh : ∀ (k : Nat) (cell : ContCell), K[k]? = some cell → cell.used = false
+
+/-- Every region of the store is free of undischarged linear (`l1`) cells. -/
+class LinFresh (S : Store) : Prop where
+  fresh : ∀ (j c : Nat) (cells : List RCell) (cell : RCell),
+    S[j]? = some (RegionState.active cells) → cells[c]? = some cell →
+    cell.mod.lower = .l1 → cell.consumed = true
+
+set_option linter.unusedVariables false in
 /-- Closed CEK machine configuration typing `⊢ st : B`. -/
 inductive ConfigTyping : MachineState → RTy → Prop where
   | mk {e : EExpr 0} {F : List Frame} {S : Store} {K : List ContCell}
@@ -285,6 +331,8 @@ inductive ConfigTyping : MachineState → RTy → Prop where
       StoreOk ST S →
       RTyping ST bound RCtx.empty e a →
       StackTyping ST bound F a b →
+      [hFreshK : FreshK K] →
+      [hLinFresh : LinFresh S] →
       ConfigTyping (.running e F S K) b
 
 end Irinquia

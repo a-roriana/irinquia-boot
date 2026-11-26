@@ -1,0 +1,951 @@
+;;; selfhost/codegen_core.irq — LLVM backend over the Typed Core IR.
+;;;
+;;; The narrow-waist backend of `docs/compiler.md` §5: it walks `core.irq` nodes
+;;; only.  Every node already carries its resolved type and every name is
+;;; already resolved to an index, so this pass never inspects surface syntax.
+;;;
+;;; Representation (`core.ty-repr`): 0 Int (i64), 1 Bool (i1), 2 String (ptr),
+;;; 3 Unit (void), 4 Handle (i64: vectors, records, refs, closures).
+;;;
+;;; Branch merges (`if`, `elim`) store their result in an `alloca` slot instead
+;;; of threading `phi` nodes: correct by construction, and the shape matches the
+;;; face that `docs/compiler.md` expects from a first Core backend.
+
+(import sexp)
+(import core)
+
+(extern #:abi C
+  [(irq_llvm_context) Int]
+  [(irq_llvm_module [ctx Int] [name String]) Int]
+  [(irq_llvm_builder [ctx Int]) Int]
+  [(irq_llvm_sig_reset) Unit]
+  [(irq_llvm_sig_add [ty Int]) Unit]
+  [(irq_llvm_fn_type [ret Int] [vararg Int]) Int]
+  [(irq_llvm_arg_reset) Unit]
+  [(irq_llvm_arg_add [val Int]) Unit]
+  [(irq_llvm_ty_void [ctx Int]) Int]
+  [(irq_llvm_ty_i1 [ctx Int]) Int]
+  [(irq_llvm_ty_i64 [ctx Int]) Int]
+  [(irq_llvm_ty_ptr [ctx Int]) Int]
+  [(irq_llvm_alloca [b Int] [ty Int]) Int]
+  [(irq_llvm_load [b Int] [ty Int] [ptr Int]) Int]
+  [(irq_llvm_store [b Int] [value Int] [ptr Int]) Unit]
+  [(irq_llvm_add_function [mod Int] [name String] [fnty Int]) Int]
+  [(irq_llvm_get_function [mod Int] [name String]) Int]
+  [(irq_llvm_append_block [ctx Int] [fn Int] [name String]) Int]
+  [(irq_llvm_position_end [b Int] [bb Int]) Unit]
+  [(irq_llvm_current_block [b Int]) Int]
+  [(irq_llvm_has_terminator [b Int]) Int]
+  [(irq_llvm_get_param [fn Int] [idx Int]) Int]
+  [(irq_llvm_const_i64 [ctx Int] [val Int]) Int]
+  [(irq_llvm_const_i1 [ctx Int] [val Int]) Int]
+  [(irq_llvm_const_string [mod Int] [text String]) Int]
+  [(irq_llvm_add [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_sub [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_mul [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_sdiv [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_srem [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_and [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_or [b Int] [x Int] [y Int]) Int]
+  [(irq_llvm_not [b Int] [x Int]) Int]
+  [(irq_llvm_icmp [b Int] [pred Int] [x Int] [y Int]) Int]
+  [(irq_llvm_ptr_to_i64 [b Int] [v Int] [ty Int]) Int]
+  [(irq_llvm_i64_to_ptr [b Int] [v Int] [ty Int]) Int]
+  [(irq_llvm_zext_i1 [b Int] [v Int] [ty Int]) Int]
+  [(irq_llvm_br [b Int] [target Int]) Unit]
+  [(irq_llvm_cond_br [b Int] [cond Int] [then_bb Int] [else_bb Int]) Unit]
+  [(irq_llvm_ret [b Int] [val Int]) Unit]
+  [(irq_llvm_ret_void [b Int]) Unit]
+  [(irq_llvm_call [b Int] [fnty Int] [fn Int]) Int]
+  [(irq_llvm_phi [b Int] [ty Int]) Int]
+  [(irq_llvm_phi_add [phi Int] [val Int] [bb Int]) Unit]
+  [(irq_llvm_verify [mod Int]) Int]
+  [(irq_llvm_print_module [mod Int]) String]
+  [(irq_llvm_emit_object [mod Int] [path String]) Int])
+
+;;; ---------------------------------------------------------------------------
+;;; Backend state
+;;; ---------------------------------------------------------------------------
+
+(define-type CC
+  (CC
+    [cc-p Prog]
+    [cc-ctx Int]
+    [cc-mod Int]
+    [cc-b Int]
+    [cc-fn Int]
+    [h-handles (Vec Int)]
+    [h-ftys (Vec Int)]
+    [h-rets (Vec Int)]
+    [rt-names (Vec Int)]
+    [rt-ftys (Vec Int)]
+    [vars (Vec Int)]
+    [loop-ids (Vec Int)]
+    [loop-bbs (Vec Int)]
+    [loop-phis (Vec Int)]
+    [loop-tys (Vec Int)]))
+
+(define (cc-new [p Prog] [name String]) CC
+  (let (([ctx Int] (irq_llvm_context)))
+    (let (([m Int] (irq_llvm_module ctx name)))
+      (let (([b Int] (irq_llvm_builder ctx)))
+        (CC p ctx m b 0
+          (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+          (vec-new) (vec-new) (vec-new) (vec-new) (vec-new))))))
+
+(define (cc-core [cc CC]) Core (. (. cc cc-p) core))
+(define (cc-globals [cc CC]) Globals (. (. cc cc-p) globals))
+(define (cc-types [cc CC]) Types (. (. cc cc-p) types))
+(define (cc-arena [cc CC]) Arena (. (. cc cc-p) arena))
+
+(define (cc-set-fn [cc CC] [fn Int]) CC
+  (CC (. cc cc-p) (. cc cc-ctx) (. cc cc-mod) (. cc cc-b) fn
+    (. cc h-handles) (. cc h-ftys) (. cc h-rets)
+    (. cc rt-names) (. cc rt-ftys) (. cc vars)
+    (. cc loop-ids) (. cc loop-bbs) (. cc loop-phis) (. cc loop-tys)))
+
+(define (cc-const [cc CC] [n Int]) Int (irq_llvm_const_i64 (. cc cc-ctx) n))
+(define (cc-block [cc CC]) Int (irq_llvm_current_block (. cc cc-b)))
+(define (cc-term [cc CC]) Int (irq_llvm_has_terminator (. cc cc-b)))
+(define (cc-ty [cc CC] [node Int]) Int (p-ty (cc-core cc) node))
+(define (cc-repr [cc CC] [ty Int]) Int (ty-repr (cc-types cc) ty))
+
+(define (cc-llvm-ty [cc CC] [ty Int]) Int
+  (let (([ctx Int] (. cc cc-ctx)))
+    (let (([k Int] (cc-repr cc ty)))
+      (cond
+        ((= k 1) (irq_llvm_ty_i1 ctx))
+        ((= k 2) (irq_llvm_ty_ptr ctx))
+        ((= k 3) (irq_llvm_ty_void ctx))
+        (else (irq_llvm_ty_i64 ctx))))))
+
+(define (cc-llvm-repr [cc CC] [r Int]) Int
+  (let (([ctx Int] (. cc cc-ctx)))
+    (cond
+      ((= r 1) (irq_llvm_ty_i1 ctx))
+      ((= r 2) (irq_llvm_ty_ptr ctx))
+      ((= r 3) (irq_llvm_ty_void ctx))
+      (else (irq_llvm_ty_i64 ctx)))))
+
+;;; Representation change (i64 <-> ptr <-> i1); `v` already has `from`.
+(define (cc-conv [cc CC] [v Int] [from Int] [to Int]) Int
+  (let (([b Int] (. cc cc-b))
+      ([ctx Int] (. cc cc-ctx)))
+    (cond
+      ((= from to) v)
+      ((= from 3) v)
+      ((and (= from 2) (= to 0)) (irq_llvm_ptr_to_i64 b v (irq_llvm_ty_i64 ctx)))
+      ((and (= from 2) (= to 4)) (irq_llvm_ptr_to_i64 b v (irq_llvm_ty_i64 ctx)))
+      ((and (= from 0) (= to 2)) (irq_llvm_i64_to_ptr b v (irq_llvm_ty_ptr ctx)))
+      ((and (= from 4) (= to 2)) (irq_llvm_i64_to_ptr b v (irq_llvm_ty_ptr ctx)))
+      ((and (= from 1) (= to 0)) (irq_llvm_zext_i1 b v (irq_llvm_ty_i64 ctx)))
+      ((and (= from 1) (= to 4)) (irq_llvm_zext_i1 b v (irq_llvm_ty_i64 ctx)))
+      ((and (= from 0) (= to 1)) (irq_llvm_icmp b 1 v (irq_llvm_const_i64 ctx 0)))
+      ((and (= from 4) (= to 1)) (irq_llvm_icmp b 1 v (irq_llvm_const_i64 ctx 0)))
+      ((and (= from 1) (= to 2))
+        (irq_llvm_i64_to_ptr b (irq_llvm_zext_i1 b v (irq_llvm_ty_i64 ctx))
+          (irq_llvm_ty_ptr ctx)))
+      ((= to 3) v)
+      (else v))))
+
+;;; ---------------------------------------------------------------------------
+;;; Variables and loops
+;;; ---------------------------------------------------------------------------
+
+(define (cc-var-set [cc CC] [v Int] [val Int]) Int
+  (begin
+    (let loop (([i Int] (vec-len (. cc vars))))
+      (if (> i v)
+        0
+        (begin (vec-push! (. cc vars) -1) (loop (+ i 1)))))
+    (vec-set! (. cc vars) v val)
+    0))
+
+(define (cc-var [cc CC] [v Int]) Int (vec-at (. cc vars) v))
+
+(define (cc-push-loop [cc CC] [id Int] [bb Int] [phis (Vec Int)] [tys (Vec Int)]) CC
+  (let (([ids (Vec Int)] (vec-new))
+      ([bbs (Vec Int)] (vec-new))
+      ([phs (Vec Int)] (vec-new))
+      ([ts (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len (. cc loop-ids)))
+          0
+          (begin
+            (vec-push! ids (vec-at (. cc loop-ids) i))
+            (vec-push! bbs (vec-at (. cc loop-bbs) i))
+            (vec-push! phs (vec-at (. cc loop-phis) i))
+            (vec-push! ts (vec-at (. cc loop-tys) i))
+            (loop (+ i 1)))))
+      (vec-push! ids id)
+      (vec-push! bbs bb)
+      (vec-push! phs phis)
+      (vec-push! ts tys)
+      (CC (. cc cc-p) (. cc cc-ctx) (. cc cc-mod) (. cc cc-b) (. cc cc-fn)
+        (. cc h-handles) (. cc h-ftys) (. cc h-rets) (. cc rt-names) (. cc rt-ftys)
+        (. cc vars) ids bbs phs ts))))
+
+(define (cc-find-loop [cc CC] [id Int]) Int
+  (let loop (([i Int] (- (vec-len (. cc loop-ids)) 1)))
+    (if (< i 0) -1 (if (= (vec-at (. cc loop-ids) i) id) i (loop (- i 1))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Function declarations (runtime primitives and program globals)
+;;; ---------------------------------------------------------------------------
+
+;;; Build a function type from repr tags and return it.
+(define (cc-fnty [cc CC] [tags (Vec Int)] [rr Int]) Int
+  (let (([ctx Int] (. cc cc-ctx)))
+    (begin
+      (irq_llvm_sig_reset)
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len tags))
+          0
+          (begin (irq_llvm_sig_add (cc-llvm-repr cc (vec-at tags i))) (loop (+ i 1)))))
+      (irq_llvm_fn_type (cc-llvm-repr cc rr) 0))))
+
+(define (cc-rt-add [cc CC] [name String] [tags (Vec Int)] [rr Int]) Int
+  (let (([fnty Int] (cc-fnty cc tags rr)))
+    (let (([fn Int] (irq_llvm_add_function (. cc cc-mod) name fnty)))
+      (begin
+        (vec-push! (. cc rt-names) (add-node (cc-arena cc) 0 name 0))
+        (vec-push! (. cc rt-ftys) fnty)
+        fn))))
+
+(define (cc-rt-fnty [cc CC] [name String]) Int
+  (let (([a Arena] (cc-arena cc)))
+    (let loop (([i Int] (- (vec-len (. cc rt-names)) 1)))
+      (if (< i 0)
+        -1
+        (if (str= (node-text a (vec-at (. cc rt-names) i)) name)
+          (vec-at (. cc rt-ftys) i)
+          (loop (- i 1)))))))
+
+(define (v0) (Vec Int) (vec-new))
+(define (v1 [a Int]) (Vec Int) (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) v)))
+(define (v2 [a Int] [b Int]) (Vec Int)
+  (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) (vec-push! v b) v)))
+(define (v3 [a Int] [b Int] [c Int]) (Vec Int)
+  (let (([v (Vec Int)] (vec-new)))
+    (begin (vec-push! v a) (vec-push! v b) (vec-push! v c) v)))
+
+(define (cc-declare-runtime [cc CC]) Int
+  (begin
+    (cc-rt-add cc "irq_exit" (v1 0) 3)
+    (cc-rt-add cc "irq_abort" (v1 2) 3)
+    (cc-rt-add cc "irq_flush" (v0) 3)
+    (cc-rt-add cc "irq_print_str" (v1 2) 3)
+    (cc-rt-add cc "irq_println" (v1 2) 3)
+    (cc-rt-add cc "irq_print_int" (v1 0) 3)
+    (cc-rt-add cc "irq_print_bool" (v1 1) 3)
+    (cc-rt-add cc "irq_print_newline" (v0) 3)
+    (cc-rt-add cc "irq_eprint_str" (v1 2) 3)
+    (cc-rt-add cc "irq_eprint_int" (v1 0) 3)
+    (cc-rt-add cc "irq_int_to_str" (v1 0) 2)
+    (cc-rt-add cc "irq_char_to_str" (v1 0) 2)
+    (cc-rt-add cc "irq_str_concat" (v2 2 2) 2)
+    (cc-rt-add cc "irq_str_eq" (v2 2 2) 1)
+    (cc-rt-add cc "irq_str_len" (v1 2) 0)
+    (cc-rt-add cc "irq_str_at" (v2 2 0) 0)
+    (cc-rt-add cc "irq_str_sub" (v3 2 0 0) 2)
+    (cc-rt-add cc "irq_str_find" (v2 2 2) 0)
+    (cc-rt-add cc "irq_str_has" (v2 2 2) 1)
+    (cc-rt-add cc "irq_argc" (v0) 0)
+    (cc-rt-add cc "irq_argv" (v1 0) 2)
+    (cc-rt-add cc "irq_read_file" (v1 2) 2)
+    (cc-rt-add cc "irq_write_file" (v2 2 2) 1)
+    (cc-rt-add cc "irq_system" (v1 2) 0)
+    (cc-rt-add cc "irq_getenv" (v1 2) 2)
+    (cc-rt-add cc "irq_vec_new" (v0) 0)
+    (cc-rt-add cc "irq_vec_push" (v2 0 0) 3)
+    (cc-rt-add cc "irq_vec_len" (v1 0) 0)
+    (cc-rt-add cc "irq_vec_at" (v2 0 0) 0)
+    (cc-rt-add cc "irq_vec_set" (v3 0 0 0) 3)
+    (cc-rt-add cc "irq_vec_free" (v1 0) 3)
+    (cc-rt-add cc "irq_record_new" (v1 0) 0)
+    (cc-rt-add cc "irq_record_get" (v2 0 0) 0)
+    (cc-rt-add cc "irq_record_set" (v3 0 0 0) 3)
+    0))
+
+;;; Call a declared runtime primitive: raw i64/canonical arguments in, ABI
+;;; result out (still in its ABI representation).
+(define (cc-rt-call-raw [cc CC] [name String] [vals (Vec Int)]) Int
+  (let (([fnty Int] (cc-rt-fnty cc name)))
+    (begin
+      (irq_llvm_arg_reset)
+      (let loop (([i Int] 0))
+        (if (>= i (vec-len vals))
+          0
+          (begin (irq_llvm_arg_add (vec-at vals i)) (loop (+ i 1)))))
+      (irq_llvm_call (. cc cc-b) fnty
+        (irq_llvm_get_function (. cc cc-mod) name)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Program globals
+;;; ---------------------------------------------------------------------------
+
+(define (cc-hname [cc CC] [gid Int]) String
+  (let (([g Globals] (cc-globals cc))
+      ([a Arena] (cc-arena cc)))
+    (let (([t String] (node-text a (vec-at (. g gl-names) gid))))
+      (if (str= t "main") "irq_root_entry" t))))
+
+(define (cc-hset [cc CC] [gid Int] [handle Int] [fnty Int] [ret Int]) Int
+  (begin
+    (let loop (([i Int] (vec-len (. cc h-handles))))
+      (if (> i gid)
+        0
+        (begin
+          (vec-push! (. cc h-handles) 0)
+          (vec-push! (. cc h-ftys) 0)
+          (vec-push! (. cc h-rets) 0)
+          (loop (+ i 1)))))
+    (vec-set! (. cc h-handles) gid handle)
+    (vec-set! (. cc h-ftys) gid fnty)
+    (vec-set! (. cc h-rets) gid ret)
+    0))
+
+(define (cc-fn-tags [cc CC] [fty Int]) (Vec Int)
+  (let (([tt Types] (cc-types cc)))
+    (let (([n Int] (- (ty-arity tt fty) 1))
+        ([out (Vec Int)] (vec-new)))
+      (begin
+        (let loop (([k Int] 0))
+          (if (>= k n)
+            0
+            (begin
+              (vec-push! out (ty-repr tt (ty-arg tt fty k)))
+              (loop (+ k 1)))))
+        out))))
+
+(define (cc-fn-ret-ty [cc CC] [fty Int]) Int
+  (let (([tt Types] (cc-types cc)))
+    (ty-arg tt fty (- (ty-arity tt fty) 1))))
+
+(define (cc-declare-global [cc CC] [gid Int]) Int
+  (let (([g Globals] (cc-globals cc)))
+    (let (([fty Int] (vec-at (. g gl-fty) gid)))
+      (if (< fty 0)
+        0
+        (let (([tags (Vec Int)] (cc-fn-tags cc fty))
+            ([rr Int] (cc-repr cc (cc-fn-ret-ty cc fty))))
+          (let (([fnty Int] (cc-fnty cc tags rr)))
+            (let (([fn Int] (irq_llvm_add_function (. cc cc-mod) (cc-hname cc gid) fnty)))
+              (cc-hset cc gid fn fnty (cc-fn-ret-ty cc fty)))))))))
+
+(define (cc-declare-globals [cc CC]) Int
+  (let (([g Globals] (cc-globals cc)))
+    (let (([n Int] (vec-len (. g gl-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (let (([kind Int] (vec-at (. g gl-kinds) i)))
+            (begin
+              (if (or (= kind 1) (= kind 2)) (cc-declare-global cc i) 0)
+              (loop (+ i 1)))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; String literals
+;;; ---------------------------------------------------------------------------
+
+(define (cc-unquote [cc CC] [raw String]) String
+  (let (([len Int] (str-len raw)))
+    (if (< len 2)
+      ""
+      (let (([stop Int] (- len 1)))
+        (let loop (([i Int] 1) ([acc String] ""))
+          (if (>= i stop)
+            acc
+            (let (([ch Int] (str-at raw i)))
+              (if (and (= ch 92) (< (+ i 1) stop))
+                (let (([n Int] (str-at raw (+ i 1))))
+                  (cond
+                    ((= n 110) (loop (+ i 2) (str-concat acc "\n")))
+                    ((= n 116) (loop (+ i 2) (str-concat acc "\t")))
+                    ((= n 114) (loop (+ i 2) (str-concat acc "\r")))
+                    ((= n 34) (loop (+ i 2) (str-concat acc "\"")))
+                    ((= n 92) (loop (+ i 2) (str-concat acc "\\")))
+                    (else (loop (+ i 2) (str-concat acc (str-sub raw (+ i 1) 1))))))
+                (loop (+ i 1) (str-concat acc (str-sub raw i 1)))))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Layouts
+;;; ---------------------------------------------------------------------------
+
+(define (cc-ctor-count [cc CC] [ad Int]) Int
+  (let (([g Globals] (cc-globals cc)))
+    (let loop (([cur Int] (vec-at (. g ad-ctors) ad)) ([n Int] 0))
+      (if (< cur 0) n (loop (vec-at (. g ct-next) cur) (+ n 1))))))
+
+(define (cc-adt-of [cc CC] [ty Int]) Int
+  (let (([tt Types] (cc-types cc)))
+    (let (([t Int] (ty-solved tt ty)))
+      (if (and (= (ty-is-instance t) 1) (= 0 (ty-kind tt t))) (ty-head tt t) -1))))
+
+(define (cc-is-sum [cc CC] [ty Int]) Int
+  (let (([ad Int] (cc-adt-of cc ty)))
+    (if (< ad 0) 0 (if (> (cc-ctor-count cc ad) 1) 1 0))))
+
+(define (cc-slot [cc CC] [ty Int] [k Int]) Int
+  (if (= (cc-is-sum cc ty) 1) (+ 1 k) k))
+
+(define (cc-record-get [cc CC] [h Int] [slot Int]) Int
+  (cc-rt-call-raw cc "irq_record_get" (v2 h (cc-const cc slot))))
+
+(define (cc-record-set [cc CC] [h Int] [slot Int] [v Int]) Int
+  (cc-rt-call-raw cc "irq_record_set" (v3 h (cc-const cc slot) v)))
+
+(define (cc-record-new [cc CC] [slots Int]) Int
+  (cc-rt-call-raw cc "irq_record_new" (v1 (cc-const cc slots))))
+
+;;; ---------------------------------------------------------------------------
+;;; Expressions
+;;; ---------------------------------------------------------------------------
+
+(define (cc-head [cc CC] [spine Int]) Int (p-a (cc-core cc) spine))
+(define (cc-tail [cc CC] [spine Int]) Int (p-b (cc-core cc) spine))
+
+(define (cc-args [cc CC] [spine Int]) (Vec Int)
+  (let (([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([a Int] spine))
+        (if (< a 0)
+          0
+          (let (([n Int] (cc-head cc a)))
+            (begin
+              (vec-push! out (cc-expr cc n))
+              (loop (cc-tail cc a))))))
+      out)))
+
+(define (cc-expr [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([op Int] (p-op c node)))
+      (cond
+        ((= op 0) (irq_llvm_const_i64 (. cc cc-ctx) (p-a c node)))
+        ((= op 1) (irq_llvm_const_i1 (. cc cc-ctx) (p-a c node)))
+        ((= op 2) (irq_llvm_const_string (. cc cc-mod)
+            (cc-unquote cc (node-text (cc-arena cc) (p-a c node)))))
+        ((= op 3) (cc-const cc 0))
+        ((= op 4) (cc-var cc (p-a c node)))
+        ((= op 5) (cc-const cc 0))
+        ((= op 6) (cc-app cc node))
+        ((= op 7) (cc-prim cc node))
+        ((= op 8) (cc-if cc node))
+        ((= op 9) (cc-seq cc (p-a c node)))
+        ((= op 10) (cc-let cc node))
+        ((= op 13) (cc-ctor cc node))
+        ((= op 14) (cc-elim cc node))
+        ((= op 15) (cc-field cc node))
+        ((= op 16) (cc-setfield cc node))
+        ((= op 17) (cc-coerce cc node))
+        ((= op 24) (cc-loop cc node))
+        ((= op 25) (cc-recur cc node))
+        (else (cc-const cc 0))))))
+
+(define (cc-seq [cc CC] [spine Int]) Int
+  (if (< spine 0)
+    (cc-const cc 0)
+    (let (([v Int] (cc-expr cc (cc-head cc spine)))
+        ([rest Int] (cc-tail cc spine)))
+      (if (< rest 0) v (cc-seq cc rest)))))
+
+;;; `if`: evaluate both arms into a result slot, then load the join.
+(define (cc-if [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc))
+      ([ctx Int] (. cc cc-ctx))
+      ([b Int] (. cc cc-b))
+      ([fn Int] (. cc cc-fn)))
+    (let (([cond-v Int] (cc-expr cc (p-a c node)))
+        ([ty Int] (cc-ty cc node)))
+      (let (([slot Int] (irq_llvm_alloca b (cc-llvm-ty cc ty)))
+          ([then-bb Int] (irq_llvm_append_block ctx fn "if.then"))
+          ([else-bb Int] (irq_llvm_append_block ctx fn "if.else"))
+          ([join-bb Int] (irq_llvm_append_block ctx fn "if.join")))
+        (begin
+          (irq_llvm_cond_br b cond-v then-bb else-bb)
+          (irq_llvm_position_end b then-bb)
+          (let (([tv Int] (cc-expr cc (p-b c node))))
+            (begin
+              (if (= (cc-term cc) 0)
+                (begin
+                  (irq_llvm_store b tv slot)
+                  (irq_llvm_br b join-bb) 0)
+                0)
+              0))
+          (irq_llvm_position_end b else-bb)
+          (let (([ev Int] (cc-expr cc (p-c c node))))
+            (begin
+              (if (= (cc-term cc) 0)
+                (begin
+                  (irq_llvm_store b ev slot)
+                  (irq_llvm_br b join-bb) 0)
+                0)
+              0))
+          (irq_llvm_position_end b join-bb)
+          (irq_llvm_load b (cc-llvm-ty cc ty) slot))))))
+
+(define (cc-let [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([spine Int] (p-a c node)))
+      (begin
+        (let loop (([a Int] spine))
+          (if (< a 0)
+            0
+            (let (([bnode Int] (p-a c a)))
+              (let (([v Int] (cc-expr cc (p-b c bnode))))
+                (begin
+                  (cc-var-set cc (p-a c bnode) v)
+                  (loop (p-b c a)))))))
+        (cc-expr cc (p-b c node))))))
+
+;;; `(Ctor args...)`: tagged record for sums, plain record for products.
+(define (cc-ctor [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc))
+      ([g Globals] (cc-globals cc)))
+    (let (([cid Int] (p-a c node))
+        ([ty Int] (cc-ty cc node)))
+      (let (([n Int] (vec-at (. g ct-nfields) cid))
+          ([sum Int] (cc-is-sum cc ty)))
+        (let (([h Int] (cc-record-new cc (if (= sum 1) (+ 1 n) n))))
+          (begin
+            (if (= sum 1)
+              (begin (cc-record-set cc h 0 (cc-const cc (vec-at (. g ct-ord) cid))) 0)
+              0)
+            (let loop (([a Int] (p-b c node)) ([k Int] 0))
+              (if (< a 0)
+                0
+                (if (>= k n)
+                  0
+                  (let (([vn Int] (cc-head cc a)))
+                    (let (([v Int] (cc-expr cc vn)))
+                      (begin
+                        (cc-record-set cc h (cc-slot cc ty k)
+                          (cc-conv cc v (cc-repr cc (cc-ty cc vn)) 0))
+                        (loop (cc-tail cc a) (+ k 1))))))))
+            h))))))
+
+(define (cc-field [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([recv Int] (p-a c node))
+        ([k Int] (p-b c node)))
+      (let (([h Int] (cc-expr cc recv)))
+        (let (([raw Int] (cc-record-get cc h (cc-slot cc (cc-ty cc recv) k))))
+          (cc-conv cc raw 0 (cc-repr cc (cc-ty cc node))))))))
+
+(define (cc-setfield [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([recv Int] (p-a c node))
+        ([k Int] (p-b c node))
+        ([vn Int] (p-c c node)))
+      (let (([h Int] (cc-expr cc recv))
+          ([v Int] (cc-expr cc vn)))
+        (begin
+          (cc-record-set cc h (cc-slot cc (cc-ty cc recv) k)
+            (cc-conv cc v (cc-repr cc (cc-ty cc vn)) 0))
+          (cc-const cc 0))))))
+
+(define (cc-coerce [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([v Int] (cc-expr cc (p-a c node))))
+      (cc-conv cc v (cc-repr cc (cc-ty cc (p-a c node)))
+        (cc-repr cc (p-b c node))))))
+
+;;; `elim` on products: bind the payload and run the single clause.
+;;; `elim` on sums: dispatch on the tag, stash the branch result in a slot.
+(define (cc-elim [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([scrut Int] (p-a c node)))
+      (let (([h Int] (cc-expr cc scrut))
+          ([sty Int] (cc-ty cc scrut)))
+        (if (= (cc-is-sum cc sty) 1)
+          (cc-elim-sum cc node h sty)
+          (cc-elim-one cc node h sty 0))))))
+
+(define (cc-bind-fields [cc CC] [h Int] [clause Int] [base Int]) Int
+  (let (([c Core] (cc-core cc))
+      ([g Globals] (cc-globals cc)))
+    (let (([cid Int] (p-a c clause)))
+      (let (([n Int] (vec-at (. g ct-nfields) cid)))
+        (let loop (([vs Int] (p-b c clause)) ([k Int] 0))
+          (if (< vs 0)
+            0
+            (if (>= k n)
+              0
+              (let (([v Int] (p-a c vs))
+                  ([raw Int] (cc-record-get cc h (+ base k))))
+                (begin
+                  (cc-var-set cc v (cc-conv cc raw 0 (cc-repr cc (var-ty (. cc cc-p) v))))
+                  (loop (p-b c vs) (+ k 1)))))))))))
+
+(define (cc-clause-body [cc CC] [clause Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (cc-seq cc (p-c c clause))))
+
+(define (cc-elim-one [cc CC] [node Int] [h Int] [sty Int] [base Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([clause Int] (p-a c (p-b c node))))
+      (begin
+        (cc-bind-fields cc h clause base)
+        (cc-clause-body cc clause)))))
+
+(define (cc-elim-sum [cc CC] [node Int] [h Int] [sty Int]) Int
+  (let (([c Core] (cc-core cc))
+      ([ctx Int] (. cc cc-ctx))
+      ([b Int] (. cc cc-b))
+      ([fn Int] (. cc cc-fn))
+      ([ty Int] (cc-ty cc node))
+      ([tag Int] (cc-record-get cc h 0)))
+    (let (([slot Int] (irq_llvm_alloca b (cc-llvm-ty cc ty)))
+        ([join Int] (irq_llvm_append_block ctx fn "elim.join")))
+      (begin
+        (cc-elim-chain cc (p-b c node) tag h slot join)
+        (irq_llvm_position_end b join)
+        (irq_llvm_load b (cc-llvm-ty cc ty) slot)))))
+
+(define (cc-elim-chain [cc CC] [clauses Int] [tag Int] [h Int] [slot Int] [join Int]) Int
+  (if (< clauses 0)
+    (begin
+      (irq_llvm_br (. cc cc-b) join)
+      0)
+    (let (([c Core] (cc-core cc))
+        ([g Globals] (cc-globals cc))
+        ([ctx Int] (. cc cc-ctx))
+        ([b Int] (. cc cc-b))
+        ([fn Int] (. cc cc-fn)))
+      (let (([clause Int] (p-a c clauses))
+          ([rest Int] (p-b c clauses)))
+        (let (([cid Int] (p-a c clause)))
+          (if (< rest 0)
+            ;; last clause: unconditional, keep the current block
+            (begin
+              (cc-bind-fields cc h clause 1)
+              (let (([v Int] (cc-clause-body cc clause)))
+                (begin
+                  (if (= (cc-term cc) 0)
+                    (begin (irq_llvm_store b v slot) (irq_llvm_br b join) 0)
+                    0)
+                  0)))
+            (let (([then-bb Int] (irq_llvm_append_block ctx fn "elim.then"))
+                ([else-bb Int] (irq_llvm_append_block ctx fn "elim.else"))
+                ([test Int] (irq_llvm_icmp b 0 tag (cc-const cc (vec-at (. g ct-ord) cid)))))
+              (begin
+                (irq_llvm_cond_br b test then-bb else-bb)
+                (irq_llvm_position_end b then-bb)
+                (cc-bind-fields cc h clause 1)
+                (let (([v Int] (cc-clause-body cc clause)))
+                  (begin
+                    (if (= (cc-term cc) 0)
+                      (begin (irq_llvm_store b v slot) (irq_llvm_br b join) 0)
+                      0)
+                    0))
+                (irq_llvm_position_end b else-bb)
+                (cc-elim-chain cc rest tag h slot join)))))))))
+
+;;; `let loop` — real CFG loop with one phi per loop variable.
+(define (cc-loop [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc))
+      ([ctx Int] (. cc cc-ctx))
+      ([b Int] (. cc cc-b))
+      ([fn Int] (. cc cc-fn))
+      ([pre Int] (cc-block cc)))
+    (let (([loop-bb Int] (irq_llvm_append_block ctx fn "loop"))
+        ([params (Vec Int)] (vec-new))
+        ([inits (Vec Int)] (vec-new))
+        ([tys (Vec Int)] (vec-new)))
+      (begin
+        ;; collect loop variables and evaluate the initial values
+        (let loop (([ps Int] (p-a c node)) ([is Int] (p-b c node)))
+          (if (< ps 0)
+            0
+            (begin
+              (vec-push! params (p-a c ps))
+              (vec-push! inits (cc-expr cc (p-a c is)))
+              (vec-push! tys (var-ty (. cc cc-p) (p-a c ps)))
+              (loop (p-b c ps) (p-b c is)))))
+        (irq_llvm_br b loop-bb)
+        (irq_llvm_position_end b loop-bb)
+        (let (([phis (Vec Int)] (vec-new)))
+          (let (([lc CC] (cc-push-loop cc (p-d c node) loop-bb phis tys)))
+            (begin
+              (let loop2 (([k Int] 0))
+                (if (>= k (vec-len params))
+                  0
+                  (let (([phi Int] (irq_llvm_phi b (cc-llvm-ty cc (vec-at tys k)))))
+                    (begin
+                      (irq_llvm_phi_add phi (vec-at inits k) pre)
+                      (vec-push! phis phi)
+                      (cc-var-set lc (vec-at params k) phi)
+                      (loop2 (+ k 1))))))
+              (cc-expr lc (p-c c node)))))))))
+
+;;; `(recur args...)` — branch back to the enclosing loop after filling phis.
+(define (cc-recur [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([idx Int] (cc-find-loop cc (p-b c node)))
+        ([cur Int] (cc-block cc)))
+      (if (< idx 0)
+        (cc-const cc 0)
+        (let (([phis Int] (vec-at (. cc loop-phis) idx))
+            ([tys (Vec Int)] (vec-at (. cc loop-tys) idx)))
+          (begin
+            (let loop (([a Int] (p-a c node)) ([k Int] 0))
+              (if (< a 0)
+                0
+                (if (>= k (vec-len tys))
+                  0
+                  (let (([phi Int] (vec-at phis k))
+                      ([vn Int] (cc-head cc a)))
+                    (let (([v Int] (cc-expr cc vn)))
+                      (begin
+                        (irq_llvm_phi_add phi
+                          (cc-conv cc v (cc-repr cc (cc-ty cc vn))
+                            (cc-repr cc (vec-at tys k)))
+                          cur)
+                        (loop (cc-tail cc a) (+ k 1))))))))
+            (irq_llvm_br (. cc cc-b) (vec-at (. cc loop-bbs) idx))
+            (cc-const cc 0)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Calls and primitives
+;;; ---------------------------------------------------------------------------
+
+;;; `(f args...)` on a known global: evaluate and convert to each ABI repr.
+(define (cc-app [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([callee Int] (p-a c node)))
+      (if (not (= (p-op c callee) 5))
+        (cc-const cc 0)
+        (let (([gid Int] (p-a c callee))
+            ([g Globals] (cc-globals cc)))
+          (let (([fty Int] (vec-at (. cc h-ftys) gid))
+              ([cfty Int] (vec-at (. g gl-fty) gid))
+              ([tt Types] (cc-types cc)))
+            (if (< cfty 0)
+              (cc-const cc 0)
+              (let (([n Int] (- (ty-arity tt cfty) 1))
+                  ([vals (Vec Int)] (vec-new))
+                  ([cur Int] (cc-block cc)))
+                (begin
+                  (let loop (([a Int] (p-b c node)) ([k Int] 0))
+                    (if (< a 0)
+                      0
+                      (if (>= k n)
+                        0
+                        (let (([vn Int] (cc-head cc a)))
+                          (let (([v Int] (cc-expr cc vn)))
+                            (begin
+                              (vec-push! vals
+                                (cc-conv cc v (cc-repr cc (cc-ty cc vn))
+                                  (cc-repr cc (ty-arg tt cfty k))))
+                              (loop (cc-tail cc a) (+ k 1))))))))
+                  (irq_llvm_arg_reset)
+                  (let loop2 (([k Int] 0))
+                    (if (>= k (vec-len vals))
+                      0
+                      (begin (irq_llvm_arg_add (vec-at vals k)) (loop2 (+ k 1)))))
+                  (let (([raw Int] (irq_llvm_call (. cc cc-b) fty
+                          (vec-at (. cc h-handles) gid)))
+                      ([rr Int] (cc-repr cc (cc-fn-ret-ty cc cfty))))
+                    (if (= rr 3)
+                      (cc-const cc 0)
+                      (cc-conv cc raw rr (cc-repr cc (cc-ty cc node))))))))))))))
+
+;;; Inline arithmetic / comparison / logic (no runtime call).
+(define (cc-prim [cc CC] [node Int]) Int
+  (let (([c Core] (cc-core cc)))
+    (let (([pid Int] (p-a c node))
+        ([spine Int] (p-b c node))
+        ([b Int] (. cc cc-b)))
+      (cond
+        ((= pid 13) (irq_llvm_not b (cc-expr cc (cc-head cc spine))))
+        ((and (>= pid 5) (<= pid 10)) (cc-cmp cc pid spine))
+        ((and (>= pid 11) (<= pid 12)) (cc-logic cc pid spine))
+        ((and (>= pid 0) (<= pid 4)) (cc-arith cc pid spine))
+        (else (cc-prim-call cc node pid spine))))))
+
+(define (cc-arith [cc CC] [pid Int] [spine Int]) Int
+  (let (([l Int] (cc-expr cc (cc-head cc spine)))
+      ([r Int] (cc-expr cc (cc-head cc (cc-tail cc spine))))
+      ([b Int] (. cc cc-b)))
+    (cond
+      ((= pid 0) (irq_llvm_add b l r))
+      ((= pid 1) (irq_llvm_sub b l r))
+      ((= pid 2) (irq_llvm_mul b l r))
+      ((= pid 3) (irq_llvm_sdiv b l r))
+      (else (irq_llvm_srem b l r)))))
+
+(define (cc-cmp [cc CC] [pid Int] [spine Int]) Int
+  (let (([l Int] (cc-expr cc (cc-head cc spine)))
+      ([r Int] (cc-expr cc (cc-head cc (cc-tail cc spine))))
+      ([b Int] (. cc cc-b)))
+    (cond
+      ((= pid 5) (irq_llvm_icmp b 0 l r))
+      ((= pid 6) (irq_llvm_icmp b 1 l r))
+      ((= pid 7) (irq_llvm_icmp b 2 l r))
+      ((= pid 8) (irq_llvm_icmp b 3 l r))
+      ((= pid 9) (irq_llvm_icmp b 4 l r))
+      (else (irq_llvm_icmp b 5 l r)))))
+
+(define (cc-logic [cc CC] [pid Int] [spine Int]) Int
+  (let (([l Int] (cc-expr cc (cc-head cc spine)))
+      ([r Int] (cc-expr cc (cc-head cc (cc-tail cc spine))))
+      ([b Int] (. cc cc-b)))
+    (if (= pid 11) (irq_llvm_and b l r) (irq_llvm_or b l r))))
+
+(define (cc-prim-arg [pid Int] [k Int]) Int
+  (cond
+    ((= pid 53) 1)
+    ((or (= pid 20) (= pid 21) (= pid 25) (= pid 26)
+        (= pid 50) (= pid 51) (= pid 55) (= pid 64) (= pid 65)) 2)
+    ((or (= pid 22) (= pid 23) (= pid 24)) (if (= k 0) 2 0))
+    (else 0)))
+
+(define (cc-prim-ret [pid Int]) Int
+  (cond
+    ((or (= pid 20) (= pid 24) (= pid 30) (= pid 31) (= pid 63) (= pid 64) (= pid 67)) 2)
+    ((or (= pid 21) (= pid 26) (= pid 65)) 1)
+    ((and (>= pid 50) (<= pid 57)) 3)
+    ((or (= pid 41) (= pid 44) (= pid 45)) 3)
+    ((or (= pid 60) (= pid 61)) 3)
+    (else 0)))
+
+(define (cc-prim-name [pid Int]) String
+  (cond
+    ((= pid 20) "irq_str_concat")
+    ((= pid 21) "irq_str_eq")
+    ((= pid 22) "irq_str_len")
+    ((= pid 23) "irq_str_at")
+    ((= pid 24) "irq_str_sub")
+    ((= pid 25) "irq_str_find")
+    ((= pid 26) "irq_str_has")
+    ((= pid 30) "irq_int_to_str")
+    ((= pid 31) "irq_char_to_str")
+    ((= pid 40) "irq_vec_new")
+    ((= pid 41) "irq_vec_push")
+    ((= pid 42) "irq_vec_len")
+    ((= pid 43) "irq_vec_at")
+    ((= pid 44) "irq_vec_set")
+    ((= pid 45) "irq_vec_free")
+    ((= pid 50) "irq_print_str")
+    ((= pid 51) "irq_println")
+    ((= pid 52) "irq_print_int")
+    ((= pid 53) "irq_print_bool")
+    ((= pid 54) "irq_print_newline")
+    ((= pid 55) "irq_eprint_str")
+    ((= pid 56) "irq_eprint_int")
+    ((= pid 57) "irq_flush")
+    ((= pid 60) "irq_exit")
+    ((= pid 61) "irq_abort")
+    ((= pid 62) "irq_argc")
+    ((= pid 63) "irq_argv")
+    ((= pid 64) "irq_read_file")
+    ((= pid 65) "irq_write_file")
+    ((= pid 66) "irq_system")
+    ((= pid 67) "irq_getenv")
+    (else "")))
+
+;;; A runtime primitive call: convert each argument to its ABI repr.
+(define (cc-prim-call [cc CC] [node Int] [pid Int] [spine Int]) Int
+  (let (([c Core] (cc-core cc))
+      ([vals (Vec Int)] (vec-new))
+      ([name String] (cc-prim-name pid)))
+    (begin
+      (let loop (([a Int] spine) ([k Int] 0))
+        (if (< a 0)
+          0
+          (let (([vn Int] (cc-head cc a)))
+            (let (([v Int] (cc-expr cc vn)))
+              (begin
+                (vec-push! vals (cc-conv cc v (cc-repr cc (cc-ty cc vn)) (cc-prim-arg pid k)))
+                (loop (cc-tail cc a) (+ k 1)))))))
+      (let (([raw Int] (cc-rt-call-raw cc name vals))
+          ([rr Int] (cc-prim-ret pid)))
+        (if (= rr 3)
+          (cc-const cc 0)
+          (cc-conv cc raw rr (cc-repr cc (cc-ty cc node))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Module assembly
+;;; ---------------------------------------------------------------------------
+
+(define (cc-emit-body [cc CC] [gid Int]) Int
+  (let (([g Globals] (cc-globals cc))
+      ([ctx Int] (. cc cc-ctx))
+      ([fn Int] (vec-at (. cc h-handles) gid)))
+    (let (([entry Int] (irq_llvm_append_block ctx fn "entry")))
+      (let (([fc CC] (cc-set-fn cc fn)))
+        (begin
+          (irq_llvm_position_end (. cc cc-b) entry)
+          ;; bind the instance's parameters, then emit the body
+          (let loop (([vs Int] (vec-at (. g gl-pvars) gid)) ([k Int] 0))
+            (if (< vs 0)
+              0
+              (let (([v Int] (p-a (cc-core cc) vs))
+                  ([fty Int] (vec-at (. g gl-fty) gid))
+                  ([tt Types] (cc-types cc)))
+                (begin
+                  (cc-var-set fc v (irq_llvm_get_param fn k))
+                  (loop (p-b (cc-core cc) vs) (+ k 1))))))
+          (let (([res Int] (cc-expr fc (vec-at (. g gl-bodies) gid)))
+              ([fty Int] (vec-at (. g gl-fty) gid)))
+            (let (([rty Int] (cc-fn-ret-ty cc fty)))
+              (let (([rr Int] (cc-repr cc rty)))
+                (begin
+                  (if (= (cc-term fc) 1)
+                    0
+                    (if (= rr 3)
+                      (begin (irq_llvm_ret_void (. cc cc-b)) 0)
+                      (begin
+                        (irq_llvm_ret (. cc cc-b) (cc-conv fc res (cc-repr fc (cc-ty fc (vec-at (. g gl-bodies) gid))) rr))
+                        0)))
+                  0)))))))))
+
+(define (cc-emit-globals [cc CC]) Int
+  (let (([g Globals] (cc-globals cc)))
+    (let (([n Int] (vec-len (. g gl-names))))
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (begin
+            (if (= (vec-at (. g gl-kinds) i) 2)
+              (cc-emit-body cc i)
+              0)
+            (loop (+ i 1))))))))
+
+(define (cc-build [p Prog]) CC
+  (let (([cc CC] (cc-new p "selfhost")))
+    (let (([cc2 CC] (cc-with-runtime cc)))
+      (let (([cc3 CC] (cc-with-globals cc2)))
+        cc3))))
+
+(define (cc-with-runtime [cc CC]) CC
+  (begin
+    (cc-declare-runtime cc)
+    cc))
+
+(define (cc-with-globals [cc CC]) CC
+  (begin
+    (cc-declare-globals cc)
+    (cc-emit-globals cc)
+    cc))
+
+(define (cc-verify [cc CC]) Int
+  (if (= (irq_llvm_verify (. cc cc-mod)) 0)
+    (begin
+      (println "selfhost: emitted module does not verify")
+      (println (irq_llvm_print_module (. cc cc-mod)))
+      0)
+    1))
+
+(define (emit-llvm-core [p Prog]) String
+  (let (([cc CC] (cc-build p)))
+    (if (= (cc-verify cc) 0)
+      ""
+      (irq_llvm_print_module (. cc cc-mod)))))
+
+(define (emit-object-core [p Prog] [path String]) Int
+  (let (([cc CC] (cc-build p)))
+    (if (= (cc-verify cc) 0)
+      0
+      (irq_llvm_emit_object (. cc cc-mod) path))))

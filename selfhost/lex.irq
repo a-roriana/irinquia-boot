@@ -116,10 +116,14 @@
 
 ;;; Value of an integer token (sign and radix already normalised to `radix`).
 (define (int-value [src String] [start Int] [stop Int] [radix Int] [negative Int]) Int
-  (let loop (([j Int] start) ([acc Int] 0))
-    (if (or (>= j stop) (not (is-digit-radix (str-at src j) radix)))
-        (if (= negative 1) (- 0 acc) acc)
-        (loop (+ j 1) (+ (* acc radix) (digit-value (str-at src j)))))))
+  (let (([from Int] (if (and (= negative 1) (< start stop)
+                             (or (= (str-at src start) 43) (= (str-at src start) 45)))
+                         (+ start 1)
+                         start)))
+    (let loop (([j Int] from) ([acc Int] 0))
+      (if (or (>= j stop) (not (is-digit-radix (str-at src j) radix)))
+          (if (= negative 1) (- 0 acc) acc)
+          (loop (+ j 1) (+ (* acc radix) (digit-value (str-at src j))))))))
 
 (define (push-token [kinds (Vec Int)] [starts (Vec Int)] [stops (Vec Int)]
                     [values (Vec Int)] [kind Int] [start Int] [stop Int] [value Int]) Int
@@ -170,7 +174,10 @@
                       (push-token kinds starts stops values
                                   (cond ((= kind 1) 5) ((= kind 2) 6) (else 4))
                                   i stop
-                                  (if (= kind 1) (int-value src i stop 10 0) 0))
+                                  (if (= kind 1)
+                                      (int-value src i stop 10
+                                                 (if (and (< i stop) (= (str-at src i) 45)) 1 0))
+                                      0))
                       (loop stop)))))))))))
 
 ;;; `#`-prefixed tokens: block comments, `#;`, chars, bools, radix ints and

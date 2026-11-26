@@ -1,0 +1,509 @@
+;;; selfhost/core.irq — the typed Core IR narrow waist.
+;;;
+;;; `elab.irq` turns surface `Syntax` (the `sexp.irq` arena) into this IR; every
+;;; later pass (`codegen.irq` today, the substructural/region nanopasses of
+;;; `docs/compiler.md` §5 later) only ever looks at these nodes.  Two properties
+;;; make that possible:
+;;;
+;;;   * every node carries its **resolved type** (`p-ty`), so no pass has to
+;;;     re-guess a type or a coercion from surface syntax;
+;;;   * names are **resolved** to indices (`local` var ids, `global` ids,
+;;;     constructor/field/effect ids), so no pass has to look a name up again.
+;;;
+;;; Everything is stored in flat 64-bit slots (an "arena of tables"), the same
+;;; style `sexp.irq` uses: the compiler can then index tables with plain `Int`s
+;;; instead of modelling recursive ADTs.
+;;;
+;;; Type codes (see `docs/compiler.md` §3, pruned to the bootstrap subset):
+;;;
+;;;   0 Unit   1 Bool   2 Int   3 String   4 Float   5 Bot   6 Handle
+;;;   1000 + i        interned instance `i`: ADT / fn / Vec / Ref
+;;;   100000 + i      unsolved metavariable `i` (Rank-1 HM `?α`)
+;;;
+;;; `Handle` is the erased bootstrap type: any `Vec`, `Ref`, `dyn`, or
+;;; not-yet-retyped aggregate.  `elab` inserts an explicit `coerce` node whenever
+;;; a `Handle` flows into a `String`/`Int` slot, so codegen never guesses.
+
+;; ---------------------------------------------------------------------------
+;;; Type table
+;; ---------------------------------------------------------------------------
+
+(import sexp)
+
+(define-type Types
+  (Types
+    [in-kinds (Vec Int)]
+    [in-heads (Vec Int)]
+    [in-first (Vec Int)]
+    [in-args (Vec Int)]
+    [in-n (Vec Int)]
+    [mv-parent (Vec Int)]
+    [mv-ty (Vec Int)]))
+
+(define (new-types) Types
+  (Types (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
+
+(define (ty-instance [i Int]) Int (+ 1000 i))
+(define (ty-mvar [i Int]) Int (+ 100000 i))
+
+(define (ty-is-instance [ty Int]) Int
+  (if (and (>= ty 1000) (< ty 100000)) 1 0))
+
+(define (ty-is-mvar [ty Int]) Int (if (>= ty 100000) 1 0))
+
+(define (ty-index [ty Int]) Int (- ty 1000))
+
+;;; `kind` is 0 = ADT instance, 1 = fn, 2 = Vec, 3 = Ref.
+(define (ty-new [tt Types] [kind Int] [head Int] [args (Vec Int)]) Int
+  (let (([first Int] (vec-len (. tt in-args)))
+      ([n Int] (vec-len args)))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (begin
+            (vec-push! (. tt in-args) (vec-at args i))
+            (loop (+ i 1)))))
+      (vec-push! (. tt in-kinds) kind)
+      (vec-push! (. tt in-heads) head)
+      (vec-push! (. tt in-first) first)
+      (vec-push! (. tt in-n) n)
+      (ty-instance (- (vec-len (. tt in-kinds)) 1)))))
+
+(define (ty-kind [tt Types] [ty Int]) Int (vec-at (. tt in-kinds) (ty-index ty)))
+(define (ty-head [tt Types] [ty Int]) Int (vec-at (. tt in-heads) (ty-index ty)))
+(define (ty-arity [tt Types] [ty Int]) Int
+  (vec-at (. tt in-n) (ty-index ty)))
+(define (ty-arg [tt Types] [ty Int] [k Int]) Int
+  (vec-at (. tt in-args) (+ (vec-at (. tt in-first) (ty-index ty)) k)))
+
+;;; Metavariables: `mv-ty` holds -1 while unsolved.
+(define (mvar-fresh [tt Types]) Int
+  (begin
+    (vec-push! (. tt mv-parent) (vec-len (. tt mv-parent)))
+    (vec-push! (. tt mv-ty) -1)
+    (ty-mvar (- (vec-len (. tt mv-parent)) 1))))
+
+(define (mvar-root [tt Types] [mv Int]) Int
+  (let (([i Int] (- mv 100000))
+      ([p Int] (vec-at (. tt mv-parent) (- mv 100000))))
+    (if (= p i)
+      mv
+      (let (([r Int] (mvar-root tt (ty-mvar p))))
+        (begin (vec-set! (. tt mv-parent) i (- r 100000)) r)))))
+
+(define (ty-solved [tt Types] [ty Int]) Int
+  (if (= (ty-is-mvar ty) 1)
+    (let (([r Int] (mvar-root tt ty)))
+      (let (([bound Int] (vec-at (. tt mv-ty) (- r 100000))))
+        (if (< bound 0) r (ty-solved tt bound))))
+    ty))
+
+(define (ty-bind [tt Types] [mv Int] [ty Int]) Int
+  (let (([r Int] (mvar-root tt mv)))
+    (begin (vec-set! (. tt mv-ty) (- r 100000) ty) 0)))
+
+;;; The codegen-facing shape of a resolved type:
+;;;   0 Int (i64)  1 Bool (i1)  2 String (ptr)  3 Unit (void)  4 Handle (i64)
+(define (ty-repr [tt Types] [ty Int]) Int
+  (let (([t Int] (ty-solved tt ty)))
+    (cond
+      ((= t 0) 3)   ; Unit  -> void
+      ((= t 1) 1)   ; Bool  -> i1
+      ((= t 2) 0)   ; Int   -> i64
+      ((= t 3) 2)   ; String-> ptr
+      ((= t 4) 0)   ; Float -> i64 (unused for now)
+      ((= t 5) 4)   ; Bot   -> handle-shaped dummy
+      ((= t 6) 4)   ; Handle-> i64
+      ((= (ty-is-instance t) 1) 4)
+      (else 4))))
+
+;; ---------------------------------------------------------------------------
+;;; Core nodes
+;; ---------------------------------------------------------------------------
+;;;
+;;; op   meaning                        a            b           c          d
+;;;  0   int literal                    value
+;;;  1   bool literal                   value
+;;;  2   string literal                 arena node (raw source text)
+;;;  3   unit
+;;;  4   local variable                 var id
+;;;  5   global function / extern ref   global id
+;;;  6   application                    callee       args list
+;;;  7   primitive                      prim id      args list
+;;;  8   if                             cond         then        else
+;;;  9   begin                          expr list
+;;; 10   let                            binding list body
+;;; 11   letrec                         fn binding list   body
+;;; 12   lambda                         param list   body        lifted global
+;;; 13   constructor application        ctor id      args list
+;;; 14   elim                           scrutinee    clause list
+;;; 15   field projection               record       field index
+;;; 16   field assignment               record       field index   value
+;;; 17   coercion                       expr         target type
+;;; 18   with-alg                       algebra id   body
+;;; 19   perform effect                 effect id    args list      k var   body
+;;; 20   continue                       k local      selector       args list
+;;; 21   ref allocation                 initial value
+;;; 22   ref read                       cell
+;;; 23   ref write                      cell         value
+;;; 24   named-let loop                 param vars   init list   body list  loop id
+;;; 25   loop back-edge                 args list    loop id
+;;;
+;;; Helper node kinds (never evaluated):
+;;; 30 list cell (a = item, b = next)   40 let binding (a = var, b = init)
+;;; 41 letrec binding (a = var, b = lambda)   42 lambda param (a = var)
+;;; 43 elim clause (a = ctor id, b = var list, c = body list)
+
+(define-type Core
+  (Core
+    [p-op (Vec Int)]
+    [p-a (Vec Int)]
+    [p-b (Vec Int)]
+    [p-c (Vec Int)]
+    [p-d (Vec Int)]
+    [p-ty (Vec Int)]))
+
+(define (new-core) Core
+  (Core (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
+
+(define (p-n [c Core]) Int (vec-len (. c p-op)))
+(define (p-op [c Core] [i Int]) Int (vec-at (. c p-op) i))
+(define (p-a [c Core] [i Int]) Int (vec-at (. c p-a) i))
+(define (p-b [c Core] [i Int]) Int (vec-at (. c p-b) i))
+(define (p-c [c Core] [i Int]) Int (vec-at (. c p-c) i))
+(define (p-d [c Core] [i Int]) Int (vec-at (. c p-d) i))
+(define (p-ty [c Core] [i Int]) Int (vec-at (. c p-ty) i))
+
+(define (p-set-a [c Core] [i Int] [v Int]) Int
+  (begin (vec-set! (. c p-a) i v) 0))
+(define (p-set-b [c Core] [i Int] [v Int]) Int
+  (begin (vec-set! (. c p-b) i v) 0))
+(define (p-set-c [c Core] [i Int] [v Int]) Int
+  (begin (vec-set! (. c p-c) i v) 0))
+(define (p-set-d [c Core] [i Int] [v Int]) Int
+  (begin (vec-set! (. c p-d) i v) 0))
+(define (p-set-ty [c Core] [i Int] [v Int]) Int
+  (begin (vec-set! (. c p-ty) i v) 0))
+
+(define (mk [c Core] [op Int] [a Int] [b Int] [cc Int] [d Int] [ty Int]) Int
+  (begin
+    (vec-push! (. c p-op) op)
+    (vec-push! (. c p-a) a)
+    (vec-push! (. c p-b) b)
+    (vec-push! (. c p-c) cc)
+    (vec-push! (. c p-d) d)
+    (vec-push! (. c p-ty) ty)
+    (- (vec-len (. c p-op)) 1)))
+
+(define (mk0 [c Core] [op Int] [ty Int]) Int (mk c op -1 -1 -1 -1 ty))
+
+(define (mk1 [c Core] [op Int] [a Int] [ty Int]) Int (mk c op a -1 -1 -1 ty))
+
+;;; Child lists are singly linked spines, so a node can be shared freely.
+(define (list-new [c Core] [item Int] [next Int]) Int (mk c 30 item next -1 -1 0))
+
+(define (list-push [c Core] [head Int] [item Int]) Int
+  (if (< head 0)
+    (list-new c item -1)
+    (begin
+      (list-new c item head))))
+
+(define (list-length [c Core] [head Int]) Int
+  (let loop (([cur Int] head) ([n Int] 0))
+    (if (< cur 0) n (loop (p-b c cur) (+ n 1)))))
+
+;; ---------------------------------------------------------------------------
+;;; Globals: ADTs, constructors, functions, signatures, effects, algebras
+;; ---------------------------------------------------------------------------
+
+(define-type Globals
+  (Globals
+    ;; functions: kind 0 = template (surface body), 1 = extern, 2 = instance
+    [gl-names (Vec Int)]
+    [gl-kinds (Vec Int)]
+    [gl-surf (Vec Int)]       ; surface form of a template
+    [gl-fty (Vec Int)]        ; fn type id (instance / extern)
+    [gl-bodies (Vec Int)]     ; Core body (instance), -1 otherwise
+    [gl-templates (Vec Int)]  ; instance -> template id
+    [gl-targs (Vec Int)]      ; instance -> type arguments (list spine)
+    [gl-insts (Vec Int)]      ; template -> instance list spine
+    [gl-pvars (Vec Int)]      ; instance -> parameter var ids (list spine)
+    ;; ADTs
+    [ad-names (Vec Int)]
+    [ad-tpnames (Vec Int)]    ; `#:forall` type parameter names (list spine)
+    [ad-ctors (Vec Int)]      ; constructor id list spine
+    ;; constructors
+    [ct-names (Vec Int)]
+    [ct-owner (Vec Int)]
+    [ct-ord (Vec Int)]
+    [ct-first (Vec Int)]
+    [ct-nfields (Vec Int)]
+    [ct-next (Vec Int)]
+    ;; constructor fields: name node + declared type AST node + resolved type
+    [fd-names (Vec Int)]
+    [fd-nodes (Vec Int)]
+    [fd-tys (Vec Int)]
+    ;; signatures and their effect operations
+    [sg-names (Vec Int)]
+    [ef-names (Vec Int)]
+    [ef-owner (Vec Int)]
+    [ef-nparams (Vec Int)]
+    [ef-params (Vec Int)]     ; param AST node list spine
+    [ef-ret (Vec Int)]        ; return AST node
+    ;; algebras: handler Core node per effect operation
+    [al-names (Vec Int)]
+    [al-sig (Vec Int)]
+    [al-hands (Vec Int)]      ; effect id -> handler Core node (list spine)
+    ;; top-level name resolution
+    [gv-names (Vec Int)]
+    [gv-kinds (Vec Int)]      ; 0 global, 1 constructor, 2 algebra
+    [gv-ids (Vec Int)]))
+
+(define (new-globals) Globals
+  (Globals
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new)))
+
+;; ---------------------------------------------------------------------------
+;;; Diagnostics (`Diag` of `docs/compiler.md` §3, pruned: no severity levels)
+;; ---------------------------------------------------------------------------
+
+(define-type Diags
+  (Diags
+    [dg-at (Vec Int)]
+    [dg-msgs (Vec Int)]))
+
+(define (new-diags) Diags
+  (let (([at (Vec Int)] (vec-new)))
+    (let (([msgs (Vec Int)] (vec-new)))
+      (Diags at msgs))))
+
+
+
+;; ---------------------------------------------------------------------------
+;;; The whole compilation unit
+;; ---------------------------------------------------------------------------
+
+(define-type Prog
+  (Prog
+    [arena Arena]
+    [core Core]
+    [types Types]
+    [globals Globals]
+    [diags Diags]
+    ;; local variable table
+    [v-names (Vec Int)]
+    [v-tys (Vec Int)]
+    ;; scopes: flat stacks, one `v-scope` entry marks a scope boundary
+    [v-scopes (Vec Int)]
+    [p-decls (Vec Int)]
+    [p-loop-names (Vec Int)]
+    [p-loop-ids (Vec Int)]
+    [p-sp (Vec Int)]))       ; elaborated top-level bodies, in source order
+
+(define (new-prog [arena Arena]) Prog
+  (let (([v0 (Vec Int)] (vec-new))
+        ([v1 (Vec Int)] (vec-new))
+        ([v2 (Vec Int)] (vec-new))
+        ([v3 (Vec Int)] (vec-new))
+        ([v4 (Vec Int)] (vec-new))
+        ([v5 (Vec Int)] (vec-new))
+        ([v6 (Vec Int)] (vec-new)))
+    (begin
+      (vec-push! v6 0)
+      (Prog arena (new-core) (new-types) (new-globals) (new-diags)
+            v0 v1 v2 v3 v4 v5 v6))))
+
+(define (prog-mk [p Prog] [op Int] [a Int] [b Int] [c Int] [d Int] [ty Int]) Int
+  (mk (. p core) op a b c d ty))
+
+(define (prog-mk0 [p Prog] [op Int] [ty Int]) Int
+  (prog-mk p op -1 -1 -1 -1 ty))
+
+(define (prog-mk1 [p Prog] [op Int] [a Int] [ty Int]) Int
+  (prog-mk p op a -1 -1 -1 ty))
+
+;; ---------------------------------------------------------------------------
+;;; Core node constructors used by `elab`
+;; ---------------------------------------------------------------------------
+
+;; `(mk-lit-int p value)` is `core.mk0` with an operand; keep the names short.
+(define (c-int [p Prog] [value Int]) Int (prog-mk1 p 0 value 2))
+(define (c-bool [p Prog] [value Int]) Int (prog-mk1 p 1 value 1))
+(define (c-str [p Prog] [text-node Int]) Int (prog-mk1 p 2 text-node 3))
+(define (c-unit [p Prog]) Int (prog-mk0 p 3 0))
+(define (c-local [p Prog] [var Int] [ty Int]) Int (prog-mk1 p 4 var ty))
+(define (c-global [p Prog] [gid Int] [ty Int]) Int (prog-mk1 p 5 gid ty))
+(define (c-app [p Prog] [callee Int] [args Int] [ty Int]) Int
+  (prog-mk p 6 callee args -1 -1 ty))
+(define (c-prim [p Prog] [pid Int] [args Int] [ty Int]) Int
+  (prog-mk p 7 pid args -1 -1 ty))
+(define (c-if [p Prog] [cond Int] [then Int] [els Int] [ty Int]) Int
+  (prog-mk p 8 cond then els -1 ty))
+(define (c-seq [p Prog] [items Int] [ty Int]) Int
+  (prog-mk p 9 items -1 -1 -1 ty))
+(define (c-let [p Prog] [bindings Int] [body Int] [ty Int]) Int
+  (prog-mk p 10 bindings body -1 -1 ty))
+(define (c-letrec [p Prog] [bindings Int] [body Int] [ty Int]) Int
+  (prog-mk p 11 bindings body -1 -1 ty))
+(define (c-lam [p Prog] [params Int] [body Int] [ty Int]) Int
+  (prog-mk p 12 params body -1 -1 ty))
+(define (c-ctor [p Prog] [cid Int] [args Int] [ty Int]) Int
+  (prog-mk p 13 cid args -1 -1 ty))
+(define (c-elim [p Prog] [scrut Int] [clauses Int] [ty Int]) Int
+  (prog-mk p 14 scrut clauses -1 -1 ty))
+(define (c-field [p Prog] [recv Int] [fd Int] [ty Int]) Int
+  (prog-mk p 15 recv fd -1 -1 ty))
+(define (c-setfield [p Prog] [recv Int] [fd Int] [value Int] [ty Int]) Int
+  (prog-mk p 16 recv fd value -1 ty))
+(define (c-coerce [p Prog] [expr Int] [target Int] [ty Int]) Int
+  (prog-mk p 17 expr target -1 -1 ty))
+(define (c-withalg [p Prog] [alg Int] [body Int] [ty Int]) Int
+  (prog-mk p 18 alg body -1 -1 ty))
+(define (c-perform [p Prog] [ef Int] [args Int] [kvar Int] [body Int] [ty Int]) Int
+  (prog-mk p 19 ef args kvar body ty))
+(define (c-recur [p Prog] [args Int] [loop Int] [ty Int]) Int
+  (prog-mk p 25 args loop -1 -1 ty))
+(define (c-continue [p Prog] [k Int] [selector Int] [args Int] [ty Int]) Int
+  (prog-mk p 20 k selector args -1 ty))
+(define (c-refnew [p Prog] [init Int] [ty Int]) Int (prog-mk1 p 21 init ty))
+(define (c-refget [p Prog] [cell Int] [ty Int]) Int (prog-mk1 p 22 cell ty))
+(define (c-refset [p Prog] [cell Int] [value Int] [ty Int]) Int
+  (prog-mk p 23 cell value -1 -1 ty))
+
+;; helper nodes
+(define (c-binding [p Prog] [var Int] [init Int]) Int
+  (prog-mk p 40 var init -1 -1 0))
+(define (c-letrec-binding [p Prog] [var Int] [lam Int]) Int
+  (prog-mk p 41 var lam -1 -1 0))
+(define (c-param [p Prog] [var Int]) Int (prog-mk1 p 42 var 0))
+(define (c-clause [p Prog] [cid Int] [vars Int] [body Int]) Int
+  (prog-mk p 43 cid vars body -1 0))
+(define (c-list [p Prog] [item Int] [next Int]) Int
+  (prog-mk p 30 item next -1 -1 0))
+
+;;; Append `item` to a child-list spine (kept in source order).
+(define (c-list-append [p Prog] [head Int] [item Int]) Int
+  (if (< head 0)
+    (c-list p item -1)
+    (let loop (([cur Int] head))
+      (let (([next Int] (p-b (. p core) cur)))
+        (if (< next 0)
+          (begin (vec-set! (. (. p core) p-b) cur (c-list p item -1)) head)
+          (loop next))))))
+
+;;; Build a list spine out of a vector of node ids.
+(define (c-list-of [p Prog] [items (Vec Int)]) Int
+  (let loop (([i Int] (- (vec-len items) 1)) ([acc Int] -1))
+    (if (< i 0) acc (loop (- i 1) (c-list p (vec-at items i) acc)))))
+
+;; ---------------------------------------------------------------------------
+;;; Local variables and scopes
+;; ---------------------------------------------------------------------------
+
+(define (var-new [p Prog] [name Int] [ty Int]) Int
+  (begin
+    (vec-push! (. p v-names) name)
+    (vec-push! (. p v-tys) ty)
+    (- (vec-len (. p v-names)) 1)))
+
+(define (var-name [p Prog] [v Int]) Int
+  (if (or (< v 0) (>= v (vec-len (. p v-names))))
+    (begin
+      (println (str-concat "BAD VAR " (int->str v)))
+      (flush)
+      -1)
+    (vec-at (. p v-names) v)))
+(define (var-ty [p Prog] [v Int]) Int (vec-at (. p v-tys) v))
+
+;;; Scopes: `v-scopes` is an append-only stack of entries (`>= 0` var id,
+;;; `-1` scope boundary, `-2` closed, `<= -3` named-loop index).  `p-sp` is the
+;;; live top: pushes always append (and refresh `p-sp` when it is read), while
+;;; `scope-pop` only walks the live region down to its boundary — so closing an
+;;; inner scope can never eat an enclosing frame.
+(define (scope-push [p Prog]) Int
+  (begin
+    (vec-push! (. p v-scopes) -1)
+    (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
+    0))
+
+(define (scope-close [p Prog] [i Int]) Int
+  (begin (vec-set! (. p v-scopes) i -2) 0))
+
+(define (scope-pop [p Prog]) Int
+  (let (([n Int] (vec-at (. p p-sp) 0)))
+    (let loop (([i Int] (- n 1)))
+      (if (< i 0)
+        (begin (vec-set! (. p p-sp) 0 0) 0)
+        (let (([entry Int] (vec-at (. p v-scopes) i)))
+          (begin
+            (scope-close p i)
+            (if (= entry -1)
+              (begin (vec-set! (. p p-sp) 0 i) 0)
+              (loop (- i 1)))))))))
+
+;;; Bind `v` in the innermost scope (keeping the cursor at the live top).
+(define (scope-bind [p Prog] [v Int]) Int
+  (begin
+    (vec-push! (. p v-scopes) v)
+    (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
+    0))
+
+(define (scope-lookup [p Prog] [name Int]) Int
+  (let (([a Arena] (. p arena)))
+    (let (([n Int] (vec-at (. p p-sp) 0))
+          ([text String] (node-text a name)))
+      (let loop (([i Int] (- n 1)))
+        (if (< i 0)
+          ;; bootstrap fallback: newest variable with that name (scope
+          ;; bookkeeping is still being tightened, shadowing is by recency).
+          (newest-var p text)
+          (let (([entry Int] (vec-at (. p v-scopes) i)))
+            (if (< entry 0)
+              (loop (- i 1))
+              (if (str= (node-text a (var-name p entry)) text)
+                entry
+                (loop (- i 1))))))))))
+
+(define (newest-var [p Prog] [text String]) Int
+  (let (([a Arena] (. p arena))
+        ([m Int] (vec-len (. p v-names))))
+    (let loop (([i Int] (- m 1)))
+      (if (< i 0)
+        -1
+        (if (str= (node-text a (vec-at (. p v-names) i)) text)
+          i
+          (loop (- i 1)))))))
+
+;;; Named-`let` loops are scoped like variables; a live entry `<= -3` encodes
+;;; the loop index as `-3 - idx`.
+(define (loop-push [p Prog] [name Int] [id Int]) Int
+  (let (([idx Int] (vec-len (. p p-loop-names))))
+    (begin
+      (vec-push! (. p p-loop-names) name)
+      (vec-push! (. p p-loop-ids) id)
+      (vec-push! (. p v-scopes) -1)
+      (vec-push! (. p v-scopes) (- -3 idx))
+      (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
+      idx)))
+
+(define (loop-lookup [p Prog] [name Int]) Int
+  (let (([a Arena] (. p arena)))
+    (let (([n Int] (vec-at (. p p-sp) 0))
+          ([text String] (node-text a name)))
+      (let loop (([i Int] (- n 1)))
+        (if (< i 0)
+          -1
+          (let (([entry Int] (vec-at (. p v-scopes) i)))
+            (if (<= entry -3)
+              (let (([idx Int] (- -3 entry)))
+                (if (str= (node-text a (vec-at (. p p-loop-names) idx)) text)
+                  (vec-at (. p p-loop-ids) idx)
+                  (loop (- i 1))))
+              (loop (- i 1)))))))))
