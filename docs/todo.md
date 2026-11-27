@@ -28,7 +28,7 @@ Deferred design discussions and follow-up items that have **zero impact on curre
 
 ## 3. Documentation Sync (`docs/lang.md`)
 - Core outdated items (`fn`/`Fn`/`fn:ptr`, `lease`/`transit!`, `drop/auto`, `#:abi C`, `end-reg`, `Conn`/`ByteSource` examples) are synced.
-- Optional future summary additions in [`docs/lang.md`](./lang.md): `(alg ...)` / `(opaque ...)` / `(dyn Sig)`, erasable higher-rank `forall`, anonymous `(sig #:tail s ...)`, `#:where`, `#:mode`, and `set!` general places.
+- Optional future summary additions in [`docs/lang.md`](./lang.md): `(alg ...)` / `(opaque ...)` / `(dyn Sig)`, erasable higher-rank `forall`, anonymous `(sig #:tail s ...)`, `#:with`, `#:mode`, and `set!` general places.
 
 ---
 

@@ -1,0 +1,190 @@
+;;; selfhost/consts.irq — the compiler's named constant vocabulary.
+;;;
+;;; One module owns every raw numeric code that crosses a module boundary, so
+;;; no pass has to remember what `13` or `100000` means:
+;;;
+;;;   `KIND-*`   `sexp.irq` node kinds
+;;;   `TY-*`     `Types` base codes plus the instance/metavariable namespaces
+;;;   `REPR-*`   codegen-facing representation tags (`core.ty-repr`)
+;;;   `OP-*`     Core IR opcodes plus the helper node kinds (see `core.irq`)
+;;;   `GV-*`     top-level name-resolution kinds (`gv-kinds`)
+;;;   `GL-*`     global declaration kinds (`gl-kinds`)
+;;;   `TYKIND-*` `Types` interning kinds (`ty-new` / `ty-kind`)
+;;;
+;;; Every entry is a top-level value `define`; `elab.irq` inlines such values
+;;; at each use site (`register-value-define` / `elab-value-define`), so a
+;;; constant costs nothing at run time.
+
+;;; ---------------------------------------------------------------------------
+;;; `sexp.irq` node kinds
+;;; ---------------------------------------------------------------------------
+
+(define KIND-SYM 0)        ; identifier
+(define KIND-INT 1)        ; integer literal
+(define KIND-FLOAT 2)      ; floating literal
+(define KIND-STR 3)        ; string literal
+(define KIND-BOOL 4)       ; `#t` / `#f`
+(define KIND-CHAR 5)       ; character literal
+(define KIND-LIST 6)       ; `(...)`
+(define KIND-BRACKET 7)    ; `[...]`
+
+;;; ---------------------------------------------------------------------------
+;;; `Types` base codes
+;;; ---------------------------------------------------------------------------
+
+(define TY-UNIT 0)
+(define TY-BOOL 1)
+(define TY-INT 2)
+(define TY-STRING 3)
+(define TY-FLOAT 4)
+(define TY-BOT 5)
+(define TY-HANDLE 6)
+
+;;; interned instance `i` (ADT / fn / Vec / Ref): `1000 + i`
+(define TY-INST-BASE 1000)
+;;; unsolved metavariable `i` (Rank-1 `?alpha`): `100000 + i`
+(define TY-MVAR-BASE 100000)
+
+;;; ---------------------------------------------------------------------------
+;;; Codegen representation tags (`core.ty-repr`)
+;;; ---------------------------------------------------------------------------
+
+(define REPR-I64 0)       ; `Int`
+(define REPR-I1 1)        ; `Bool`
+(define REPR-PTR 2)       ; `String`
+(define REPR-VOID 3)      ; `Unit`
+(define REPR-HANDLE 4)    ; `Bot`, `Handle`, and every interned instance
+
+;;; ---------------------------------------------------------------------------
+;;; Core IR opcodes (`core.irq` node table)
+;;; ---------------------------------------------------------------------------
+
+(define OP-INT 0)         ; integer literal            a = value
+(define OP-BOOL 1)        ; boolean literal             a = value
+(define OP-STR 2)         ; string literal              a = arena node
+(define OP-UNIT 3)        ; `()`
+(define OP-LOCAL 4)       ; local variable              a = var id
+(define OP-GLOBAL 5)      ; global function reference   a = global id
+(define OP-APP 6)         ; application                 a = callee, b = args
+(define OP-PRIM 7)        ; primitive application       a = prim id, b = args
+(define OP-IF 8)          ; conditional                 a/b/c = cond/then/else
+(define OP-SEQ 9)         ; `begin`                     a = item list
+(define OP-LET 10)        ; `let`                       a = bindings, b = body
+(define OP-LETREC 11)     ; `letrec`                    a = bindings, b = body
+(define OP-LAMBDA 12)     ; lambda                      a = params, b = body
+(define OP-CTOR 13)       ; constructor application    a = ctor id, b = args
+(define OP-ELIM 14)       ; elimination                 a = scrutinee, b = clauses
+(define OP-FIELD 15)      ; field projection            a = record, b = slot
+(define OP-SETFIELD 16)   ; field assignment            a/b = record/slot, c = value
+(define OP-COERCE 17)     ; coercion                    a = expr, b = target type
+(define OP-WITHALG 18)    ; algebra scope               a = algebra id, b = body
+(define OP-PERFORM 19)    ; effect perform              a = effect id, b = args
+(define OP-CONTINUE 20)   ; continuation transfer       a = k, b = selector, c = args
+(define OP-REFNEW 21)     ; ref allocation              a = initial value
+(define OP-REFGET 22)     ; ref read                    a = cell
+(define OP-REFSET 23)     ; ref write                   a = cell, b = value
+(define OP-LOOP 24)       ; named-`let` loop            a = params, b = inits, c = body
+(define OP-RECUR 25)      ; loop back-edge              a = args, b = loop id
+
+;;; Helper node kinds (never evaluated):
+(define OP-LIST 30)              ; list cell              a = item, b = next
+(define OP-BINDING 40)           ; let binding            a = var, b = init
+(define OP-LETREC-BINDING 41)    ; letrec binding         a = var, b = lambda
+(define OP-PARAM 42)             ; lambda parameter       a = var
+(define OP-CLAUSE 43)            ; elim clause            a = ctor, b = vars, c = body
+
+;;; ---------------------------------------------------------------------------
+;;; Top-level name resolution (`gv-kinds`)
+;;; ---------------------------------------------------------------------------
+
+(define GV-FUN 0)         ; global function (template or extern)
+(define GV-CTOR 1)        ; constructor
+(define GV-ALG 2)         ; algebra
+(define GV-EFFECT 3)      ; effect operation
+(define GV-VALUE 4)       ; top-level constant (`define` value)
+
+;;; ---------------------------------------------------------------------------
+;;; Global declarations (`gl-kinds`)
+;;; ---------------------------------------------------------------------------
+
+(define GL-TEMPLATE 0)    ; surface function template
+(define GL-EXTERN 1)      ; `extern #:abi C` declaration
+(define GL-INSTANCE 2)    ; monomorphic instance (has a Core body)
+(define GL-VALUE 3)       ; top-level constant (elaborated on demand)
+
+;;; ---------------------------------------------------------------------------
+;;; `Types` interning kinds (`ty-new` / `ty-kind`)
+;;; ---------------------------------------------------------------------------
+
+(define TYKIND-ADT 0)     ; ADT instance
+(define TYKIND-FN 1)      ; function type
+(define TYKIND-VEC 2)     ; `Vec`
+(define TYKIND-REF 3)     ; `Ref` / `Box`
+
+;;; ---------------------------------------------------------------------------
+;;; Host primitive ids (`prim.irq`)
+;;; ---------------------------------------------------------------------------
+
+;;; arithmetic
+(define PRIM-ADD 0)
+(define PRIM-SUB 1)
+(define PRIM-MUL 2)
+(define PRIM-DIV 3)
+(define PRIM-REM 4)
+;;; comparison
+(define PRIM-EQ 5)
+(define PRIM-NE 6)
+(define PRIM-LT 7)
+(define PRIM-LE 8)
+(define PRIM-GT 9)
+(define PRIM-GE 10)
+;;; boolean
+(define PRIM-AND 11)
+(define PRIM-OR 12)
+(define PRIM-NOT 13)
+;;; strings
+(define PRIM-STR-CONCAT 20)
+(define PRIM-STR-EQ 21)
+(define PRIM-STR-LEN 22)
+(define PRIM-STR-AT 23)
+(define PRIM-STR-SUB 24)
+(define PRIM-STR-FIND 25)
+(define PRIM-STR-HAS 26)
+;;; conversion
+(define PRIM-INT-TO-STR 30)
+(define PRIM-CHAR-TO-STR 31)
+;;; vectors
+(define PRIM-VEC-NEW 40)
+(define PRIM-VEC-PUSH 41)
+(define PRIM-VEC-LEN 42)
+(define PRIM-VEC-AT 43)
+(define PRIM-VEC-SET 44)
+(define PRIM-VEC-FREE 45)
+;;; output
+(define PRIM-PRINT 50)
+(define PRIM-PRINTLN 51)
+(define PRIM-PRINT-INT 52)
+(define PRIM-PRINT-BOOL 53)
+(define PRIM-PRINT-NEWLINE 54)
+(define PRIM-EPRINT 55)
+(define PRIM-EPRINT-INT 56)
+(define PRIM-FLUSH 57)
+;;; process and environment
+(define PRIM-EXIT 60)
+(define PRIM-ABORT 61)
+(define PRIM-ARGC 62)
+(define PRIM-ARGV 63)
+(define PRIM-READ-FILE 64)
+(define PRIM-WRITE-FILE 65)
+(define PRIM-SYSTEM 66)
+(define PRIM-GETENV 67)
+
+;;; ---------------------------------------------------------------------------
+;;; Primitive emission kinds (`prim.irq`: how `codegen_core.irq` lowers a prim)
+;;; ---------------------------------------------------------------------------
+
+(define PRIMK-ARITH 0)    ; inline `add`/`sub`/`mul`/`sdiv`/`srem`
+(define PRIMK-CMP 1)      ; inline `icmp`
+(define PRIMK-LOGIC 2)    ; inline `and`/`or`
+(define PRIMK-NOT 3)      ; inline `not`
+(define PRIMK-CALL 4)     ; call the C runtime (`irq_*`)

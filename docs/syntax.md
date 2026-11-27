@@ -42,7 +42,7 @@ Identifiers are sequences of Unicode alphanumeric characters and punctuation sym
 
 ### Keywords and Tags
 
-Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:where`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:unsafe`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 8 modality names (`zero`, `bor`, `aff`, `any`, `dep`, `deg`, `lin`, `rel`) use lowercase.
+Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:unsafe`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 8 modality names (`zero`, `bor`, `aff`, `any`, `dep`, `deg`, `lin`, `rel`) use lowercase.
 
 ### Literals
 
@@ -80,8 +80,8 @@ Function definitions allow optional rank-1 universal quantifications (`#:forall`
     (increment-counter) Unit
   (set-state (+ (get-state) 1)))
 
-;; 3. Parameterized / generic function with bounds and open row annotations
-(define #:forall ([T (Ord T) (Num T)]) #:row ((Logger))
+;; 3. Parameterized / generic function with pure #:forall quantifiers and open #:row capabilities
+(define #:forall (T) #:row ((Ord T) (Num T) (Logger))
     [(gcd-logged [a T] [b T]) T]
   (log "Computing gcd...")
   (let loop (([a T] (max a b)) ([b T] (min a b)))
@@ -96,9 +96,14 @@ Function definitions allow optional rank-1 universal quantifications (`#:forall`
   ...)
 
 (sort my-list #:ord (alg (Ord Int) (a b) (Ord:compare b a)) #:reverse #t)
+
+;; 5. First-class static algebra parameter (Signature used directly as a Kind)
+(define #:forall (T [A (Ord T)])
+    [(sort-with [ord A] [xs (List T)]) (List T)]
+  (with-alg (ord) (sort xs)))
 ```
 
-- **Type Inference & Native Completeness**: `irinquia` supports Rank-1 polymorphism together with higher-rank `forall` over **erasable quantifiers** (`Region`, `Modal`, and $u_0$ erased types, checked bidirectionally from explicit annotations). In Native mode, exported (`#:pub`) top-level `define` declarations specify complete explicit signatures (parameter/return types, `#:forall` bounds, and explicit `#:row` requirements) for stable module interfaces; module-private top-level `define`s, local `define` / `letrec` / `lambda` definitions, and GC Image mode may omit annotations and infer Rank-1 types, capability rows, modalities, regions, and `Type <: Unsized` kinds within a single module under the **Value Restriction** (only syntactic functions/values generalize; inferred `(Sig T)` entries in `Row` generalize identically to `[T (Sig T)]`). In Native mode, every expression must statically resolve either to a generalized Rank-1 scheme or to a concrete type: unsolved ambiguous type variables (`(Ord:compare (default) (default))`), unresolved `.` target types, unknown `Cont` states in `continue`, and ambiguous omitted `(ref:dyn ...)` or `(call/alg ...)` headers are static errors.
+- **Type Inference & Native Completeness**: `irinquia` supports Rank-1 polymorphism together with higher-rank `forall` over **erasable quantifiers** (`Region`, `Modal`, `SigRow`, and $u_0$ erased types, checked bidirectionally from explicit annotations). In Native mode, exported (`#:pub`) top-level `define` declarations specify complete explicit signatures (parameter/return types, `#:forall` quantifiers, and explicit `#:row` requirements) for stable module interfaces; module-private top-level `define`s, local `define` / `letrec` / `lambda` definitions, and GC Image mode may omit annotations and infer Rank-1 types, capability rows, modalities, regions, and `Type <: Unsized` kinds within a single module under the **Value Restriction** (only syntactic functions/values generalize, with required signatures generalized into `#:row`). In Native mode, every expression must statically resolve either to a generalized Rank-1 scheme or to a concrete type: unsolved ambiguous type variables (`(Ord:compare (default) (default))`), unresolved `.` target types, unknown `Cont` states in `continue`, and ambiguous omitted `(ref:dyn ...)` or `(call/alg ...)` headers are static errors.
 - **Value Keyword Arguments (`[#:kw Type]`, `[#:kw Type default]`)**: Required value kwargs omit the default expression; optional value kwargs evaluate `default` in the callee's body prologue when omitted at the call site. Rules: (1) `default` expressions may not consume preceding `lin`/`aff` parameters so both supplied and omitted branches enter the body with identical parameter modalities; (2) defaults on `define-sig` methods are fixed in the `define-sig` header; and (3) `define` functions carrying value `#:kw` parameters are wrapped explicitly in `(lambda ...)` when passed to higher-order `Fn` positions. Keyword parameters (`#:kw Type` and `#:kw #:row`) appear exclusively on named `define` and `define-sig` method headers.
 - **Row-Capability Keyword Arguments (`[#:kw #:row RowField]`)**: Capability kwargs merge into the function's `#:row`; `(f args... #:kw alg)` evaluates positional arguments in the outer `Row` first, then installs `alg` via a call-scoped `with-alg`.
 - **Single-Method Algebra Sugar (`SAM`)**: When a signature declares a single passive method, `define-alg`, `(alg ...)`, and inline `with-alg` signature blocks support two concise forms: an inline parameter list and body `(alg (Ord Int) (a b) (Ord:compare b a))`, or explicit function wrapping `(alg (Ord Int) #:fn rev-cmp)` / `(define-alg (Ord Int) #:as rev-ord #:fn rev-cmp)`. Passing a function at a signature position always uses one of these explicit algebra forms; if the signature includes `(#:type ...)` declarations, SAM requires those associated types to be unambiguously determined from the body, `#:fn` expression, or context.
@@ -170,19 +175,18 @@ All custom concrete types are Sum-of-Products (SOP) algebraic data types:
            (+ (. a y) (. b y)))))
 ```
 
-- `#:as` / `#:as-ty` (`#:as-type`) / `#:ambient` / `#:id` / `#:erasable`: On `define-alg` (0-arity static models and `#:partial` templates) and `with-alg` bindings, `#:as` binds an algebra value name (e.g., `asc-ord` / `desc-ord`) and keeps it out of the default `(Sig, Type*)` `Row` slot so named strategies can be exported or bound as ordinary values for explicit `with-alg` / `#:kw` / `#:from`, while `#:as-ty` / `#:as-type` (on `define-alg`) binds its distinct singleton type (e.g., `AscOrd`). `#:id id` tags the algebra with an explicit ID key (canonically scoped by its defining module path on `define-alg`, e.g., `std:ord:desc-ord`) so it installs under `(id, Sigma)` in `Row` and resolves via `(#:id id ...)` or `(call/alg #:id id ...)`. Adding `#:ambient` also inserts the algebra into the default `(Sig, Type*)` `Row` slot alongside `#:as` or `#:id` (unnamed 0-arity passive `define-alg` enters the ambient root `Row` automatically). Marking `#:erasable` on `define-alg` or `define` asserts zero runtime captures. On `define-alg`, `#:shadowable` marks an algebra as overridable at import time, and `#:shadow` explicitly replaces an existing conflicting `Row` key.
+- `#:as` / `#:as-ty` (`#:as-type`) / `#:ambient` / `#:id` / `#:erasable`: On `define-alg` (0-arity static models and `#:partial` templates) and `with-alg` bindings, `#:as` binds an algebra value name (e.g., `asc-ord` / `desc-ord`) and keeps it out of the default `(Sig, Type*)` `Row` slot so named strategies can be exported or bound as ordinary values for explicit `with-alg` / `#:kw` / `#:from`, while `#:as-ty` / `#:as-type` (on `define-alg`) binds its distinct singleton type (e.g., `AscOrd`). `#:id id` is strictly a **Row-installation / slot-key modifier** (on `with-alg` installations, `#:row` requirements, or root-`Row` installation of a `define-alg`—never part of an `(alg ...)` expression or `(opaque Sig)` type), automatically scoped to its defining/introducing module path (`cur-mod:id`) without creating a separate global namespace or `define-id` declaration. It installs the algebra under `(cur-mod:id, Sigma)` in `Row`; when active, its members resolve via `id:op` / `id:Assoc` namespace prefixes (as well as `(#:id id op ...)` and `(call/alg #:id id ...)`) through ordinary module prefix/suffix rules (`id`, `mod:id`, `alias:id`, `#:renaming`). Private/local `#:id` keys stay module-private, while `#:id` keys on `#:pub` declarations (`define-alg #:pub #:id ...` or `#:pub` function `#:row` entries) or `(export ...)` export alongside the module's normal symbols. Adding `#:ambient` also inserts the algebra into the default `(Sig, Type*)` `Row` slot alongside `#:as` or `#:id` (unnamed 0-arity passive `define-alg` enters the ambient root `Row` automatically). Marking `#:erasable` on `define-alg` or `define` asserts zero runtime captures. On `define-alg`, `#:shadowable` marks an algebra as overridable at import time, and `#:shadow` explicitly replaces an existing conflicting default `(Sig, Type*)` `Row` key.
 - `define-alg` vs. `(alg ...)` vs. `with-alg` vs. `(opaque ...)`: Top-level `define-alg` defines static concrete 0-arity models and `#:partial` functor templates. Parameterized functors and runtime-capturing factories are ordinary `define` functions constructing `(alg ...)` values and returning `(opaque SigExpr ...)` (marked `#:erasable` when capture-free), while `with-alg` activates any `#:erasable`, `(opaque ...)`, `(Ref r m (dyn SigExpr))` / `(Box (dyn SigExpr))`, or inline `(alg ...)` / `((SigName ...) ...)` block into `Row` (establishing a lexical prompt scope when `#:cont` is present).
 - **Capability Rows & Deterministic Resolution Rules**:
   1. **Automatic Row Inference & Type-Indexed Key Contraction**: Invoking operations from a signature $(\Sigma, \vec{\tau})$ adds a requirement to the enclosing capability row $\rho$. Multiple requirements merge ($\rho_1 \cup \rho_2$); identical type-indexed keys $(\Sigma, \tau_1, \dots, \tau_n)$ contract into a single Row slot with accumulated modality usage ($U_1 + U_2$), matching witness sharing across the signature header (distinct handlers over identical types use explicit `#:id` keys). Functions omitting `#:row` infer an open capability row $\langle \Sigma_1, \dots, \Sigma_k \mid \rho \rangle$.
-  2. **Exact Shapes & `#:id` Keys**: Standard Row entries are indexed strictly by exact first-order shape keys $(\Sigma, \tau_1, \dots, \tau_n)$ (including generic type parameters) with optional explicit witness type pinning `(SigName TypeArg* #:alg A)`. Polymorphic operations use method-level `#:forall` on the signature item, and derived instances are constructed explicitly via functors into `with-alg`. Explicit higher-rank **erasable** quantifiers (`(forall ([r (Region)] ...) SigBound)` over `Region`, `Modal`, or $u_0$ erased types) are permitted on `SigBound` constraints and checked bidirectionally. Separately, `#:id`-tagged entries are indexed by exact `(id, Sigma)` pairs.
-  3. **Intra-Level Shape Disjointness**: Within the same `with-alg` binding list (or a function's `#:row` declaration), any two entries for the same signature $\Sigma$ must have distinct shape keys $(\Sigma, \tau_1, \dots, \tau_n)$ modulo `#:where` equations (or distinct `(id, Sigma)` keys). Colliding keys are rejected immediately at the declaration.
-  4. **Lexical Innermost-Wins & Selective `dep` Suspension**: Across nested `with-alg` scopes, lookup resolves from innermost to outermost. When an inner algebra matches the same `(Sig, Type*)` (or `(id, Sigma)`) key as an outer entry, that outer entry is deprived to `dep` $(l_1, u_0)$ for the inner scope and restored on exit.
-  5. **Definition-Site Resolution & Forward Associated Types**: Generic bodies resolve signature operations statically at their definition site against their declared generic bounds. Associated type equations (`#:where`) act as **forward projections** from signature primary arguments to associated types; every signature method exposes enough primary structure or explicit `#:id` to determine its key arguments (unless pinned lexically by an enclosing `call/alg` header).
+  2. **Exact Shapes & Module-Scoped `#:id` Keys**: Standard Row entries are indexed strictly by exact first-order shape keys $(\Sigma, \tau_1, \dots, \tau_n)$ (including generic type parameters) with optional explicit witness type pinning `(SigName TypeArg* #:alg A)`. Polymorphic operations use method-level `#:forall` on the signature item, and derived instances are constructed explicitly via functors into `with-alg`. Explicit higher-rank **erasable** quantifiers (`(forall ([r (Region)] ...) SigKind)` over `Region`, `Modal`, `SigRow`, or $u_0$ erased types) are permitted on `Row` signature entries and `SigKind` classifiers and checked bidirectionally. Separately, `#:id`-tagged entries are indexed by `(canonical-mod:id, Sigma)` pairs using the ordinary module symbol/path namespace (so distinct modules never collide on identical bare `id` names).
+  3. **Intra-Level Shape Disjointness**: Within the same `with-alg` binding list (or a function's `#:row` declaration), any two entries for the same signature $\Sigma$ must have distinct shape keys $(\Sigma, \tau_1, \dots, \tau_n)$ modulo `#:with` equations (or distinct `(canonical-mod:id, Sigma)` keys). Colliding keys are rejected immediately at the declaration.
+  4. **Lexical Innermost-Wins & Selective `dep` Suspension**: Across nested `with-alg` scopes, lookup resolves from innermost to outermost. When an inner algebra matches the same `(Sig, Type*)` (or exact `(canonical-mod:id, Sigma)`) key as an outer entry, that outer entry is deprived to `dep` $(l_1, u_0)$ for the inner scope and restored on exit.
+  5. **Definition-Site Resolution & Acyclic Forward Associated Types**: Generic bodies resolve signature operations statically at their definition site against their declared `#:row` / `#:forall` signatures. Associated type refinements (`#:with ((Assoc TypeExpr)+)`) narrow the signature kind by **forward substitution** (not part of the `Row` lookup key): each refinement type `TypeExpr` may reference only types resolved in the enclosing scope or earlier entries in the same `#:with` clause (forbidding cyclic refinements). Every signature method exposes enough primary structure or explicit `#:id` to determine its key arguments (unless pinned lexically by an enclosing `call/alg` header). Ambiguous associated-type references across multiple `#:id` or algebra parameters are static errors and disambiguate explicitly via `id:Assoc` / `mod:id:Assoc` / `A:Assoc`.
   6. **Ambiguity Check**: At a function boundary, any unsolved type variable remaining in an inferred `Row` entry `(Sig ?T ...)` that does not appear in the function's parameter or return types (for example, `(Ord:compare (default) (default))`) is rejected statically, requiring an inline type annotation `(: expr Type)`.
   7. **Open Row Polymorphism, Lexical Capture & Explicit `#:row` Shadowing**:
      - **Open Row Default**: All functions, closures (`lambda` / `fn`), `define-sig` methods, `define` functors, and `with-alg` scopes are **open-row** ($\langle \dots \mid \rho \rangle$). Writing `#:row ((Sig1 ...) ...)` declares required capabilities with an implicit open tail `| rho` (writing `| rho` explicitly names that tail variable when shared across parameters).
      - **Lexical Resolution vs. Explicit `#:row` Shadowing**: An omitted capability requirement `(Sig T*)` resolves first against the enclosing lexical `Row` (inner `with-alg` $\to$ outer `with-alg` $\to$ module root `Row` from `import`), expanding the function's inferred `#:row` tail only when absent lexically. Conversely, listing `(Sig T*)` explicitly in a `define` or `lambda` header's `#:row` (or `[#:kw #:row (Sig T*)]`) introduces a formal caller-supplied capability parameter that **shadows** any matching entry in enclosing `with-alg` or module root scopes inside its body (so a closure or `(alg ...)` returned from `with-alg` that needs the caller's capability writes `#:row ((Sig T*))` explicitly).
-     - **Generic Bound Equivalence**: `[T (Sig T)]` in `#:forall` introduces generic parameter `T` together with `(Sig T)` in the function's open capability row.
 
 ### Unified Bipartite Signatures (`define-sig`)
 
@@ -232,11 +236,11 @@ A `define-sig` declares a **state-indexed substructural signature** governing al
   - `#:using (...)`, `#:excluding (...)`, `#:renaming ((old new) ...)`: Selectively includes, excludes, or renames imported symbols and algebras (matching symbol names, `#:id` keys, or `(SigName TypeExpr*)` shapes).
 - **Non-Transitive Import of Passive Algebras into the Root `Row`**: Surface modules automatically merge concrete 0-arity **passive** `define-alg` definitions that an imported module itself declares `#:pub` or explicitly re-exports via `(export ...)` (respecting `#:using` / `#:excluding` / `#:renaming`) into the importing module's ambient root `Row` when the algebra is unnamed, marked `#:ambient`, or tagged with `#:id`. Third-party algebras privately imported by that module stay private to it, and `#:as`-named `define-alg` (without `#:ambient`/`#:id`), active protocol algebras (`#:cont`), `#:partial` templates, and `define` functor factories export as ordinary symbols:
   - **Without `#:id`**: Installed into root `Row` under key `(Sig, Type*)`.
-  - **With `#:id`**: Installed under canonically path-qualified key `(id, Sigma)`.
-  - **Import-Time Collision Law**: Conflicts are checked strictly **when inserting into `Row`**. If a later `import` (or local `define-alg`) attempts to insert an already-present `(Sig, Type*)` or `(id, Sigma)` key, compilation rejects it immediately unless the prior entry/module (such as `std:prelude`) is marked `#:shadowable` or the incoming `import` / `define-alg` specifies `#:shadow`.
+  - **With `#:id`**: Installed under canonically path-qualified key `(cur-mod:id, Sigma)` in the module's normal symbol space (never colliding with identically named `#:id` keys from other modules).
+  - **Import-Time Collision Law**: Conflicts are checked strictly **when inserting into `Row`**. If a later `import` (or local `define-alg`) attempts to insert an already-present default `(Sig, Type*)` key, compilation rejects it immediately unless the prior entry/module (such as `std:prelude`) is marked `#:shadowable` or the incoming `import` / `define-alg` specifies `#:shadow` (two distinct modules' `#:id` keys carry different canonical module paths and therefore never collide on import).
 - **Lexical Prefix & Suffix Path Resolution**: Atomic definitions exclude `:`; paths with `:` resolve strictly lexically from bindings and imports:
   1. Local bindings take highest precedence; next, paths starting with an explicit `import #:as alias` (`alias:sym`) or root module path match that exact namespace prefix.
-  2. Unprefixed paths (`len`, `vec:len`, `Ord:compare`, `Color:Black`, `DbSession:tx-opening:started`) perform leaf-aligned suffix matching over public exports of explicitly `import`ed non-`#:qualified` modules (extending uniformly through `TypeName:VariantName`, `SigName:method`, and `SigName:StateId:action`).
+  2. Unprefixed paths (`len`, `vec:len`, `Ord:compare`, `Color:Black`, `DbSession:tx-opening:started`, `mod:id:op`, `mod:id:Assoc`) perform leaf-aligned suffix matching over public exports of explicitly `import`ed non-`#:qualified` modules and active `#:id` row entries (extending uniformly through `TypeName:VariantName`, `SigName:method`, `SigName:StateId:action`, and `#:id` algebra prefixes `id:op` / `id:Assoc`).
   3. Exactly **one** match succeeds; `0` matches report undefined identifier; $\ge 2$ matches report static ambiguity (requiring a longer prefix or `alias:`).
 
 ### Surface Abstractions
@@ -308,13 +312,13 @@ AnonSigExpr ::= "(" "sig" SigItem* ( "|" SigRowVar )? ")"
   - Across a `define`, `lambda`, or `define-sig` method header, omitted region positions share the implicit call-site entry region $\rho_{\text{call}}$ (`∀ (rho_call (Region))`), instantiated at each call site to the caller's region (with explicit `(&* ...)` narrowing outer arguments as needed; explicit `#:forall` region parameters distinguish multiple outer lifetimes).
   - In expressions, `(min-reg)` denotes the **innermost enclosing `let` or local borrow frame**: binding `(let ((p (.&! x))) body...)` allocates the borrow over `body...`, while an un-bound inline call borrow `(foo (.&! x))` scopes `(min-reg)` around the sub-call expression. To borrow into a wider enclosing scope across nested `let` frames, bind the borrow in that outer `let` or specify `#:reg (reg-of anchor)` explicitly via `(.& #:reg r ...)` / `(.&! #:reg r ...)`.
 - **Function Pointers (`(fn ...)`), Function/Closure Singletons, and `Fn` Signatures**:
-  - **Unique Concrete Types**: Every top-level `define` function and every `(lambda ...)` expression carries its own unique concrete type—a static singleton type for top-level `define` functions and capture-free `lambda`s, and a unique closure environment type for capturing `lambda`s—implementing the `std:prelude` `Fn` signature for its exact call header. Generic `[F (Fn (F A B) C)]` parameters accept any callable implementing that header statically.
+  - **Unique Concrete Types**: Every top-level `define` function and every `(lambda ...)` expression carries its own unique concrete type—a static singleton type for top-level `define` functions and capture-free `lambda`s, and a unique closure environment type for capturing `lambda`s—implementing the `std:prelude` `Fn` signature for its exact call header. Generic functions accept any callable statically via `#:forall (F) #:row ((Fn (F A B) C))` (or by passing a concrete `Fn` algebra via `[A (Fn ...)]`).
   - **`(fn (A B) #:row ((Sig1 ...) ...) C)` (and `(fn #:abi C (A B) C)`)**: Explicit **capture-free runtime function pointer** (`(global-reg)`, `any`, also implementing `Fn`). Converting a capture-free `define` function or capture-free `lambda` into a homogeneous `(fn ...)` pointer (e.g. for C FFI or merging branches `(if c (fn:ptr f) (fn:ptr g))`) is explicit via `(fn:ptr expr)` (capturing closures are statically rejected).
-  - **`Fn` Signatures (`[F (Fn (F A B) C)]`, `(opaque ([F (Fn (F Int) Int)]) #:reg r F)`)**: Provided by `std:prelude` and resolved to cached ordinary signatures keyed by the full call header—with the callee (`F`, `(Ref r any F)`, or `(Ref r aff F)`) passed explicitly as the first argument of the first `FnStage`, alongside argument types, return type, and any erasable `Region`/`Modal` quantifiers.
-  - **Escaping Closures & Dynamic Erasure**: Unmarked `(lambda ...)` defaults to non-escaping region `(min-reg)`, while `(lambda #:escape ...)` permits escaping captures (returning concrete closures via `(opaque ([F (Fn (F ...) ...)]) #:reg r F)`). Heterogeneous closures are erased explicitly by wrapping them in an `(alg ...)` behind `(Ref (min-reg) any (dyn ...))` or `(Box (dyn ...))`.
+  - **`Fn` Signatures (`(Fn (F A B) C)`)**: Provided by `std:prelude` and resolved to cached ordinary signatures keyed by the full call header—with the callee (`F`, `(Ref r any F)`, or `(Ref r aff F)`) passed explicitly as the first argument of the first `FnStage`, alongside argument types, return type, and any erasable `Region`/`Modal` quantifiers.
+  - **Escaping Closures & Dynamic Erasure**: Unmarked `(lambda ...)` defaults to non-escaping region `(min-reg)`, while `(lambda #:escape ...)` permits escaping captures (returning an opaque `Fn` algebra via `(opaque (Fn ...) #:reg r)`). Heterogeneous closures are erased explicitly by wrapping them in an `(alg ...)` behind `(Ref (min-reg) any (dyn ...))` or `(Box (dyn ...))`.
   - Multiple `FnStage` prefixes `(fn (A) #:mod m1 #:reg r1 (B) C)` desugar to curried nested function types.
-- `(forall (QuantParam+) #:mod m #:reg r_c A)`: Higher-rank polymorphic type over **erasable quantifiers** (`Region`, `Modal`, and $u_0$ erased types), checked bidirectionally from type annotations (carrying capture modality and region qualifiers when quantifying over regions). The same erasable `forall` form applies uniformly to `SigBound` constraints (e.g., `[W (forall ([r (Region)]) (Write (Ref r aff W)))]` or `[F (forall ([r (Region)]) (Fn ((Ref r aff F) A) Unit))]`).
-- `(opaque (Logger) #:mod m #:reg r)` / `(opaque ([T Bound+]) #:mod m #:reg r A)`: Return-position abstract concrete type: the callee returns one concrete type or `(alg ...)` value directly while hiding its concrete identity from callers (`#:mod` defaults conservatively to `lin` and `#:reg` to `(min-reg)` when omitted). All control-flow return paths must yield the same underlying concrete type.
+- `(forall (QuantParam+) #:mod m #:reg r_c A)`: Higher-rank polymorphic type over **erasable quantifiers** (`Region`, `Modal`, `SigRow`, and $u_0$ erased types), checked bidirectionally from type annotations (carrying capture modality and region qualifiers when quantifying over regions). The same erasable `forall` form applies uniformly to `Row` signature requirements and `SigKind` classifiers (e.g., `#:row ((forall ([r (Region)]) (Write (Ref r aff W))))` or `#:row ((forall ([r (Region)]) (Fn ((Ref r aff F) A) Unit)))`).
+- `(opaque SigExpr #:mod m #:reg r)`: Return-position opaque concrete algebra type of kind `SigExpr` (erasing its `#:as-ty` identity while denoting a single concrete monomorphic algebra type; `#:mod` defaults conservatively to `lin` and `#:reg` to `(min-reg)` when omitted). All control-flow return paths must yield the same underlying concrete algebra. Exact dual to universal algebra quantification `[A SigExpr]` in `#:forall` (and static counterpart to `(dyn SigExpr)`).
 - **Nominal `define-sig` vs. Anonymous Structural `(sig (#:tail s | #:closed)? SigItem*)`**: Named `define-sig` declarations are **nominal** and closed (used for ambient `Row` lookup and active `#:cont TagName` protocols). Anonymous `(sig ...)` expressions are **structural** collections of signature items checked under order-independent structural equivalence (with invariant matching). By default an anonymous `(sig SigItem*)` is **open** with an implicit fresh member-row tail (matching any algebra providing at least those items); `#:tail s` references a member-row variable `s` introduced via `#:forall ([s SigRow])` when shared across parameters/returns (as in row-polymorphic partial functors and `#:from` composition), and `#:closed` marks an exact closed structural signature. Placing an anonymous `(sig ...)` in `Row` uses an explicit `#:id` key.
 - **`(dyn Sig)` & `Unsized` Kind (`Type <: Unsized`)**: Bare type variables `[T]` and ADTs (including `#:opaque` ADTs) default to kind `Type` (statically known size and alignment, passable by value). `(dyn Sig)` has superkind `Unsized` (`Type <: Unsized`) and lives behind an unsized-capable pointer whose parameter is marked `[T Unsized]` (such as `(Ref r m (dyn Sig))` or stdlib `(Box (dyn Sig))`, inheriting lifetime `r` and modality `m` from that wrapper). `(ref:dyn [SigExpr] ref-expr)` casts `(Ref r m ConcreteAlg)` to `(Ref r m (dyn Sig))` while preserving `r` and `m`.
 - `Bot`: First-class bottom type produced by non-returning control-flow forms (`abort-process`, local tail-state jumps inside multi-node `call/alg` or `named let`, and lexical returns from `define #:return` / `begin #:return`). Composite types are invariant; value-flow `Bot` expressions adapt to any expected type, `Bot` branches are excluded from branch `Row` agreement, and trailing statements after a `Bot` expression in sequential `begin` blocks are statically rejected. (By contrast, `(continue k ...)` carries `k`'s target answer type `Ans` on forward resumption—returning `Unit` along `drop-ret` for `#:drop`—and sits in tail position inside Dual clauses.)
@@ -329,9 +333,10 @@ Regions represent lexical lifetimes ordered by nesting depth:
 - **Explicit Region Cut (`(end-reg RegionExpr Expr+)`)**: Terminates all local lexical regions up through `RegionExpr` (such as `(min-reg)` or `(reg-of anchor)`) uniformly for the duration of `Expr+`, restoring both shared (`any`/`bor`) and exclusive (`aff`) host permissions immediately while revoking aliases, packed ADTs, closures, and protocol continuations referencing any cut region.
 - **`#:escape` & Handler `#:reg`**: Marks escaping closures (`lambda #:escape`), continuations (`#:cont #:escape k`), and handlers (`with-alg (... #:escape)` / `#:reg r`) permitted to outlive the enclosing local frame.
 
-Generics parameterize over regions, modalities, and signatures (including associated-type sharing equations via `#:where`):
+Generics parameterize over regions, modalities, and signatures (including associated-type sharing equations via `#:with`):
 ```scheme
-(define #:forall ([T (Add T T #:where (= Out Int))] [r (Region <= s)] [m (Modal <= lin)])
+(define #:forall (T [r (Region <= s)] [m (Modal <= lin)])
+    #:row ((Add T T #:with ((Out Int))))
     [(process [item (Ref r m T)]) Unit]
   ...)
 ```
@@ -403,8 +408,8 @@ Any expression may carry an inline type annotation `(: expr Type)`:
 (define inc (lambda ([x Int]) (+ x 1)))
 (define [inc-ptr (fn (Int) Int)] (fn:ptr inc))
 
-;; Escaping capturing closure returns concrete type via std:prelude Fn signature
-(define [(make-adder [x Int]) (opaque ([F (Fn (F Int) Int)]) #:reg (global-reg) F)]
+;; Escaping capturing closure returns an opaque concrete Fn algebra
+(define [(make-adder [x Int]) (opaque (Fn (Int) Int) #:reg (global-reg))]
   (lambda #:escape ([y Int]) (+ x y)))
 
 ;; Inline annotation & bidirectional argument typing for higher-order calls
@@ -412,7 +417,7 @@ Any expression may carry an inline type annotation `(: expr Type)`:
 (Ord:compare (: (default) Int) (default))
 ```
 
-In an application `(f a1 a2 ...)`, known types from non-`lambda` arguments flow top-down into unannotated `lambda` parameters in the same call. Every `(lambda ...)` carries its own unique concrete type implementing `Fn`; converting a capture-free `define` function or `lambda` to a `(fn ...)` pointer uses explicit `(fn:ptr ...)`, unmarked capturing `lambda` stays downward in `(min-reg)`, and escaping with captures uses `(lambda #:escape ...)` (returning `(opaque ([F (Fn (F ...) ...)]) #:reg r F)` or explicitly wrapped in `(Box (dyn ...))`).
+In an application `(f a1 a2 ...)`, known types from non-`lambda` arguments flow top-down into unannotated `lambda` parameters in the same call. Every `(lambda ...)` carries its own unique concrete type implementing `Fn`; converting a capture-free `define` function or `lambda` to a `(fn ...)` pointer uses explicit `(fn:ptr ...)`, unmarked capturing `lambda` stays downward in `(min-reg)`, and escaping with captures uses `(lambda #:escape ...)` (returning `(opaque (Fn ...) #:reg r)` or explicitly wrapped in `(Box (dyn ...))`).
 
 ### Process Abort (`abort-process`)
 
@@ -497,7 +502,7 @@ A `define-sig` declares a pointed bipartite protocol with initial state $q_0$, w
              (continue k yield pkt)))))))
 ```
 
-- **Algebra Forms & Scoped Installation (`with-alg`, `with-alg*`)**: `define-alg` defines static 0-arity models, SAM single-method implementations, and `#:partial` functor templates. Parameterized functors and runtime-capturing factories are ordinary `define` functions constructing `(alg SigHead ...)` values and returning `(opaque Sig ...)` (marked `#:erasable` when capture-free), or referenced behind `(Ref r m (dyn Sig))` / `(Box (dyn Sig))`. `with-alg` (and sequential `with-alg*`, which expands to nested `with-alg`) activates any algebra expression over a lexical scope, installing it into `Row` and establishing a prompt delimiter when active (`#:cont`), optionally pinning an outer handler target region via `#:reg r` (or `#:escape`):
+- **Algebra Forms & Scoped Installation (`with-alg`, `with-alg*`)**: `define-alg` defines static 0-arity models, SAM single-method implementations, and `#:partial` functor templates. Parameterized functors and runtime-capturing factories are ordinary `define` functions constructing ID-agnostic `(alg SigHead ...)` values and returning `(opaque Sig ...)` (marked `#:erasable` when capture-free), or referenced behind `(Ref r m (dyn Sig))` / `(Box (dyn Sig))`. `with-alg` (and sequential `with-alg*`, which expands to nested `with-alg`) activates any algebra expression over a lexical scope, installing it into `Row` under either the default `(Sig, Type*)` key or an installation-site `#:id` slot `(cur-mod:id, Sig)` (plus optional `#:ambient`) and establishing a prompt delimiter when active (`#:cont`), optionally pinning an outer handler target region via `#:reg r` (or `#:escape`):
   ```scheme
   (with-alg ((make-prefix-logger "[INFO]")
              (list-ord #:elem asc-ord))
@@ -553,7 +558,7 @@ A `define-sig` declares a pointed bipartite protocol with initial state $q_0$, w
        (call/alg (rollback) [(rolled-back) #f])))))
 ```
 
-- **Ordinary Call Syntax**: Passive signature methods `[(m ...) Ret]` and top-level `[#:effect (op ...) Ret]` operations are invoked via ordinary function application `(m args...)` / `(op args...)`. Explicit `#:id`-keyed entries are invoked via `(#:id my-id op args...)` or `(call/alg #:id my-id ...)`.
+- **Ordinary Call Syntax**: Passive signature methods `[(m ...) Ret]` and top-level `[#:effect (op ...) Ret]` operations are invoked via ordinary function application `(m args...)` / `(op args...)`. Explicit `#:id`-keyed entries are invoked either through the ID's namespace prefix `(my-id:op args...)` (or `(mod:my-id:op args...)`) or explicitly via `(#:id my-id op args...)` / `(call/alg #:id my-id ...)`.
 - **Protocol Automata (`call/alg`)**: Multi-state protocols use `call/alg` on the Primal side—either as a single advancing step `(call/alg (initial-edge args...) [(branch-edge-1 params...) body-1...] ...)` or as a multi-node Primal automaton `(call/alg (SigName ...) #:start (q0 args...) (node (q_P params...) body...) ...)`, where the outer `(SigName ...)` header pins the active protocol instance in `Row` and threads its linear protocol continuation implicitly through `node` clauses.
 - **Continuation Transfer (`continue`) & Method Sugar (`(method k args...)`)**:
   Continuations are first-class single-shot values (`Cont`, $\text{upper}(\text{tyMod}(k)) \le_U u_1$) transferred explicitly via `continue`:
@@ -707,7 +712,7 @@ These signatures live in `std` and are hooked by scope exit, `#:drop`, `set!`, o
     [(drop [val T]) Unit])
   ```
   The bound `[T (Modal <= rel)]` restricts `std:Drop` to `lin` and `rel` types ($l_1$). When an $l_1$ binding with an active `(std:Drop T)` instance in `Row` goes out of scope, unwinds via `#:drop`, or is overwritten via `set!`, `(std:Drop:drop val)` is synthesized at the end of its lexical region (after evaluating the block's result). `std:Drop` is an ordinary signature whose body may freely invoke active `#:row` protocols; $l_0$ (`aff`/`any`) values—including `(Ref r m T)` handles—reclaim trivially on scope exit.
-- **Generic Container Cleanup (`(drop/auto val)` & `(AutoDrop T)`)**: Handles arbitrary modalities uniformly (used by `set!` and generic containers such as `(define-alg #:forall ([T (AutoDrop T)]) (std:Drop (Vec T)) ...)`):
+- **Generic Container Cleanup (`(drop/auto val)` & `(AutoDrop T)`)**: Handles arbitrary modalities uniformly (used by `set!` and generic containers such as `(define-alg #:forall (T) #:row ((AutoDrop T)) (std:Drop (Vec T)) ...)`):
   - When $\text{lower}(\text{tyMod}(T)) \le_L l_0$ (`aff` or `any`, including `[T (Modal >= any)]` / `[T (Modal >= aff)]`), `(AutoDrop T)` holds trivially and `(drop/auto val)` evaluates to `(Unit)`.
   - When $\text{lower}(\text{tyMod}(T)) = l_1$ (`lin` or `rel`), `(AutoDrop T)` delegates to `(std:Drop T)` in `Row`.
   - On unconstrained generic `U` in container definitions (`define-type #:forall (U) Vec`), `(AutoDrop U)` propagates as a deferred constraint triggered only when `(Vec U)` is actually dropped.
@@ -755,17 +760,16 @@ FnHeader        ::= "(" FnName DeclParam* ")" TypeExpr?
                   | "[" "(" FnName DeclParam* ")" TypeExpr? "]"
 Quantifiers     ::= "#:forall" "(" QuantParam* ")"
 QuantParam      ::= TypeVar
-                  | "[" TypeVar (KindExpr | TypeBound+) "]"
+                  | "[" TypeVar KindExpr "]"
                   | "[" RegionVar ("Region" | "(" "Region" RegionBound? ")") "]"
                   | "[" ModalVar ("Modal" | ModalConstraint) "]"
                   | "[" SigRowVar "SigRow" "]"
 
-TypeBound       ::= SigBound | ModalConstraint
-SigBound        ::= "(" SigName TypeArg* ("#:where" SharingEq+)? ")"
-                  | "(" "sig" ("#:tail" SigRowVar | "#:closed")? SigItem* ("#:where" SharingEq+)? ")"
+SigKind         ::= "(" SigName TypeArg* ("#:with" "(" SharingEq+ ")")? ")"
+                  | "(" "sig" ("#:tail" SigRowVar | "#:closed")? SigItem* ("#:with" "(" SharingEq+ ")")? ")"
                   | "(" "Fn" FnStage+ TypeExpr ")"
-                  | "(" "forall" "(" QuantParam+ ")" SigBound ")"
-SharingEq       ::= "(" "=" AssociatedType TypeExpr ")"
+                  | "(" "forall" "(" QuantParam+ ")" SigKind ")"
+SharingEq       ::= "(" AssociatedType TypeExpr ")"
 RegionBound     ::= "<=" RegionExpr
 ModalConstraint ::= "(" "Modal" ModalBound+ ")"
 ModalBound      ::= ("<=" | ">=") ModalExpr
@@ -780,9 +784,10 @@ KindExpr        ::= "Type"
                   | "Region" | "(" "Region" RegionBound? ")"
                   | "Modal" | ModalConstraint
                   | "SigRow"
-SigExpr         ::= "(" SigName TypeArg* ")"
+                  | SigKind
+SigExpr         ::= "(" SigName TypeArg* ("#:with" "(" SharingEq+ ")")? ")"
                   | AnonSigExpr
-AnonSigExpr     ::= "(" "sig" ("#:tail" SigRowVar | "#:closed")? SigItem* ")"
+AnonSigExpr     ::= "(" "sig" ("#:tail" SigRowVar | "#:closed")? SigItem* ("#:with" "(" SharingEq+ ")")? ")"
 ProtocolExpr    ::= "(" SigName TypeArg* ")"
 
 FnParam         ::= BindingId
@@ -808,14 +813,14 @@ SigItem         ::= SigTypeDecl
                   | SigMethodDecl
                   | SigEffectDecl
                   | ProtoNode
-SigTypeDecl     ::= "(" "#:type" AssociatedType TypeBound* ")"
+SigTypeDecl     ::= "(" "#:type" AssociatedType KindExpr? ")"
 SigMethodDecl   ::= "[" ("#:unsafe")? Quantifiers? "(" MethodName SigParamSpec* ")" TypeExpr "]"
 SigEffectDecl   ::= "[" "#:effect" "(" EffectName SigParamSpec* ")" TypeExpr "]"
 
 SigHead         ::= SigExpr
 SamBody         ::= "(" FnParam* ")" BlockBody
                   | "#:fn" Expr
-DefAlg          ::= "(" "define-alg" ("#:pub")? ("#:partial")? Quantifiers? SigHead DefAlgOpt* (SamBody | AlgItem*) ")"
+DefAlg          ::= "(" "define-alg" ("#:pub")? ("#:partial")? Quantifiers? ("#:row" RowExpr)? SigHead DefAlgOpt* (SamBody | AlgItem*) ")"
 DefAlgOpt       ::= "#:mode" ModeTag
                   | "#:as" AlgName
                   | ("#:as-ty" | "#:as-type") TypeName

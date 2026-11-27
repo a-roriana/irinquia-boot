@@ -33,7 +33,7 @@ Type annotations are optional for GC backend, but necessary for public items in 
 (define-type variant (vara [Int32]) (varb [x (Ref String)]))
 
 ;; Well, maybe something like RealLike is useful here
-(define #:pub #:forall ([T (Ord T) (Eq T T) (Num T) (Div T T)])
+(define #:pub #:forall (T) #:row ((Ord T) (Eq T T) (Num T) (Div T T))
     [(gcd [a T] [b T]) T]
   (let loop (([a T] (max a b)) (b (min a b)))
     (if (= b 1) a (loop b (rem a b)))))
@@ -151,7 +151,7 @@ For tail calls, the related regions are defined to end at the point after evalua
 
 Currently in the base language, references are produced by borrowing from values, as coalgebraic optics to the value, suspending the usage of the value with usage upper bound $\varepsilon$ (for shared refs) or $0$ (for exclusive refs), and bounded by the region. Since the references never escape, they always have lower bound 0, and the requirement for cleanup is left for the values, which are algebraic.
 
-The mutability of the reference is decided by its usage: $\varepsilon$ for read-only, and 1 for mutable. Borrowing from a value sets a borrow tag on it, depriving its upper bound according to the borrow, and returning the modality after the reference goes out of its region.
+The mutability of the reference is decided by its usage: $\omega$ for read-only, and 1 for mutable. Borrowing from a value sets a borrow tag on it, depriving its upper bound according to the borrow, and returning the modality after the reference goes out of its region.
 
 `(min-reg reg...)` can be used to get the minimal region among the regions, omitting the regions for the minimal region in the current site, which is the minimal enclosing parentheses, and is useful in the default values of the bounds. While `(global-reg)` is used for the global allocation region, which is only used for GC-allocated values, and raw allocations, whose safety should be proved manually. When a borrow needs to end before its enclosing lexical scope finishes, `(end-reg r expr+)` cuts all local regions up through `r` explicitly and restores host permissions immediately.
 
@@ -174,15 +174,21 @@ Most of the time, auto-generated drop calls handle errors gracefully, but when i
 
 [^4]: In both scenarios this stops execution without exploding the system.
 
-Anonymous signatures/algebras are used for functors and ad-hoc abstractions. `(sig ...)` is used for making anonymous signatures, following the syntax of standard signature definition, with a kwarg `#:tail name`/`#:closed` to assignate a named row variable to the
+`#:as-type` can be used in `define-alg`/`with-alg` to give a name to the unique type of the algebra.
+
+Anonymous signatures/algebras are used for functors and ad-hoc abstractions. `(sig ...)` is used for making anonymous signatures, following the syntax of standard signature definition, with a kwarg `#:tail name`/`#:closed` to add a named row tail to the signature or mark it as closed. `(alg ...)` is used for making anonymous algebras, also following the syntax of `with-alg`/`define-alg`.
+
+Signatures can be used as types in two ways: `(opaque Sig)` or `(dyn Sig)`. Opaque sig is used on the return position to denote a single algebra type implementing the signature, and dyn sig is used to denote an unsized erased signature object with vtable.
+
+Signatures in its use site can be refined with `#:with ((AssocTy RefineTy)...)` kwarg. This refines the original signature kind to equate the associated type as the specified type. The types used in the refinements should be determined at the point, either defined in the region, or appears earlier in the with clause.
 
 ### Rows
 
-To avoid extra complexity on the type system, irinquia has no ad-hoc polymorphism. Instead, an ML-like signature–algebra system is used: signatures can serve as bounds, algebras are installed into the row via `with-alg`, and functions requiring a signature query the matching algebra from their row. Conceptually an implicit dictionary / handler tag is passed for each row entry, though native backends monomorphize or inline them away.
+To avoid extra complexity on the type system, irinquia has no ad-hoc polymorphism. Instead, an ML-like signature–algebra system is used: functions declare the explicit requirements in the row (or infer them locally), algebras are installed into the row via `with-alg`, and calls query the algebras from the active row. Conceptually an implicit dictionary / handler tag is passed for each row entry, though native backends monomorphize or inline them away.
 
 An active handler may have affine usage like closures, reflected on its tag (unavailable after single-shot consumption). The branch agreement rule rejects conditional branches that leave the row in different protocol states. Within the same `with-alg` layer, shape-indexed `(Sig, Type*)` entries must be disjoint; across nested scopes, innermost wins and subsumed outer entries are temporarily deprived to `Dep` and restored on exit.
 
-`#:id` can be used on an algebra definition to key it by `(id, Sig)` in the row, instead of the normal row key. Like `#:as`, `#:ambient` can be used to restore the default behavior.
+`#:id` can be used on an algebra installation to key it by `(id, Sig)` in the row, instead of the normal row key. Like `#:as`, `#:ambient` can be used to restore the default behavior. When the row is active, the id can also be used as namespace to index elements in the algebra.
 
 ### Native details
 
@@ -204,7 +210,7 @@ Box/arena/Rc/etc. are designed to be normal stdlib elements, without any privile
 
 ### Other syntax details
 
-Signature `(std:Drop)` is provided to allow a linear resource to define it, so that it's automatically invoked when it's live at the end of the region, making the linear resource enjoy affine use like Rust.
+Signature `(std:Drop)` is provided to allow a linear resource to define it, so that it's automatically invoked when it's live at the end of the region, making the linear resource enjoy affine use like Rust. `drop/auto`, as an elaboration sugar, is used to explicitly drop anything, regardless of its modality, doing nothing when it doesn't need drop, which is useful as a drop when lazy to check the modality.
 
 `(get ref)` is used for reference reading, and there's only the two primitives with the reference: ref as the form in `(set! ref v)` is only doing `(drop/auto (replace ref v))`. Note that `get` requires the value behind the reference to have upper bound $\omega$, and naturally `set!` requires the ref to have upper bound 1, and the underlying type can be dropped. Actually the form is `(set! place value)`, in which the place can be registered.
 
@@ -222,11 +228,13 @@ The top/bottom type is simply `Top`/`Bot`.
 
 References are created by borrowing values with `(.& val)`/`(.&! val)`. These creates references for region `(min-reg)`.
 
-Generic args may have kinds other than type, and for such case, kinds `Region`/`Modal`/`SigRow` can be used.
+Generic args may have kinds other than type, and for such case, kinds `Region`/`Modal`/`SigRow` can be used. A special kind `Unsized` is used for unsized types, and signatures can be used as kinds to restrict the arg to a concrete algebra implementing the signature. [^kind-sub]
 
-### Dot notation, places, and chains
+[^kind-sub]: There's $Sig <: Type <: Unsized$.
 
-One of the few sugars in irinquia.
+### Sugars
+
+In additional to salts, there's a few sugars in irinquia.
 
 Dot notations are designed for general product projections, including the product types, and the references, with the syntax `(. value accessor...)`, in which products have their components as the accessors, and the references has the accessor `*` for dereferencing. For symmetricity, the function `.*` is also provided.
 
@@ -244,3 +252,5 @@ The pattern `(lease ref)` can be used in `let` to create a lense to a value. The
 ```
 
 Note that lenses require the support from the function: the function should invoke the effect to push the values, and should work like normal transit effect. The form `(transit! ref val)` is used to commit the modified value and dispose the reference. The reference in the lense is mutable.
+
+

@@ -17,12 +17,12 @@
 (import lex)
 (import sexp)
 (import core)
+(import consts)
+(import prim)
 
 ;; ---------------------------------------------------------------------------
 ;;; Diagnostics
 ;; ---------------------------------------------------------------------------
-
-(define (diag-at [p Prog]) Diags (. p diags))
 
 ;;; Record `msg` against the surface form `at`; returns `0` so it can sit inline.
 (define (diag [p Prog] [at Int] [msg String]) Int
@@ -43,21 +43,31 @@
         ([at Int] (diag-at-i (. p diags) i)))
     (if (< at 0)
       ""
-      (if (= (kind-of p at) 0)
+      (if (= (kind-of p at) KIND-SYM)
         (node-text a at)
-        (if (< (head-of p at) 0) "()" (node-text a (head-of p at)))))))
+        (if (< (head-of p at) 0)
+          ;; a literal (string, number, ...) has no head: quote it whole
+          (let (([t String] (node-text a at)))
+            (if (= (str-len t) 0) "()" t))
+          (node-text a (head-of p at)))))))
 
 ;; ---------------------------------------------------------------------------
 ;;; Small helpers
 ;; ---------------------------------------------------------------------------
 
-(define (name-of [p Prog] [node Int]) String (node-text (. p arena) node))
-(define (kind-of [p Prog] [node Int]) Int (node-kind (. p arena) node))
+;;; A missing child (`-1`) reads as "no such node" instead of indexing the
+;;; arena out of bounds: a wrong arity then surfaces as a diagnostic rather
+;;; than a crash that swallows every previously recorded one.
+(define (name-of [p Prog] [node Int]) String
+  (if (< node 0) "" (node-text (. p arena) node)))
+(define (kind-of [p Prog] [node Int]) Int
+  (if (< node 0) -1 (node-kind (. p arena) node)))
 (define (head-of [p Prog] [node Int]) Int
   (if (< node 0) -1 (node-head (. p arena) node)))
 (define (next-of [p Prog] [node Int]) Int
   (if (< node 0) -1 (node-next (. p arena) node)))
-(define (value-of [p Prog] [node Int]) Int (node-value (. p arena) node))
+(define (value-of [p Prog] [node Int]) Int
+  (if (< node 0) 0 (node-value (. p arena) node)))
 
 (define (is-kw [s String]) Int
   (if (> (str-len s) 1)
@@ -68,7 +78,7 @@
 
 (define (is-list? [p Prog] [node Int]) Int
   (let (([k Int] (kind-of p node)))
-    (if (or (= k 6) (= k 7)) 1 0)))
+    (if (or (= k KIND-LIST) (= k KIND-BRACKET)) 1 0)))
 
 ;;; The `k`-th child of `node` (0-based), or -1.
 (define (child [p Prog] [node Int] [k Int]) Int
@@ -83,24 +93,13 @@
     (let loop (([cur Int] (node-head i node)) ([n Int] 0))
       (if (< cur 0) n (loop (node-next i cur) (+ n 1))))))
 
-;;; Children of `node` as a Core list spine of surface nodes (for replaying
-;;; argument lists through the arena).
-(define (surf-list [p Prog] [node Int]) Int
-  (let (([i Arena] (. p arena))
-      ([out (Vec Int)] (vec-new)))
-    (begin
-      (let loop (([cur Int] (node-head i node)))
-        (if (< cur 0)
-          0
-          (begin (vec-push! out cur) (loop (node-next i cur)))))
-      (c-list-of p out))))
-
 ;;; Children of `node` skipping `#:`-prefixed tags *and* their value argument.
+;;; The call head itself is not an argument, so the walk starts after it.
 (define (surf-args [p Prog] [node Int]) Int
   (let (([i Arena] (. p arena))
       ([out (Vec Int)] (vec-new)))
     (begin
-      (let loop (([cur Int] (node-head i node)))
+      (let loop (([cur Int] (node-next i (node-head i node))))
         (if (< cur 0)
           0
           (if (and (= (node-kind i cur) 0) (= (is-kw (node-text i cur)) 1))
@@ -109,17 +108,38 @@
             (begin (vec-push! out cur) (loop (node-next i cur))))))
       (c-list-of p out))))
 
+;;; Elaborate a back-edge's arguments against the enclosing loop's parameters
+;;; and return them as a Core argument spine.  The surface nodes that
+;;; `surf-args` collects are *arena* nodes; handing those straight to
+;;; `c-recur` made the backend read arena indices as Core nodes (and as
+;;; variable ids), which is how a `let loop` used to blow up codegen.
+(define (elab-recur-args [p Prog] [node Int] [lid Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([c Core] (. p core))
+      ([vals (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([a Int] (surf-args p node)) ([q Int] (p-a c lid)))
+        (if (< a 0)
+          0
+          ;; `a` walks the Core spine; its item is the surface argument node.
+          (let (([surface Int] (p-a c a)))
+            (let (([want Int] (if (< q 0) -1 (var-ty p (p-a c q)))))
+              (let (([v Int] (elab-expr p surface want tenv ret)))
+                (begin
+                  (vec-push! vals (coerce p surface v (p-ty c v) want))
+                  (loop (p-b c a) (p-b c q))))))))
+      (c-list-of p vals))))
+
 ;; ---------------------------------------------------------------------------
 ;;; Types: interning, ADT instantiation, unification
 ;; ---------------------------------------------------------------------------
 
 (define (ty-vec [p Prog] [elem Int]) Int
   (let (([args (Vec Int)] (vec-new)))
-    (begin (vec-push! args elem) (ty-new (. p types) 2 -1 args))))
+    (begin (vec-push! args elem) (ty-new (. p types) TYKIND-VEC -1 args))))
 
 (define (ty-ref [p Prog] [elem Int]) Int
   (let (([args (Vec Int)] (vec-new)))
-    (begin (vec-push! args elem) (ty-new (. p types) 3 -1 args))))
+    (begin (vec-push! args elem) (ty-new (. p types) TYKIND-REF -1 args))))
 
 (define (ty-fn [p Prog] [params (Vec Int)] [ret Int]) Int
   (let (([args (Vec Int)] (vec-new)))
@@ -129,7 +149,7 @@
           0
           (begin (vec-push! args (vec-at params i)) (loop (+ i 1)))))
       (vec-push! args ret)
-      (ty-new (. p types) 1 (vec-len params) args))))
+      (ty-new (. p types) TYKIND-FN (vec-len params) args))))
 
 (define (ty-mvar-fresh [p Prog]) Int (mvar-fresh (. p types)))
 
@@ -142,11 +162,18 @@
     (vec-push! env ty)
     (vec-len env)))
 
-(define (tenv-find [env (Vec Int)] [name Int]) Int
-  (let loop (([i Int] (- (vec-len env) 2)))
-    (if (< i 0)
-      -1
-      (if (= (vec-at env i) name) (vec-at env (+ i 1)) (loop (- i 2))))))
+;;; Resolve a type parameter by *text*: the `#:forall` declaration and a usage
+;;; in a field type or a body are different arena nodes, so comparing node ids
+;;; never matched and every generic ADT reported `unknown type T`.
+(define (tenv-find [p Prog] [env (Vec Int)] [name Int]) Int
+  (let (([a Arena] (. p arena)))
+    (let (([text String] (node-text a name)))
+      (let loop (([i Int] (- (vec-len env) 2)))
+        (if (< i 0)
+          -1
+          (if (str= (node-text a (vec-at env i)) text)
+            (vec-at env (+ i 1))
+            (loop (- i 2))))))))
 
 (define (adt-find [p Prog] [name String]) Int
   (let (([g Globals] (. p globals))
@@ -157,18 +184,19 @@
           -1
           (if (str= (node-text a (vec-at (. g ad-names) i)) name) i (loop (+ i 1))))))))
 
+;;;   `TY-*` constants in `consts.irq` own every type code.
 (define (adb-kind [p Prog] [name String]) Int
   (let (([a Arena] (. p arena)))
     (cond
-      ((str= name "Int") 2)
-      ((str= name "Bool") 1)
-      ((str= name "String") 3)
-      ((str= name "Unit") 0)
-      ((str= name "Float") 4)
-      ((str= name "Bot") 5)
-      ((str= name "Any") 6)
-      ((str= name "Opaque") 6)
-      ((str= name "RawPtr") 6)
+      ((str= name "Int") TY-INT)
+      ((str= name "Bool") TY-BOOL)
+      ((str= name "String") TY-STRING)
+      ((str= name "Unit") TY-UNIT)
+      ((str= name "Float") TY-FLOAT)
+      ((str= name "Bot") TY-BOT)
+      ((str= name "Any") TY-HANDLE)
+      ((str= name "Opaque") TY-HANDLE)
+      ((str= name "RawPtr") TY-HANDLE)
       (else -1))))
 
 ;;; Instantiate `(adt args...)`, interning the instance so identical
@@ -178,7 +206,7 @@
     (let (([found Int] (adt-inst-scan p ad args)))
       (if (>= found 0)
         found
-        (ty-new tt 0 ad args)))))
+        (ty-new tt TYKIND-ADT ad args)))))
 
 ;;; Scan the interned instances for `(ad args...)`.
 (define (adt-inst-scan [p Prog] [ad Int] [args (Vec Int)]) Int
@@ -220,36 +248,33 @@
 (define (adt-nparams [p Prog] [ad Int]) Int
   (spine-len p (vec-at (. (. p globals) ad-tpnames) ad)))
 
-(define (adt-targ [p Prog] [ty Int] [k Int]) Int
-  (ty-arg (. p types) ty k))
-
 ;;; Resolve a surface type node under `tenv`.
 (define (elab-type [p Prog] [node Int] [tenv (Vec Int)]) Int
   (let (([tt Types] (. p types)))
     (if (< node 0)
-      6
-      (if (= (kind-of p node) 0)
+      TY-HANDLE
+      (if (= (kind-of p node) KIND-SYM)
         (let (([t String] (name-of p node)))
           (let (([prim Int] (adb-kind p t))
-              ([param Int] (tenv-find tenv node)))
+              ([param Int] (tenv-find p tenv node)))
             (cond
               ((>= param 0) param)
               ((>= prim 0) prim)
-              ((str= t "Vec") 6)
-              ((str= t "Ref") 6)
-              ((str= t "Box") 6)
+              ((str= t "Vec") TY-HANDLE)
+              ((str= t "Ref") TY-HANDLE)
+              ((str= t "Box") TY-HANDLE)
               (else
                 (let (([ad Int] (adt-find p t)))
                   (if (< ad 0)
-                    (begin (diag p node (str-concat "unknown type " t)) 6)
+                    (begin (diag p node (str-concat "unknown type " t)) TY-HANDLE)
                     (if (= (adt-nparams p ad) 0)
                       (adt-inst p ad (vec-new))
                       (begin
                         (diag p node (str-concat (str-concat "generic type " t) " needs type arguments"))
-                        6))))))))
+                        TY-HANDLE))))))))
         (let (([head Int] (head-of p node)))
           (if (< head 0)
-            6
+            TY-HANDLE
             (let (([op String] (name-of p head)))
               (cond
                 ((and (str= op "Vec") (>= (child-count p node) 2))
@@ -267,13 +292,13 @@
                               (vec-push! ps (elab-type p (child p node k) tenv))
                               (loop (+ k 1)))))
                         (ty-fn p ps (elab-type p (child p node last) tenv))))))
-                ((str= op "dyn") 6)
+                ((str= op "dyn") TY-HANDLE)
                 (else
                   (let (([ad Int] (adt-find p op)))
                     (if (< ad 0)
                       (begin
                         (diag p node (str-concat "unknown type constructor " op))
-                        6)
+                        TY-HANDLE)
                       (let (([n Int] (child-count p node))
                           ([args (Vec Int)] (vec-new)))
                         (begin
@@ -288,9 +313,16 @@
                             (begin
                               (diag p node
                                 (str-concat "wrong number of type arguments for " op))
-                              6)))))))))))))))
+                              TY-HANDLE)))))))))))))))
 
 ;;; Unify `a` with `b` (Rank-1 HM, `Bot` never constrains the other side).
+;;;
+;;; `Handle` is the erased bootstrap type (`docs/compiler.md` §4): it stands for
+;;; whatever representation a `Vec`/`Ref`/`dyn`/generic slot ends up with, so it
+;;; stays compatible with everything here.  `coerce` is where such a flow is
+;;; made *explicit* — an erased value always crosses into a typed slot through a
+;;; `c-coerce` node, and genuine disagreements (two concrete, incompatible
+;;; types) are reported instead of being papered over.
 (define (unify [p Prog] [at Int] [a Int] [b Int]) Int
   (let (([tt Types] (. p types)))
     (let (([x Int] (ty-solved tt a))
@@ -299,8 +331,8 @@
         ((= x y) 1)
         ((= (ty-is-mvar x) 1) (begin (ty-bind tt x y) 1))
         ((= (ty-is-mvar y) 1) (begin (ty-bind tt y x) 1))
-        ((or (= x 5) (= y 5)) 1)
-        ((or (= x 6) (= y 6)) 1)
+        ((or (= x TY-BOT) (= y TY-BOT)) 1)
+        ((or (= x TY-HANDLE) (= y TY-HANDLE)) 1)
         ((and (= (ty-is-instance x) 1) (= (ty-is-instance y) 1))
           (if (and (= (ty-kind tt x) (ty-kind tt y)) (= (ty-head tt x) (ty-head tt y)))
             (if (= (ty-arity tt x) (ty-arity tt y))
@@ -328,42 +360,84 @@
       ([a Arena] (. p arena)))
     (let (([t Int] (ty-solved tt ty)))
       (cond
-        ((= t 0) "Unit")
-        ((= t 1) "Bool")
-        ((= t 2) "Int")
-        ((= t 3) "String")
-        ((= t 4) "Float")
-        ((= t 5) "Bot")
-        ((= t 6) "Handle")
-        ((and (>= t 100000) (< t 1000000)) "?α")
+        ((= t TY-UNIT) "Unit")
+        ((= t TY-BOOL) "Bool")
+        ((= t TY-INT) "Int")
+        ((= t TY-STRING) "String")
+        ((= t TY-FLOAT) "Float")
+        ((= t TY-BOT) "Bot")
+        ((= t TY-HANDLE) "Handle")
+        ((= (ty-is-mvar t) 1) "?α")
         ((= (ty-is-instance t) 1)
           (cond
-            ((= (ty-kind tt t) 1)
+            ((= (ty-kind tt t) TYKIND-FN)
               (str-concat "fn/"
                 (str-concat (int->str (ty-arity tt t)) "")))
-            ((= (ty-kind tt t) 2) (str-concat "Vec " (ty-show p (ty-arg tt t 0))))
-            ((= (ty-kind tt t) 3) (str-concat "Ref " (ty-show p (ty-arg tt t 0))))
+            ((= (ty-kind tt t) TYKIND-VEC) (str-concat "Vec " (ty-show p (ty-arg tt t 0))))
+            ((= (ty-kind tt t) TYKIND-REF) (str-concat "Ref " (ty-show p (ty-arg tt t 0))))
             (else
               (str-concat (node-text a (vec-at (. g ad-names) (ty-head tt t))) "/inst"))))
         (else "?")))))
 
-;;; Coerce the typed Core node `n` (type `got`) to `want`.
-;;;
-;;; Unification first; if that fails, the erased bootstrap rule applies when one
-;;; side is an opaque `Handle` (a `Vec`, `Ref`, `dyn`, ...): an explicit
-;;; `coerce` node keeps the representation change visible to codegen.
+;;; Report a genuine `got` / `want` disagreement (never swallowed: every other
+;;; disagreement path either unifies successfully or delegates to `unify`,
+;;; which records its own diagnostic).
+(define (type-mismatch [p Prog] [at Int] [got Int] [want Int]) Int
+  (begin
+    (diag p at (str-concat "type mismatch: expected "
+                (str-concat (ty-show p want)
+                  (str-concat ", found " (ty-show p got)))))
+    0))
+
 (define (coerce [p Prog] [at Int] [n Int] [got Int] [want Int]) Int
   (let (([tt Types] (. p types)))
-    (if (or (< want 0) (= (unify p at got want) 1))
-      n
-      (if (or (= (ty-repr tt got) 4) (= (ty-repr tt want) 4))
-        (c-coerce p n want want)
-        n))))
+    (let (([g Int] (ty-solved tt got))
+        ([w Int] (ty-solved tt want)))
+      (cond
+        ((< want 0) n)                                    ; inferred position
+        ((= g w) n)                                       ; exact match
+        ((or (= (ty-is-mvar g) 1) (= (ty-is-mvar w) 1))   ; solve the hole
+          (begin (unify p at g w) n))
+        ((= g TY-BOT) (c-coerce p n w w))                 ; `BotCoerce` (rule 2)
+        ((= w TY-BOT) n)                                  ; `Bot` accepts anything
+        ((and (= g TY-HANDLE) (= (ty-is-instance w) 1)) (c-coerce p n w w))
+        ((and (= w TY-HANDLE) (= (ty-is-instance g) 1)) (c-coerce p n w w))
+        ((= g TY-HANDLE) (begin (type-mismatch p at g w) n))
+        ((= w TY-HANDLE) (begin (type-mismatch p at g w) n))
+        ;; Structural agreement (including identical aggregates) is `unify`'s
+        ;; call; a failure there already records the diagnostic.
+        (else (begin (unify p at g w) n))))))
 
 ;;; Coerce `n` to `want` when `want >= 0`; the node's own type otherwise.
 (define (coerce-to [p Prog] [at Int] [n Int] [want Int]) Int
   (let (([c Core] (. p core)))
     (if (< want 0) n (coerce p at n (p-ty c n) want))))
+
+;;; Fold one branch type into the running join type.  `docs/compiler.md` §4
+;;; rule 3: a `Bot` branch never constrains the join (it cannot fall through),
+;;; metavariables unify, and two concrete-but-incompatible types are reported
+;;; rather than silently keeping the first branch.  Returns the joined type.
+(define (branch-join [p Prog] [at Int] [joint Int] [this Int]) Int
+  (let (([tt Types] (. p types)))
+    (let (([j Int] (ty-solved tt joint))
+        ([x Int] (ty-solved tt this)))
+      (cond
+        ((= x j) j)
+        ((= x TY-BOT) j)
+        ((= j TY-BOT) x)
+        ;; `unify` binds holes, accepts structurally equal instances, and
+        ;; diagnoses every genuine disagreement.
+        (else (begin (unify p at j x) j))))))
+
+;;; `(if c then else)` with a `Bot`-aware branch join (`docs/compiler.md` §4
+;;; rule 3) and explicit per-branch coercions — `cond`'s clause chain builds
+;;; one of these per clause.
+(define (join-if [p Prog] [at Int] [c Int] [t Int] [rest Int]) Int
+  (let (([ty Int] (branch-join p at (p-ty (. p core) t) (p-ty (. p core) rest))))
+    (c-if p c
+      (coerce p at t (p-ty (. p core) t) ty)
+      (coerce p at rest (p-ty (. p core) rest) ty)
+      ty)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Globals, constructors, fields, signatures, algebras
@@ -428,8 +502,6 @@
 
 (define (ctor-owner [p Prog] [ct Int]) Int (vec-at (. (. p globals) ct-owner) ct))
 
-(define (ctor-ordinal [p Prog] [ct Int]) Int (vec-at (. (. p globals) ct-ord) ct))
-
 (define (field-find [p Prog] [ct Int] [name String]) Int
   (let (([g Globals] (. p globals))
       ([a Arena] (. p arena))
@@ -468,10 +540,7 @@
                     (tenv-bind env (spine-at p (vec-at (. g ad-tpnames) ad) k)
                                (if (< k (ty-arity tt ty)) (ty-arg tt ty k) 6))
                     (loop (+ k 1)))))
-              (elab-type p (vec-at (. g fd-nodes) fd) env)))))))
-
-;;; The result type of applying constructor `ct` at instance `ty`.
-(define (ctor-type [p Prog] [ct Int] [ty Int]) Int ty)
+              (elab-type p (vec-at (. g fd-nodes) fd) env))))))))
 
 (define (sig-find [p Prog] [name String]) Int
   (let (([g Globals] (. p globals))
@@ -501,15 +570,6 @@
           -1
           (if (str= (node-text a (vec-at (. g ef-names) i)) name) i (loop (+ i 1))))))))
 
-(define (alg-find [p Prog] [name String]) Int
-  (let (([g Globals] (. p globals))
-      ([a Arena] (. p arena)))
-    (let (([n Int] (vec-len (. g al-names))))
-      (let loop (([i Int] 0))
-        (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. g al-names) i)) name) i (loop (+ i 1))))))))
-
 ;;; Name resolution for top-level value references (0 global, 1 ctor, 2 algebra).
 (define (gv-add [p Prog] [name Int] [kind Int] [id Int]) Int
   (let (([g Globals] (. p globals)))
@@ -519,11 +579,21 @@
       (vec-push! (. g gv-ids) id)
       (- (vec-len (. g gv-names)) 1))))
 
+;;; Resolve a top-level name **by text**.  Registration and every use site are
+;;; different arena nodes, so comparing node ids never matched — a global
+;;; function or constructor passed as a *value* always reported `unbound
+;;; identifier` instead of resolving to its global.
 (define (gv-find [p Prog] [name Int]) Int
-  (let (([g Globals] (. p globals)))
+  (let (([g Globals] (. p globals))
+      ([a Arena] (. p arena))
+      ([text String] (node-text (. p arena) name)))
     (let (([n Int] (vec-len (. g gv-names))))
       (let loop (([i Int] (- n 1)))
-        (if (< i 0) -1 (if (= (vec-at (. g gv-names) i) name) i (loop (- i 1))))))))
+        (if (< i 0)
+          -1
+          (if (str= (node-text a (vec-at (. g gv-names) i)) text)
+            i
+            (loop (- i 1))))))))
 
 ;; ---------------------------------------------------------------------------
 ;;; Instantiation (monomorphisation) of `#:forall` functions
@@ -560,12 +630,14 @@
 (define (elab-expr [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([k Int] (kind-of p node)))
     (cond
-      ((= k 1) (coerce-to p node (c-int p (value-of p node)) expected))
-      ((= k 4) (coerce-to p node (c-bool p (value-of p node)) expected))
-      ((= k 3) (coerce-to p node (c-str p node) expected))
-      ((= k 5) (coerce-to p node (c-int p (value-of p node)) expected))
-      ((= k 0) (elab-ident p node expected tenv))
-      ((= k 6) (elab-list p node expected tenv ret))
+      ((= k KIND-INT) (coerce-to p node (c-int p (value-of p node)) expected))
+      ((= k KIND-BOOL) (coerce-to p node (c-bool p (value-of p node)) expected))
+      ((= k KIND-STR) (coerce-to p node (c-str p node) expected))
+      ((= k KIND-CHAR) (coerce-to p node (c-int p (value-of p node)) expected))
+      ((= k KIND-SYM) (elab-ident p node expected tenv))
+      ((= k KIND-LIST) (elab-list p node expected tenv ret))
+      ((= k KIND-FLOAT)
+        (begin (diag p node "floating-point literals are not supported yet") (c-unit p)))
       (else (begin (diag p node "unsupported expression") (c-unit p))))))
 
 (define (elab-ident [p Prog] [node Int] [expected Int] [tenv (Vec Int)]) Int
@@ -577,7 +649,7 @@
       (let (([t String] (name-of p node)))
         (let (([prim Int] (adb-kind p t)))
           (cond
-            ((= prim 0) (coerce-to p node (c-unit p) expected))
+            ((= prim TY-UNIT) (coerce-to p node (c-unit p) expected))
             (else
               (let (([gvid Int] (gv-find p node)))
                 (if (>= gvid 0)
@@ -586,59 +658,118 @@
                     (diag p node (str-concat "unbound identifier " t))
                     (coerce-to p node (c-unit p) expected)))))))))))
 
-;;; A top-level value used in expression position (function value or ctor).
+;;; A top-level name used in expression position: a function value, a
+;;; constructor, or a top-level constant.  Algebras and effect operations are
+;;; not first-class in the bootstrap subset and are diagnosed here instead of
+;;; falling through to a foreign table index.
 (define (elab-global-ref [p Prog] [node Int] [gvid Int] [expected Int] [tenv (Vec Int)]) Int
   (let (([g Globals] (. p globals)))
     (let (([kind Int] (vec-at (. g gv-kinds) gvid))
         ([id Int] (vec-at (. g gv-ids) gvid)))
       (cond
-        ((= kind 1) (elab-ctor p node id -1 expected))
-        ((= kind 2) (begin (diag p node "algebra values are not first-class yet") (c-unit p)))
+        ((= kind GV-CTOR) (elab-ctor p node id -1 expected))
+        ((= kind GV-VALUE) (coerce-to p node (elab-value-define p id) expected))
+        ((= kind GV-ALG) (begin (diag p node "algebra values are not first-class yet") (c-unit p)))
+        ((= kind GV-EFFECT) (begin (diag p node "effect operations are not first-class values") (c-unit p)))
         (else
-          (let (([fty Int] (vec-at (. g gl-fty) id)))
-            (if (>= fty 0)
-              (coerce-to p node (c-global p id fty) expected)
-              (begin (diag p node "generic function used as a value") (c-unit p)))))))))
+          (if (= (vec-at (. g gl-kinds) id) GL-EXTERN)
+            (coerce-to p node (c-global p id (vec-at (. g gl-fty) id)) expected)
+            ;; A template used as a value: monomorphic `define`s have a single
+            ;; instance (the one codegen declares), while a `#:forall`
+            ;; template has no meaningful type to reference.
+            (let (([inst Int] (inst-find p id (vec-new))))
+              (let (([ifty Int] (if (< inst 0) -1 (vec-at (. g gl-fty) inst))))
+                (if (>= ifty 0)
+                  (coerce-to p node (c-global p inst ifty) expected)
+                  (begin (diag p node "generic function used as a value") (c-unit p)))))))))))
 
-;;; `(name arg ...)`; dispatch on what `name` resolves to.
+;;; Elaborate a top-level constant's value once: `gl-bodies` memoises the
+;;; result and a placeholder breaks self-reference cycles (a constant that
+;;; mentions itself must report a type error, not recurse forever).
+;;; `gl-fty` carries the declared type of a value global, or `-1` when the
+;;; value is inferred from its expression.
+(define (elab-value-define [p Prog] [gid Int]) Int
+  (let (([g Globals] (. p globals)))
+    (if (>= (vec-at (. g gl-bodies) gid) 0)
+      (vec-at (. g gl-bodies) gid)
+      (begin
+        (vec-set! (. g gl-bodies) gid (c-unit p))
+        (vec-set! (. g gl-bodies) gid
+          (elab-expr p (vec-at (. g gl-surf) gid) (vec-at (. g gl-fty) gid)
+                     (tenv-new) -1))
+        (vec-at (. g gl-bodies) gid)))))
+
+;;; `(name arg ...)`; dispatch on what `name` resolves to.  Surface forms are
+;;; routed to one of four small semantic groups below — Stage 0 gives every
+;;; `cond` clause a stack frame that grows *quadratically* with the clause
+;;; count, and `elab-list` sits on every level of the elaboration recursion, so
+;;; one giant keyword table used to cost hundreds of KB of stack per nesting
+;;; level (and its first-letter split was an arbitrary ASCII boundary).
 (define (elab-list [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([head Int] (head-of p node)))
     (if (< head 0)
       (coerce-to p node (c-unit p) expected)
-      (if (not (= (kind-of p head) 0))
+      (if (not (= (kind-of p head) KIND-SYM))
         (elab-app-expr p node expected tenv ret)
-        (let (([op String] (name-of p head)))
-          (cond
-            ((str= op "begin") (elab-begin p node expected tenv ret))
-            ((str= op "if") (elab-if p node expected tenv ret))
-            ((str= op "cond") (elab-cond p node expected tenv ret))
-            ((str= op "and") (elab-andor p node expected tenv ret 1))
-            ((str= op "or") (elab-andor p node expected tenv ret 0))
-            ((str= op "not")
-              (let (([v Int] (elab-expr p (child p node 1) 1 tenv ret)))
-                (coerce-to p node
-                  (c-prim p 13 (c-list p v -1) 1) expected)))
-            ((str= op "when") (elab-when p node expected tenv ret))
-            ((str= op "let") (elab-let p node expected tenv ret))
-            ((str= op "letrec") (elab-letrec p node expected tenv ret))
-            ((str= op "lambda") (elab-lambda p node expected tenv ret))
-            ((str= op "elim") (elab-elim p node expected tenv ret))
-            ((str= op ".") (elab-dot p node expected tenv ret))
-            ((str= op "set!") (elab-set p node expected tenv ret))
-            ((str= op ":") (elab-ascribe p node expected tenv ret))
-            ((str= op "with-alg") (elab-withalg p node expected tenv ret))
-            ((str= op "with-alg*") (elab-withalg p node expected tenv ret))
-            ((str= op "call/alg") (elab-callalg p node expected tenv ret))
-            ((str= op "continue") (elab-continue p node expected tenv ret))
-            ((str= op "replace") (elab-ref-op p node 23 1 expected tenv ret))
-            ((str= op "get") (elab-ref-op p node 22 0 expected tenv ret))
-            (else (elab-app-expr p node expected tenv ret))))))))
+        (elab-form p node (name-of p head) expected tenv ret)))))
+
+;;; Try each group in order; a group answers `-1` when it does not own `op`.
+(define (elab-form [p Prog] [node Int] [op String] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (let (([r Int] (elab-form-binding p node op expected tenv ret)))
+    (if (>= r 0)
+      r
+      (let (([r2 Int] (elab-form-control p node op expected tenv ret)))
+        (if (>= r2 0)
+          r2
+          (let (([r3 Int] (elab-form-adt-ref p node op expected tenv ret)))
+            (if (>= r3 0)
+              r3
+              (elab-form-prim-call p node op expected tenv ret))))))))
+
+;;; Binding forms: introduce, rebind or annotate a local name.
+(define (elab-form-binding [p Prog] [node Int] [op String] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (cond
+    ((str= op "let") (elab-let p node expected tenv ret))
+    ((str= op "letrec") (elab-letrec p node expected tenv ret))
+    ((str= op "lambda") (elab-lambda p node expected tenv ret))
+    ((str= op "set!") (elab-set p node expected tenv ret))
+    ((str= op ":") (elab-ascribe p node expected tenv ret))
+    (else -1)))
+
+;;; Control forms: choose an execution path.
+(define (elab-form-control [p Prog] [node Int] [op String] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (cond
+    ((str= op "if") (elab-if p node expected tenv ret))
+    ((str= op "cond") (elab-cond p node expected tenv ret))
+    ((str= op "begin") (elab-begin p node expected tenv ret))
+    ((str= op "when") (elab-when p node expected tenv ret))
+    ((str= op "and") (elab-andor p node expected tenv ret 1))
+    ((str= op "or") (elab-andor p node expected tenv ret 0))
+    ((str= op "elim") (elab-elim p node expected tenv ret))
+    (else -1)))
+
+;;; ADT / reference / effect forms: projection, cells, algebra transfer.
+(define (elab-form-adt-ref [p Prog] [node Int] [op String] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (cond
+    ((str= op ".") (elab-dot p node expected tenv ret))
+    ((str= op "get") (elab-ref-op p node OP-REFGET 1 expected tenv ret))
+    ((str= op "replace") (elab-ref-op p node OP-REFSET 2 expected tenv ret))
+    ((str= op "with-alg") (elab-withalg p node expected tenv ret))
+    ((str= op "with-alg*") (elab-withalg p node expected tenv ret))
+    ((str= op "call/alg") (elab-callalg p node expected tenv ret))
+    ((str= op "continue") (elab-continue p node expected tenv ret))
+    (else -1)))
+
+;;; Primitives and ordinary applications (including `not`); everything here
+;;; resolves through `prim.find` / globals inside `elab-app-expr`.
+(define (elab-form-prim-call [p Prog] [node Int] [op String] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+  (elab-app-expr p node expected tenv ret))
 
 (define (elab-begin [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([out (Vec Int)] (vec-new)))
     (begin
-      (let loop (([cur Int] (node-next i (head-of p node))))
+      (let loop (([cur Int] (next-of p (head-of p node))))
         (if (< cur 0)
           0
           (let (([tail Int] (node-next i cur)))
@@ -664,76 +795,64 @@
       ([else-n Int] (child p node 3)))
     (if (< else-n 0)
       (begin (diag p node "if expects a condition, a then and an else branch") (c-unit p))
-      (let (([c Int] (elab-expr p cond-n 1 tenv ret))
+      (let (([c Int] (elab-expr p cond-n TY-BOOL tenv ret))
           ([t Int] (elab-expr p then-n expected tenv ret))
           ([e Int] (elab-expr p else-n expected tenv ret)))
-        (let (([cty Int] (p-ty (. p core) c))
-            ([tty Int] (p-ty (. p core) t))
+        (let (([tty Int] (p-ty (. p core) t))
             ([ety Int] (p-ty (. p core) e)))
           (begin
-            (if (= (unify p cond-n cty 1) 0)
+            (if (= (unify p cond-n (p-ty (. p core) c) TY-BOOL) 0)
               (diag p cond-n "if condition is not Bool")
               0)
-            (let (([ty Int]
-                  (cond
-                    ((= tty 5) ety)
-                    ((= ety 5) tty)
-                    ((= (unify p node tty ety) 1) tty)
-                    ((and (>= expected 0) (= (unify p node tty expected) 1)) expected)
-                    (else tty))))
+            ;; The branches join into one type; a genuine disagreement is
+            ;; reported by `branch-join` instead of silently keeping the first
+            ;; branch (`docs/compiler.md` §4 rule 3 ignores `Bot` branches).
+            (let (([ty Int] (branch-join p node tty ety)))
               (let (([t2 Int] (coerce p then-n t tty ty))
                   ([e2 Int] (coerce p else-n e ety ty)))
-                (c-if p c t2 e2 ty)))))))))
+                (coerce-to p node (c-if p c t2 e2 ty) expected)))))))))
+
+;;; The clause chain ran out without an `else` (Stage 0 rejects the same form).
+;;; The placeholder is `Bot`-typed, so the missing branch never masquerades as
+;;; a real `Unit` branch and cascades bogus "expected ..., found Unit" errors
+;;; onto the branches that *are* well-typed.
+(define (cond-missing-else [p Prog] [root Int]) Int
+  (begin
+    (diag p root "the last cond clause needs an else")
+    (let (([u Int] (c-unit p)))
+      (begin (p-set-ty (. p core) u TY-BOT) u))))
 
 (define (elab-cond [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena)))
-    (let (([clause Int] (node-next i (head-of p node))))
+    (let (([clause Int] (next-of p (head-of p node))))
       (if (< clause 0)
         (coerce-to p node (c-unit p) expected)
         (let (([test Int] (head-of p clause)))
           (if (< test 0)
             (coerce-to p node (c-unit p) expected)
             (let (([body Int] (node-next i test)))
-              (if (and (= (kind-of p test) 0) (str= (name-of p test) "else"))
+              (if (and (= (kind-of p test) KIND-SYM) (str= (name-of p test) "else"))
                 (let (([v Int] (elab-body p body expected tenv ret)))
                   (coerce-to p node v expected))
                 (let (([c Int] (elab-expr p test 1 tenv ret))
                     ([t Int] (elab-body p body expected tenv ret))
-                    ([rest Int] (elab-cond-clause p (node-next i clause) expected tenv ret)))
-                  (let (([tty Int] (p-ty (. p core) t))
-                      ([rty Int] (p-ty (. p core) rest)))
-                    (let (([ty Int]
-                          (cond
-                            ((= tty 5) rty)
-                            ((= rty 5) tty)
-                            ((= (unify p node tty rty) 1) tty)
-                            (else tty))))
-                      (let (([t2 Int] (coerce p clause t tty ty))
-                          ([r2 Int] (coerce p clause rest rty ty)))
-                        (coerce-to p node (c-if p c t2 r2 ty) expected)))))))))))))
+                    ([rest Int] (elab-cond-clause p node (node-next i clause) expected tenv ret)))
+                  (coerce-to p node (join-if p node c t rest) expected))))))))))
 
-(define (elab-cond-clause [p Prog] [clause Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
+(define (elab-cond-clause [p Prog] [root Int] [clause Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena)))
     (if (< clause 0)
-      (c-unit p)
+      (cond-missing-else p root)
       (let (([test Int] (head-of p clause)))
         (if (< test 0)
           (c-unit p)
           (let (([body Int] (node-next i test)))
-            (if (and (= (kind-of p test) 0) (str= (name-of p test) "else"))
+            (if (and (= (kind-of p test) KIND-SYM) (str= (name-of p test) "else"))
               (elab-body p body expected tenv ret)
               (let (([c Int] (elab-expr p test 1 tenv ret))
                   ([t Int] (elab-body p body expected tenv ret))
-                  ([rest Int] (elab-cond-clause p (node-next i clause) expected tenv ret)))
-                (let (([tty Int] (p-ty (. p core) t))
-                    ([rty Int] (p-ty (. p core) rest)))
-                  (let (([ty Int]
-                        (cond
-                          ((= tty 5) rty)
-                          ((= rty 5) tty)
-                          ((= (unify p clause tty rty) 1) tty)
-                          (else tty))))
-                    (c-if p c (coerce p clause t tty ty) (coerce p clause rest rty ty) ty)))))))))))
+                  ([rest Int] (elab-cond-clause p root (node-next i clause) expected tenv ret)))
+                (join-if p clause c t rest)))))))))
 
 ;;; Elaborate a body (one or more expressions, value = the last one).
 (define (elab-body [p Prog] [first Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
@@ -765,7 +884,10 @@
       (if (= is-and 1) (c-bool p 1) (c-bool p 0))
       (if (< (node-next i first) 0)
         (coerce-to p node (elab-expr p first expected tenv ret) expected)
-        (elab-andor-step p node (node-next i first) expected tenv ret is-and)))))
+        ;; Start at the *first* operand: passing `(next first)` here dropped it,
+        ;; so `(and a b)` elaborated to plain `b` and the backend evaluated every
+        ;; operand eagerly (a guarded `vec-at` behind `and` then aborted).
+        (elab-andor-step p node first expected tenv ret is-and)))))
 
 (define (elab-andor-step [p Prog] [node Int] [arg Int] [expected Int] [tenv (Vec Int)] [ret Int] [is-and Int]) Int
   (let (([i Arena] (. p arena))
@@ -798,7 +920,7 @@
       ([form Int] (child p node 1)))
     (if (< form 0)
       (begin (diag p node "malformed let") (c-unit p))
-      (if (and (= (kind-of p form) 0) (= (is-list? p (next-of p form)) 1))
+      (if (and (= (kind-of p form) KIND-SYM) (= (is-list? p (next-of p form)) 1))
         (elab-loop p node form expected tenv ret)
         (elab-let-plain p node form expected tenv ret)))))
 
@@ -815,8 +937,8 @@
           (let (([lhs Int] (head-of p b)))
             (if (< lhs 0)
               (loop (node-next i b))
-              (let (([name-n Int] (if (= (kind-of p lhs) 0) lhs (head-of p lhs)))
-                  ([ann Int] (if (= (kind-of p lhs) 0) -1 (child p lhs 1))))
+              (let (([name-n Int] (if (= (kind-of p lhs) KIND-SYM) lhs (head-of p lhs)))
+                  ([ann Int] (if (= (kind-of p lhs) KIND-SYM) -1 (child p lhs 1))))
                 (let (([declared Int] (if (< ann 0) -1 (elab-type p ann tenv)))
                     ([init-n Int] (next-of p lhs)))
                   (let (([exp Int] (if (< declared 0) (ty-mvar-fresh p) declared)))
@@ -874,8 +996,8 @@
                 (let (([lhs Int] (head-of p b)))
                   (if (< lhs 0)
                     (loop (node-next i b))
-                    (let (([name-n Int] (if (= (kind-of p lhs) 0) lhs (head-of p lhs)))
-                        ([ann Int] (if (= (kind-of p lhs) 0) -1 (child p lhs 1))))
+                    (let (([name-n Int] (if (= (kind-of p lhs) KIND-SYM) lhs (head-of p lhs)))
+                        ([ann Int] (if (= (kind-of p lhs) KIND-SYM) -1 (child p lhs 1))))
                       (let (([declared Int] (if (< ann 0) -1 (elab-type p ann tenv)))
                           ([init-n Int] (next-of p lhs)))
                         (let (([val Int] (if (< init-n 0)
@@ -900,6 +1022,9 @@
                     (begin
                       (scope-bind p (vec-at vars k))
                       (loop3 (+ k 1)))))
+                ;; Publish the parameter list before the body: a back-edge inside
+                ;; the body elaborates its arguments against these types.
+                (p-set-a (. p core) loop-id (c-list-of p vars))
                 (let (([b Int] (elab-body p body expected tenv ret)))
                   (scope-pop p)
                   (begin
@@ -915,7 +1040,11 @@
                     (coerce-to p node loop-id expected)))))))))))
 
 (define (scope-close-loop [p Prog]) Int
-  (scope-pop p)
+  ;; `elab-loop`'s own `scope-pop` already closed the loop's parameter scope and
+  ;; stopped *at* the boundary pushed by `loop-push`; one more pop closes the
+  ;; loop entry together with that boundary and lands on the enclosing frame's
+  ;; live top.  A second pop would walk past the boundary and close the caller's
+  ;; bindings, which left every later reference to a parameter "unbound".
   (scope-pop p))
 
 ;;; (letrec ((f [x T] ...) ...) body)
@@ -968,7 +1097,7 @@
       ([val-n Int] (child p node 2)))
     (if (or (< target 0) (< val-n 0))
       (begin (diag p node "set! expects a place and a value") (c-unit p))
-      (if (and (= (kind-of p target) 6) (str= (name-of p (head-of p target)) "."))
+      (if (and (= (kind-of p target) KIND-LIST) (str= (name-of p (head-of p target)) "."))
         (let (([base-n Int] (child p target 1))
             ([field-n Int] (child p target 2)))
           (let (([v Int] (elab-expr p base-n -1 tenv ret)))
@@ -1018,9 +1147,34 @@
                 (loop (next-of p cl)))))))
       (if (= (vec-len out) 0)
         (coerce-to p node v expected)
-        (let (([items Int] (c-list-of p out))
-            ([ty0 Int] (clause-ty p (vec-at out 0))))
-          (coerce-to p node (c-elim p v items ty0) expected))))))
+        (let (([ty Int] (clause-join p node out)))
+          (begin
+            (clause-coerce p node out ty)
+            (coerce-to p node (c-elim p v (c-list-of p out) ty) expected)))))))
+
+;;; Joint result type of every clause: `Bot` branches are ignored
+;;; (`docs/compiler.md` §4 rule 3), and a genuine disagreement between two
+;;; clause types is diagnosed by `branch-join` instead of silently keeping the
+;;; first clause's type.
+(define (clause-join [p Prog] [at Int] [clauses (Vec Int)]) Int
+  (let (([c Core] (. p core)))
+    (let loop (([k Int] 1) ([joint Int] (p-ty c (vec-at clauses 0))))
+      (if (>= k (vec-len clauses))
+        joint
+        (loop (+ k 1) (branch-join p at joint (p-ty c (vec-at clauses k))))))))
+
+;;; Push `ty` back into every clause: coerce its body and re-tag the clause.
+(define (clause-coerce [p Prog] [at Int] [clauses (Vec Int)] [ty Int]) Int
+  (let (([c Core] (. p core)))
+    (let loop (([k Int] 0))
+      (if (>= k (vec-len clauses))
+        0
+        (let (([clause Int] (vec-at clauses k)))
+          (let (([cell Int] (p-c c clause)))
+            (begin
+              (p-set-a c cell (coerce p at (p-a c cell) (p-ty c (p-a c cell)) ty))
+              (p-set-ty c clause ty)
+              (loop (+ k 1)))))))))
 
 (define (elab-elim-clause [p Prog] [out (Vec Int)] [sty Int] [pat Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([ctor-n Int] (head-of p pat))
@@ -1050,7 +1204,6 @@
                 (vec-push! out (mk-clause p ct (c-list-of p vars) b (p-ty (. p core) b)))
                 0))))))))
 
-(define (clause-ty [p Prog] [clause Int]) Int (p-ty (. p core) clause))
 (define (body-list [p Prog] [b Int]) Int (c-list p b -1))
 
 (define (mk-clause [p Prog] [ct Int] [vars Int] [b Int] [bt Int]) Int
@@ -1076,62 +1229,99 @@
 ;;; `(replace cell value)` / `(get cell)` — reference cells.
 (define (elab-ref-op [p Prog] [node Int] [op Int] [argc Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
+      ([nargs Int] (count-args p (next-of p (head-of p node))))
       ([cell-n Int] (child p node 1)))
-    (let (([cell Int] (elab-expr p cell-n -1 tenv ret)))
+    (if (not (= nargs argc))
+      (begin
+        (check-arity p node argc nargs)
+        (coerce-to p node (c-unit p) expected))
+      (let (([cell Int] (elab-expr p cell-n -1 tenv ret)))
       (let (([cty Int] (ty-solved (. p types) (p-ty (. p core) cell))))
         (if (not (= (ty-is-instance cty) 1))
           (begin
             (diag p node (str-concat "reference op needs a Ref, found " (ty-show p cty)))
             (coerce-to p node (c-unit p) expected))
           (let (([elem Int] (ty-arg (. p types) cty 0)))
-            (if (= op 22)
+            (if (= op OP-REFGET)
               (coerce-to p node (c-refget p cell elem) expected)
               (if (< (child p node 2) 0)
                 (coerce-to p node (c-unit p) expected)
                 (let (([v Int] (elab-expr p (child p node 2) elem tenv ret)))
-                  (coerce-to p node (c-refset p cell v elem) expected))))))))))
+                  (coerce-to p node (c-refset p cell v elem) expected)))))))))))
+
+;;; Count the effective arguments of a surface call: a `#:` tag is skipped and
+;;; its value counts — exactly the walk every argument loop below performs.
+(define (count-args [p Prog] [args Int]) Int
+  (let loop (([a Int] args) ([n Int] 0))
+    (if (< a 0)
+      n
+      (if (and (= (kind-of p a) KIND-SYM) (= (is-kw (name-of p a)) 1))
+        (loop (next-of p a) n)
+        (loop (next-of p a) (+ n 1))))))
+
+;;; Both a missing *and* an extra argument are errors: the old walks stopped at
+;;; `arity` and silently dropped whatever came after, so an arity bug only
+;;; showed up (or never did) at run time.
+(define (check-arity [p Prog] [at Int] [expected Int] [got Int]) Int
+  (if (= expected got)
+    0
+    (diag p at (str-concat "wrong number of arguments: expected "
+                (str-concat (int->str expected)
+                  (str-concat ", got " (int->str got)))))))
 
 ;;; Application: named loop, local closure, primitive, effect, constructor,
-;;; global function.
+;;; global function.  Each lookup runs once, and the cascade mirrors what the
+;;; callee can *be*.
 (define (elab-app-expr [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([head Int] (head-of p node)))
-    (let (([op String] (name-of p head)))
-      (cond
-        ((not (= (kind-of p head) 0))
-          (begin
-            (diag p node "application head must be an identifier")
-            (coerce-to p node (c-unit p) expected)))
-        ((>= (loop-lookup p head) 0)
-          (coerce-to p node
-                     (c-recur p (surf-args p node) (loop-lookup p head)
-                              (if (< expected 0) 0 expected))
-                     expected))
-        ((>= (scope-lookup p head) 0)
-          (elab-indirect p node (scope-lookup p head) expected tenv ret))
-        ((>= (prim-find op) 0)
-          (elab-prim p node (prim-find op) expected tenv ret))
-        ((>= (effect-find p op) 0)
-          (elab-perform p node (effect-find p op) expected tenv ret))
-        ((>= (ctor-find p op) 0)
-          (elab-ctor p node (ctor-find p op) expected expected))
-        ((>= (gv-find p head) 0)
-          (elab-global-call p node (gv-find p head) expected tenv ret))
-        ((>= (global-find p op) 0)
-          (elab-global-call-id p node (global-find p op) expected tenv ret))
-        (else
-          (begin
-            (diag p head (str-concat "unknown function " op))
-            (coerce-to p node (c-unit p) expected)))))))
+    (if (not (= (kind-of p head) KIND-SYM))
+      (begin
+        (diag p node "application head must be an identifier")
+        (coerce-to p node (c-unit p) expected))
+      (let (([op String] (name-of p head))
+          ([lid Int] (loop-lookup p head))
+          ([vid Int] (scope-lookup p head)))
+        (cond
+          ((>= lid 0)
+            ;; A back-edge never returns, so in an *inferred* position it is typed
+            ;; `Bot` (not `Unit`): `Bot` unifies with whatever the loop body turns
+            ;; out to be, while `Unit` forced `if`/`cond`/`begin` chains inside the
+            ;; body to unify `Int` with `Unit`.  In a typed position the expected
+            ;; type already matches the loop's.
+            (coerce-to p node
+                       (c-recur p (elab-recur-args p node lid tenv ret) lid
+                                (if (< expected 0) TY-BOT expected))
+                       expected))
+          ((>= vid 0) (elab-indirect p node vid expected tenv ret))
+          (else
+            (let (([pid Int] (prim-find op)))
+              (cond
+                ((>= pid 0) (elab-prim p node pid expected tenv ret))
+                ((>= (effect-find p op) 0)
+                  (elab-perform p node (effect-find p op) expected tenv ret))
+                ((>= (ctor-find p op) 0)
+                  (elab-ctor p node (ctor-find p op) expected expected))
+                (else
+                  (let (([gvid Int] (gv-find p head)))
+                    (if (>= gvid 0)
+                      (elab-global-call p node gvid expected tenv ret)
+                      (let (([gid Int] (global-find p op)))
+                        (if (>= gid 0)
+                          (elab-global-call-id p node gid expected tenv ret)
+                          (begin
+                            (diag p head (str-concat "unknown function " op))
+                            (coerce-to p node (c-unit p) expected)))))))))))))))
 
 (define (elab-indirect [p Prog] [node Int] [var Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena)))
-    (let (([args Int] (node-next i (head-of p node))))
+    (let (([args Int] (next-of p (head-of p node))))
       (let (([fty Int] (ty-solved (. p types) (var-ty p var))))
         (if (not (= (ty-is-instance fty) 1))
           (begin (diag p node "calling a non-function value") (c-unit p))
           (let (([arity Int] (- (ty-arity (. p types) fty) 1))
               ([vals (Vec Int)] (vec-new)))
             (begin
+              (check-arity p node arity (count-args p args))
               (let loop (([a Int] args) ([k Int] 0))
                 (if (< a 0)
                   0
@@ -1151,13 +1341,13 @@
 (define (elab-global-call [p Prog] [node Int] [gvid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([g Globals] (. p globals)))
     (let (([kind Int] (vec-at (. g gv-kinds) gvid)))
-      (if (not (= kind 0))
+      (if (not (= kind GV-FUN))
         (begin (diag p node "callee is not a function") (c-unit p))
         (elab-global-call-id p node (vec-at (. g gv-ids) gvid) expected tenv ret)))))
 
 (define (elab-global-call-id [p Prog] [node Int] [gid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([g Globals] (. p globals)))
-    (if (= (vec-at (. g gl-kinds) gid) 1)
+    (if (= (vec-at (. g gl-kinds) gid) GL-EXTERN)
       (elab-extern-call p node gid expected tenv ret)
       (elab-template-call p node gid expected tenv ret))))
 
@@ -1165,7 +1355,7 @@
   (let (([g Globals] (. p globals)))
     (let (([fty Int] (vec-at (. g gl-fty) gid))
         ([i Arena] (. p arena)))
-      (let (([args Int] (node-next i (head-of p node))))
+      (let (([args Int] (next-of p (head-of p node))))
         (let (([arity Int] (- (ty-arity (. p types) fty) 1)))
           (elab-call-with p node gid fty arity args expected tenv ret))))))
 
@@ -1173,13 +1363,14 @@
   (let (([i Arena] (. p arena))
       ([vals (Vec Int)] (vec-new)))
     (begin
+      (check-arity p node arity (count-args p args))
       (let loop (([a Int] args) ([k Int] 0))
         (if (< a 0)
           0
           (if (>= k arity)
             0
             (let (([want Int] (ty-arg (. p types) fty k)))
-              (if (and (= (kind-of p a) 0) (= (is-kw (name-of p a)) 1))
+              (if (and (= (kind-of p a) KIND-SYM) (= (is-kw (name-of p a)) 1))
                 (loop (next-of p a) k)
                 (let (([v Int] (elab-expr p a want tenv ret)))
                   (begin
@@ -1194,7 +1385,7 @@
 ;;; the arguments, instantiate the template, then re-elaborate against the
 ;;; instance's concrete types.
 (define (elab-template-call [p Prog] [node Int] [tmpl Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
-  (template-call p node tmpl (node-next (. p arena) (head-of p node)) expected tenv ret))
+  (template-call p node tmpl (next-of p (head-of p node)) expected tenv ret))
 
 ;;; `(Ctor args...)`
 (define (elab-ctor [p Prog] [at Int] [ct Int] [hint Int] [expected Int]) Int
@@ -1206,9 +1397,10 @@
       (if (< inst 0)
         (begin (diag p at "cannot infer the constructor's type arguments") (c-unit p))
         (let (([i Arena] (. p arena)))
-          (let (([args Int] (node-next i (head-of p at)))
+          (let (([args Int] (next-of p (head-of p at)))
               ([vals (Vec Int)] (vec-new)))
             (begin
+              (check-arity p at n (count-args p args))
               (let loop (([a Int] args) ([k Int] 0))
                 (if (< a 0)
                   0
@@ -1216,7 +1408,7 @@
                     0
                     (let (([fd Int] (ctor-field p ct k)))
                       (let (([fty Int] (field-ty p fd inst)))
-                        (let (([v Int] (if (and (= (kind-of p a) 0) (= (is-kw (name-of p a)) 1))
+                        (let (([v Int] (if (and (= (kind-of p a) KIND-SYM) (= (is-kw (name-of p a)) 1))
                                 (begin (diag p a "keyword arguments in constructor")
                                   (c-unit p))
                                 (elab-expr p a fty (vec-new) -1))))
@@ -1246,175 +1438,42 @@
 ;; ---------------------------------------------------------------------------
 ;;; Primitives
 ;; ---------------------------------------------------------------------------
-
-(define (prim-find [name String]) Int
-  (cond
-    ((str= name "+") 0)
-    ((str= name "-") 1)
-    ((str= name "*") 2)
-    ((str= name "/") 3)
-    ((str= name "rem") 4)
-    ((str= name "=") 5)
-    ((str= name "/=") 6)
-    ((str= name "!=") 6)
-    ((str= name "<") 7)
-    ((str= name "<=") 8)
-    ((str= name ">") 9)
-    ((str= name ">=") 10)
-    ((str= name "and") 11)
-    ((str= name "or") 12)
-    ((str= name "not") 13)
-    ((str= name "str-concat") 20)
-    ((str= name "str=") 21)
-    ((str= name "str-len") 22)
-    ((str= name "str-at") 23)
-    ((str= name "str-sub") 24)
-    ((str= name "str-find") 25)
-    ((str= name "str-has?") 26)
-    ((str= name "int->str") 30)
-    ((str= name "char->str") 31)
-    ((str= name "vec-new") 40)
-    ((str= name "vec-push!") 41)
-    ((str= name "vec-len") 42)
-    ((str= name "vec-at") 43)
-    ((str= name "vec-set!") 44)
-    ((str= name "vec-free!") 45)
-    ((str= name "print") 50)
-    ((str= name "println") 51)
-    ((str= name "print-int") 52)
-    ((str= name "print-bool") 53)
-    ((str= name "print-newline") 54)
-    ((str= name "eprint") 55)
-    ((str= name "eprint-int") 56)
-    ((str= name "flush") 57)
-    ((str= name "abort-process") 61)
-    ((str= name "exit") 60)
-    ((str= name "argc") 62)
-    ((str= name "argv") 63)
-    ((str= name "read-file") 64)
-    ((str= name "write-file") 65)
-    ((str= name "system") 66)
-    ((str= name "getenv") 67)
-    (else -1)))
-
-(define (prim-arity [pid Int]) Int
-  (cond
-    ((and (>= pid 0) (<= pid 12)) 2)
-    ((= pid 13) 1)
-    ((= pid 20) 2)
-    ((= pid 21) 2)
-    ((= pid 22) 1)
-    ((= pid 23) 2)
-    ((= pid 24) 3)
-    ((= pid 25) 2)
-    ((= pid 26) 2)
-    ((= pid 30) 1)
-    ((= pid 31) 1)
-    ((= pid 40) 0)
-    ((= pid 41) 2)
-    ((= pid 42) 1)
-    ((= pid 43) 2)
-    ((= pid 44) 3)
-    ((= pid 45) 1)
-    ((= pid 54) 0)
-    ((= pid 57) 0)
-    ((= pid 60) 1)
-    ((= pid 61) 1)
-    ((= pid 62) 0)
-    ((= pid 63) 1)
-    ((= pid 64) 1)
-    ((= pid 65) 2)
-    ((= pid 66) 1)
-    ((= pid 67) 1)
-    (else 1)))
-
-(define (prim-param-ty [pid Int] [k Int]) Int
-  (cond
-    ((and (>= pid 0) (<= pid 4)) 2)
-    ((and (>= pid 5) (<= pid 10)) 2)
-    ((and (>= pid 11) (<= pid 13)) 1)
-    ((= pid 20) 3)
-    ((= pid 21) 3)
-    ((= pid 22) 3)
-    ((= pid 23) (if (= k 0) 3 2))
-    ((= pid 24) (if (= k 0) 3 2))
-    ((= pid 25) 3)
-    ((= pid 26) 3)
-    ((= pid 30) 2)
-    ((= pid 31) 2)
-    ((= pid 41) 6)
-    ((= pid 42) 6)
-    ((= pid 43) (if (= k 0) 6 2))
-    ((= pid 44) (if (= k 0) 6 2))
-    ((= pid 45) 6)
-    ((= pid 52) 2)
-    ((= pid 53) 1)
-    ((= pid 56) 2)
-    ((= pid 50) 3)
-    ((= pid 51) 3)
-    ((= pid 55) 3)
-    ((>= pid 60) 2)
-    (else 6)))
-
-(define (prim-ret [pid Int]) Int
-  (cond
-    ((<= pid 4) 2)
-    ((and (>= pid 5) (= pid 13)) 1)
-    ((= pid 20) 3)
-    ((= pid 21) 1)
-    ((= pid 22) 2)
-    ((= pid 23) 2)
-    ((= pid 24) 3)
-    ((= pid 25) 2)
-    ((= pid 26) 1)
-    ((= pid 30) 3)
-    ((= pid 31) 3)
-    ((= pid 40) 6)
-    ((= pid 41) 0)
-    ((= pid 42) 2)
-    ((= pid 43) 6)
-    ((= pid 44) 0)
-    ((= pid 45) 0)
-    ((and (>= pid 50) (<= pid 57)) 0)
-    ((= pid 60) 0)
-    ((= pid 61) 0)
-    ((= pid 62) 2)
-    ((= pid 63) 3)
-    ((= pid 64) 3)
-    ((= pid 65) 1)
-    ((= pid 66) 2)
-    ((= pid 67) 3)
-    (else 0)))
+;;; Primitives
+;; ---------------------------------------------------------------------------
+;;;
+;;; The primitive table (name lookup, arity, operand and result types) lives in
+;;; `prim.irq` — one source of truth shared with `codegen_core.irq`.
 
 ;;; A primitive application.  `vec-new`/`vec-at`/`vec-push!`/`vec-set!` are
 ;;; polymorphic in the element type, so they are elaborated from the vector's
 ;;; inferred type rather than from a monomorphic signature.
 (define (elab-prim [p Prog] [node Int] [pid Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena)))
-    (let (([args Int] (node-next i (head-of p node))))
+    (let (([args Int] (next-of p (head-of p node))))
       (cond
-        ((= pid 40) (elab-vec-new p node expected))
-        ((= pid 43) (elab-vec-at p node args expected tenv ret))
-        ((= pid 41) (elab-vec-push p node args expected tenv ret))
-        ((= pid 44) (elab-vec-set p node args expected tenv ret))
-        ((= pid 45) (elab-prim-fixed p node pid args 6 0 expected tenv ret))
-        ((or (= pid 0) (= pid 1) (= pid 2) (= pid 3) (= pid 4))
+        ((= pid PRIM-VEC-NEW) (elab-vec-new p node args expected))
+        ((= pid PRIM-VEC-AT) (elab-vec-at p node args expected tenv ret))
+        ((= pid PRIM-VEC-PUSH) (elab-vec-push p node args expected tenv ret))
+        ((= pid PRIM-VEC-SET) (elab-vec-set p node args expected tenv ret))
+        ((and (>= pid PRIM-ADD) (<= pid PRIM-REM))
           (elab-arith p node pid args expected tenv ret))
-        ((or (= pid 5) (= pid 6) (= pid 7) (= pid 8) (= pid 9) (= pid 10))
+        ((and (>= pid PRIM-EQ) (<= pid PRIM-GE))
           (elab-compare p node pid args expected tenv ret))
-        ((or (= pid 11) (= pid 12))
-          (elab-andor p node expected tenv ret (if (= pid 11) 1 0)))
-        ((or (= pid 60) (= pid 61))
-          (elab-prim-fixed p node pid args (prim-arity pid) 5
+        ((or (= pid PRIM-AND) (= pid PRIM-OR))
+          (elab-andor p node expected tenv ret (if (= pid PRIM-AND) 1 0)))
+        ((or (= pid PRIM-EXIT) (= pid PRIM-ABORT))
+          ;; `exit` / `abort-process` never return, so they have type `Bot`.
+          (elab-prim-fixed p node pid args (prim-arity pid) TY-BOT
             expected tenv ret))
         (else
-          (elab-prim-fixed p node pid args (prim-arity pid) (prim-ret pid)
+          (elab-prim-fixed p node pid args (prim-arity pid) (prim-ret-ty pid)
             expected tenv ret))))))
 
 (define (elab-prim-fixed [p Prog] [node Int] [pid Int] [args Int] [arity Int] [rty Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([vals (Vec Int)] (vec-new)))
     (begin
+      (check-arity p node arity (count-args p args))
       (let loop (([a Int] args) ([k Int] 0))
         (if (< a 0)
           0
@@ -1427,69 +1486,81 @@
                   (loop (next-of p a) (+ k 1))))))))
       (coerce p node (c-prim p pid (c-list-of p vals) rty) rty expected))))
 
+;;; A primitive application.  The single `fold-arith` call below builds the
+;;; n-ary left-nested chain once (it used to run twice, doubling both the work
+;;; and every diagnostic on a bad operand).
 (define (elab-arith [p Prog] [node Int] [pid Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([first Int] args))
     (if (< first 0)
-      (coerce-to p node (c-int p 0) expected)
-      (let (([v0 Int] (elab-expr p first 2 tenv ret)))
+      (begin
+        (diag p node "arithmetic expects at least one operand")
+        (coerce-to p node (c-int p 0) expected))
+      (let (([v0 Int] (elab-expr p first TY-INT tenv ret)))
         (begin
-          (if (= (unify p first (p-ty (. p core) v0) 2) 0)
+          (if (= (unify p first (p-ty (. p core) v0) TY-INT) 0)
             (diag p first "arithmetic expects Int operands")
             0)
-          (fold-arith p node pid (next-of p first) (coerce p first v0 (p-ty (. p core) v0) 2) 2 tenv ret)
-          (coerce p node (fold-arith p node pid (next-of p first)
-              (coerce p first v0 (p-ty (. p core) v0) 2) 2 tenv ret)
-            2 expected))))))
+          (coerce p node
+            (fold-arith p node pid (next-of p first)
+              (coerce p first v0 (p-ty (. p core) v0) TY-INT) TY-INT tenv ret)
+            TY-INT expected))))))
 
 (define (fold-arith [p Prog] [node Int] [pid Int] [a Int] [acc Int] [acc-ty Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena)))
     (if (< a 0)
       acc
-      (let (([v Int] (elab-expr p a 2 tenv ret)))
-        (let (([v2 Int] (coerce p a v (p-ty (. p core) v) 2)))
+      (let (([v Int] (elab-expr p a TY-INT tenv ret)))
+        (let (([v2 Int] (coerce p a v (p-ty (. p core) v) TY-INT)))
           (begin
-            (if (= (unify p a (p-ty (. p core) v) 2) 0)
+            (if (= (unify p a (p-ty (. p core) v) TY-INT) 0)
               (diag p a "arithmetic expects Int operands")
               0)
-            (fold-arith p node pid (next-of p a)
-              (c-prim p pid (c-list p acc (c-list p v2 -1)) 2)
-              2 tenv ret)))))))
+              (fold-arith p node pid (next-of p a)
+              (c-prim p pid (c-list p acc (c-list p v2 -1)) TY-INT)
+              TY-INT tenv ret)))))))
 
 (define (elab-compare [p Prog] [node Int] [pid Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([a0 Int] args)
       ([a1 Int] (next-of p args)))
-    (if (< a1 0)
-      (coerce-to p node (c-bool p 0) expected)
-      (let (([v0 Int] (elab-expr p a0 2 tenv ret))
-          ([v1 Int] (elab-expr p a1 2 tenv ret)))
-        (begin
-          (if (= (unify p a0 (p-ty (. p core) v0) 2) 0)
-            (diag p a0 "comparison expects Int operands")
-            0)
-          (if (= (unify p a1 (p-ty (. p core) v1) 2) 0)
-            (diag p a1 "comparison expects Int operands")
-            0)
-          (coerce-to p node
-            (c-prim p pid
-              (c-list p (coerce p a0 v0 2 2) (c-list p (coerce p a1 v1 2 2) -1))
-              1)
-            expected))))))
+    (begin
+      (check-arity p node 2 (count-args p args))
+      (if (< a1 0)
+        (coerce-to p node (c-bool p 0) expected)
+        (let (([v0 Int] (elab-expr p a0 TY-INT tenv ret))
+            ([v1 Int] (elab-expr p a1 TY-INT tenv ret)))
+          (begin
+            (if (= (unify p a0 (p-ty (. p core) v0) TY-INT) 0)
+              (diag p a0 "comparison expects Int operands")
+              0)
+            (if (= (unify p a1 (p-ty (. p core) v1) TY-INT) 0)
+              (diag p a1 "comparison expects Int operands")
+              0)
+            (coerce-to p node
+              (c-prim p pid
+                (c-list p (coerce p a0 v0 TY-INT TY-INT)
+                  (c-list p (coerce p a1 v1 TY-INT TY-INT) -1))
+                TY-BOOL)
+              expected)))))))
 
-(define (elab-vec-new [p Prog] [node Int] [expected Int]) Int
-  (let (([want Int] (if (< expected 0) -1 (ty-solved (. p types) expected))))
-    (if (>= want 0)
-      (if (= (ty-is-instance want) 1)
-        (if (= (ty-kind (. p types) want) 2)
-          (c-prim p 40 -1 want)
-          (c-prim p 40 -1 (ty-vec p (ty-mvar-fresh p))))
-        (c-prim p 40 -1 (ty-vec p (ty-mvar-fresh p))))
-      (c-prim p 40 -1 (ty-vec p (ty-mvar-fresh p))))))
+(define (elab-vec-new [p Prog] [node Int] [args Int] [expected Int]) Int
+  (begin
+    (check-arity p node 0 (count-args p args))
+    (let (([want Int] (if (< expected 0) -1 (ty-solved (. p types) expected))))
+      (if (>= want 0)
+        (if (= (ty-is-instance want) 1)
+          (if (= (ty-kind (. p types) want) TYKIND-VEC)
+            (c-prim p PRIM-VEC-NEW -1 want)
+            (c-prim p PRIM-VEC-NEW -1 (ty-vec p (ty-mvar-fresh p))))
+          (c-prim p PRIM-VEC-NEW -1 (ty-vec p (ty-mvar-fresh p))))
+        (c-prim p PRIM-VEC-NEW -1 (ty-vec p (ty-mvar-fresh p)))))))
 
 (define (elab-vec-at [p Prog] [node Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([a0 Int] args))
+    (begin
+      (check-arity p node 2 (count-args p args))
     (let (([a1 Int] (next-of p a0)))
       (let (([v0 Int] (elab-expr p a0 -1 tenv ret))
           ([v1 Int] (elab-expr p a1 2 tenv ret)))
@@ -1498,11 +1569,13 @@
             (begin (diag p a0 "vec-at expects a vector") (coerce-to p node (c-unit p) expected))
             (let (([elem Int] (ty-arg (. p types) vty 0)))
               (coerce-to p node
-                (c-prim p 43 (c-list p v0 (c-list p v1 -1)) elem) expected))))))))
+                (c-prim p 43 (c-list p v0 (c-list p v1 -1)) elem) expected)))))))))
 
 (define (elab-vec-push [p Prog] [node Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([a0 Int] args))
+    (begin
+      (check-arity p node 2 (count-args p args))
     (let (([a1 Int] (next-of p a0)))
       (let (([v0 Int] (elab-expr p a0 -1 tenv ret)))
         (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) v0))))
@@ -1515,11 +1588,13 @@
                     (c-list p v0
                       (c-list p (coerce p a1 v1 (p-ty (. p core) v1) elem) -1))
                     0)
-                  expected)))))))))
+                  expected))))))))))
 
 (define (elab-vec-set [p Prog] [node Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int
   (let (([i Arena] (. p arena))
       ([a0 Int] args))
+    (begin
+      (check-arity p node 3 (count-args p args))
     (let (([a1 Int] (next-of p a0)))
       (let (([a2 Int] (next-of p a1)))
         (let (([v0 Int] (elab-expr p a0 -1 tenv ret)))
@@ -1536,7 +1611,7 @@
                           (c-list p (coerce p a2 v2 (p-ty (. p core) v2) elem)
                             -1)))
                       0)
-                    expected))))))))))
+                    expected)))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;;; Top level
@@ -1576,7 +1651,7 @@
 (define (forall-names [p Prog] [node Int]) Int
   (if (< node 0)
     -1
-    (if (and (= (kind-of p node) 0) (str= (name-of p node) "#:forall"))
+    (if (and (= (kind-of p node) KIND-SYM) (str= (name-of p node) "#:forall"))
       (let (([params Int] (next-of p node)))
         (if (< params 0)
           -1
@@ -1591,13 +1666,13 @@
 
 ;;; Skip a leading `#:forall` flag (and its parameter list).
 (define (skip-if-forall [p Prog] [node Int]) Int
-  (if (and (>= node 0) (= (kind-of p node) 0) (str= (name-of p node) "#:forall"))
+  (if (and (>= node 0) (= (kind-of p node) KIND-SYM) (str= (name-of p node) "#:forall"))
     (next-of p (next-of p node))
     node))
 
 ;;; Skip one `#:key value` flag pair.
 (define (skip-flag [p Prog] [node Int]) Int
-  (if (and (>= node 0) (= (kind-of p node) 0) (= (is-kw (name-of p node)) 1))
+  (if (and (>= node 0) (= (kind-of p node) KIND-SYM) (= (is-kw (name-of p node)) 1))
     (next-of p (next-of p node))
     node))
 
@@ -1633,7 +1708,7 @@
 ;;; `(define-type [#:forall (T ...)] Name (Ctor [f T] ...) ...)`
 (define (register-adt [p Prog] [form Int]) Int
   (let (([g Globals] (. p globals)))
-    (if (not (and (= (kind-of p form) 6) (str= (name-of p (head-of p form)) "define-type")))
+    (if (not (and (= (kind-of p form) KIND-LIST) (str= (name-of p (head-of p form)) "define-type")))
       0
       (let (([after Int] (next-of p (head-of p form))))
         (let (([tps Int] (forall-names p after))
@@ -1670,7 +1745,7 @@
             (begin
               (vec-set! (. g ct-next) ct (vec-at (. g ad-ctors) ad))
               (vec-set! (. g ad-ctors) ad ct)
-              (gv-add p name-n 1 ct)
+              (gv-add p name-n GV-CTOR ct)
               ct)))))))
 
 ;;; `(extern #:abi C [(name [p T] ...) Ret] ...)`
@@ -1695,14 +1770,18 @@
             (let loop (([q Int] (next-of p name-n)))
               (if (>= q 0)
                 (begin
+                  ;; `q` is one parameter `[name Type]`: its *type* is the next
+                  ;; node after the parameter's head, not the parameter's next
+                  ;; sibling (which used to hand `elab-type` the following
+                  ;; parameter's whole `[name Type]` list).
                   (vec-push! tys
-                    (elab-type p (if (list? p q) (next-of p q) -1) tenv))
+                    (elab-type p (if (list? p q) (next-of p (head-of p q)) -1) tenv))
                   (loop (next-of p q)))
                 0))
-            (let (([gid Int] (global-add p name-n 1
+            (let (([gid Int] (global-add p name-n GL-EXTERN
                     (ty-fn p tys (elab-type p ret-n tenv))
                     -1)))
-              (begin (gv-add p name-n 0 gid) gid))))))))
+              (begin (gv-add p name-n GV-FUN gid) gid))))))))
 
 ;;; `(define-sig [#:forall (T ...)] Name item ...)`
 (define (register-sig [p Prog] [form Int]) Int
@@ -1726,9 +1805,9 @@
     0
     (let (([first Int] (head-of p item)))
       (cond
-        ((and (= (kind-of p first) 0) (str= (name-of p first) "#:effect"))
+        ((and (= (kind-of p first) KIND-SYM) (str= (name-of p first) "#:effect"))
           (register-effect p sg (next-of p first) (next-of p (next-of p first))))
-        ((and (= (kind-of p first) 0) (= (is-kw (name-of p first)) 1)) 0)
+        ((and (= (kind-of p first) KIND-SYM) (= (is-kw (name-of p first)) 1)) 0)
         ((list? p first) (register-effect p sg first (next-of p item)))
         (else 0)))))
 
@@ -1747,14 +1826,14 @@
               0))
           (let (([ef Int] (effect-add p name-n sg (c-list-of p ps)
                   (vec-len ps) ret-n)))
-            (begin (gv-add p name-n 3 ef) ef)))))))
+            (begin (gv-add p name-n GV-EFFECT ef) ef)))))))
 
 ;;; `#:as name` on `define-alg`; the signature name stands in when absent.
 (define (alg-name [p Prog] [flags Int] [fallback Int]) Int
   (let loop (([cur Int] flags))
     (if (< cur 0)
       fallback
-      (if (and (= (kind-of p cur) 0) (str= (name-of p cur) "#:as"))
+      (if (and (= (kind-of p cur) KIND-SYM) (str= (name-of p cur) "#:as"))
         (next-of p cur)
         (loop (skip-flag p cur))))))
 
@@ -1773,25 +1852,59 @@
             (vec-push! (. g al-names) name-n)
             (vec-push! (. g al-sig) sg)
             (vec-push! (. g al-hands) -1)
-            (gv-add p name-n 2 al)
+            (gv-add p name-n GV-ALG al)
             al))))))
 
-;;; `(define (name ...) Ret body ...)`: a template, instantiated eagerly when it
-;;; is not generic.
+;;; `(define (name ...) Ret body ...)` — a template, instantiated eagerly when
+;;; it is not generic.  `(define name value)` is a top-level constant instead.
 (define (register-define [p Prog] [form Int]) Int
   (let (([g Globals] (. p globals))
         ([sig-n Int] (skip-if-forall p (next-of p (head-of p form)))))
     (if (< sig-n 0)
       (begin (diag p form "malformed define") 0)
-      (let (([s Sig] (parse-define p form))
-            ([name-n Int] (head-of p sig-n)))
-        (if (< name-n 0)
-          (begin (diag p form "malformed define") 0)
-          (let (([tmpl Int] (global-add p name-n 0 -1 form)))
-            (begin
-              (gv-add p name-n 0 tmpl)
-              (if (< (. s s-tps) 0) (instantiate p tmpl (vec-new)) 0)
-              tmpl)))))))
+      (if (= (kind-of p sig-n) KIND-SYM)
+        ;; `(define name value)`: a compile-time constant, elaborated on demand
+        ;; by `elab-value-define` and inlined at every use site.
+        (register-value p form sig-n)
+        (let (([s Sig] (parse-define p form))
+              ([name-n Int] (head-of p sig-n)))
+          (if (< name-n 0)
+            (begin (diag p form "malformed define") 0)
+            (let (([tmpl Int] (global-add p name-n GL-TEMPLATE -1 form)))
+              (begin
+                (gv-add p name-n GV-FUN tmpl)
+                (if (< (. s s-tps) 0)
+                  (declare-instance-fty p s (instantiate p tmpl (vec-new)))
+                  0)
+                tmpl))))))))
+
+;;; `(define name value)`: register the constant; its value node rides in
+;;; `gl-surf` and its elaborated Core body is memoised in `gl-bodies`.
+(define (register-value [p Prog] [form Int] [name-n Int]) Int
+  (let (([value-n Int] (next-of p name-n)))
+    (if (< value-n 0)
+      (begin (diag p form "malformed define") 0)
+      (gv-add p name-n GV-VALUE (global-add p name-n GL-VALUE -1 value-n)))))
+
+;;; Publish an instance's function type as soon as its *signature* is known.
+;;; Calls then resolve through `gl-fty` alone and never have to elaborate the
+;;; callee's body inline — which used to nest one whole elaboration chain per
+;;; forward reference (the deepest one pushed the self-hosted compiler past the
+;;; 8 MB stack limit).
+(define (declare-instance-fty [p Prog] [s Sig] [inst Int]) Int
+  (let (([g Globals] (. p globals))
+      ([tenv (Vec Int)] (vec-new))
+      ([tys (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([k Int] 0))
+        (if (>= k (sig-nparams s))
+          0
+          (begin
+            (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
+            (loop (+ k 1)))))
+      (vec-set! (. g gl-fty) inst
+        (ty-fn p tys (elab-type p (. s s-ret) tenv)))
+      0)))
 
 ;;; Create (or reuse) the monomorphic instance of `tmpl` at `targs`.
 (define (instantiate [p Prog] [tmpl Int] [targs (Vec Int)]) Int
@@ -1799,7 +1912,7 @@
     (let (([found Int] (inst-find p tmpl targs)))
       (if (>= found 0)
         found
-        (let (([inst Int] (global-add p (vec-at (. g gl-names) tmpl) 2 -1
+        (let (([inst Int] (global-add p (vec-at (. g gl-names) tmpl) GL-INSTANCE -1
                 (vec-at (. g gl-surf) tmpl))))
           (begin
             (vec-set! (. g gl-templates) inst tmpl)
@@ -1817,7 +1930,7 @@
 ;;; Instantiate and elaborate the body of one instance.
 (define (elab-instance [p Prog] [inst Int]) Int
   (let (([g Globals] (. p globals)))
-    (if (not (= (vec-at (. g gl-kinds) inst) 2))
+    (if (not (= (vec-at (. g gl-kinds) inst) GL-INSTANCE))
       0
       (if (>= (vec-at (. g gl-bodies) inst) 0)
         0
@@ -1858,6 +1971,13 @@
                                   (scope-bind p v)
                                   (loop2 (+ k 1))))))
                           (vec-set! (. g gl-pvars) inst (targs-spine p pvs))))
+                      ;; Publish a placeholder body *before* elaborating the
+                      ;; real one: `gl-bodies >= 0` is the "already handled"
+                      ;; test, so recursive and mutually recursive calls find
+                      ;; this very instance (whose `gl-fty`/`gl-pvars` are
+                      ;; already in place) instead of re-entering `elab-instance`
+                      ;; and diverging.  The real body overwrites it below.
+                      (vec-set! (. g gl-bodies) inst (c-unit p))
                       (let (([body Int] (elab-body p (. s s-body) rty tenv rty)))
                         (begin
                           0
@@ -1879,7 +1999,11 @@
   (let (([g Globals] (. p globals))
       ([inst Int] (instantiate p tmpl (vec-new))))
     (begin
-      (elab-instance p inst)
+      ;; The signature already fixed `gl-fty` at registration; the body is
+      ;; elaborated by `elab-program`'s worklist, never inline here.
+      (if (>= (vec-at (. g gl-fty) inst) 0)
+        0
+        (elab-instance p inst))
       (elab-call-with p node inst (vec-at (. g gl-fty) inst)
         (sig-nparams s) args expected tenv ret))))
 
@@ -1890,6 +2014,7 @@
       ([n Int] (sig-nparams s))
       ([vals (Vec Int)] (vec-new)))
     (begin
+      (check-arity p node n (count-args p args))
       (let loop (([tp Int] (. s s-tps)))
         (if (>= tp 0)
           (let (([mv Int] (ty-mvar-fresh p)))
@@ -1903,7 +2028,7 @@
           0
           (if (>= k n)
             0
-            (if (and (= (kind-of p a) 0) (= (is-kw (name-of p a)) 1))
+            (if (and (= (kind-of p a) KIND-SYM) (= (is-kw (name-of p a)) 1))
               (args-loop (next-of p a) k)
               (let (([want Int] (elab-type p (sig-param-ty s k) genv)))
                 (let (([v Int] (elab-expr p a want tenv ret)))
@@ -1915,7 +2040,7 @@
           0
           (let (([solved Int] (ty-solved (. p types) (vec-at targs k))))
             (begin
-              (vec-set! targs k (if (= (ty-is-mvar solved) 1) 6 solved))
+              (vec-set! targs k (if (= (ty-is-mvar solved) 1) TY-HANDLE solved))
               (solve (+ k 1))))))
       (let (([inst Int] (instantiate p tmpl targs)))
         (begin
@@ -1942,7 +2067,7 @@
           0
           (let (([form Int] (vec-at (ar-roots (. p arena)) i)))
             (begin
-              (if (= (kind-of p form) 6)
+              (if (= (kind-of p form) KIND-LIST)
                 (let (([op String] (name-of p (head-of p form))))
                   (cond
                     ((str= op "define") (register-define p form))

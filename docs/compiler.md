@@ -94,7 +94,7 @@ Inside a dedicated `(syntax-rules ...)` scope (keeping DSL combinators isolated 
 ```
 
 This hybrid **Bidirectional + Constraint-Unification** design solves two tensions at once:
-1. **Unification power for rank-1 & GC mode**: Fresh `MVar`s (`?α`), first-order Rémy `Row` unification, and $O(n\alpha(n))$ Union-Find congruence closure for `#:where` sharing equations give order-independent inference even when type annotations are omitted (GC image world).
+1. **Unification power for rank-1 & GC mode**: Fresh `MVar`s (`?α`), first-order Rémy `Row` unification, and $O(n\alpha(n))$ Union-Find congruence closure for `#:with` sharing equations give order-independent inference even when type annotations are omitted (GC image world).
 2. **Bidirectional stability for higher-rank extensions**: Passing `expected : Option Ty` top-down guides predicative erasable higher-rank `forall` types and `SigBound`s (`Region`, `Modal`, and $u_0$ erased types—never instantiated into HM `?α` metavariables), `(dyn Sig)` existential packing, and `Bot` bridging cleanly without higher-order unification.
 
 ### The Three `SyntheticMVarKind` Holes

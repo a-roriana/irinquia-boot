@@ -4,15 +4,24 @@
 ;;;   --tokens     token dump of one file
 ;;;   --parse      pretty-print the s-expression tree of one file
 ;;;   --roundtrip  parse -> print -> parse -> print must be a fixpoint
-;;;   --emit-llvm  verify and print LLVM IR for a whole module (imports incl.)
-;;;   --emit-obj   emit a native object file   (needs -o <out.o>)
-;;;   --check      elaborate/emit and report
-;;;   --build      emit, link and leave an executable (needs -o <exe>,
-;;;                IRQ_RUNTIME_O=<irq_runtime.o>, optional IRQ_LD_EXTRA)
+;;;   --emit-llvm  elab -> Core IR -> verify and print LLVM IR (imports incl.)
+;;;   --emit-obj   elab -> Core IR -> native object file   (needs -o <out.o>)
+;;;   --check      elaborate the module and report its type diagnostics
+;;;   --build      elab -> Core IR -> object -> linked executable
+;;;                (needs -o <exe>, IRQ_RUNTIME_O=<irq_runtime.o>,
+;;;                 optional IRQ_LD_EXTRA)
+;;;
+;;; Everything past `--tokens`/`--parse`/`--roundtrip` runs the real
+;;; front-to-back pipeline: `sexp` surface syntax, `elab` bidirectional
+;;; elaboration into the typed Core IR of `core`, and the `codegen_core`
+;;; narrow-waist LLVM backend driving LLVM-C.
 
 (import lex)
 (import sexp)
-(import codegen)
+(import consts)
+(import core)
+(import elab)
+(import codegen_core)
 
 ;; The driver shells out to the C compiler, so it needs the two host hooks.
 (extern #:abi C
@@ -51,7 +60,7 @@
 ;;; ---------------------------------------------------------------------------
 
 (define (is-import [a Arena] [node Int]) Int
-  (if (= (node-kind a node) 6)
+  (if (= (node-kind a node) KIND-LIST)
       (let (([head Int] (node-head a node)))
         (if (< head 0)
             0
@@ -62,35 +71,56 @@
   (let (([head Int] (node-head a node)))
     (if (< head 0) "" (node-text a (node-next a head)))))
 
-(define (seen? [seen (Vec Int)] [path String]) Int
+(define (seen? [seen (Vec String)] [path String]) Int
   (let loop (([i Int] 0))
     (if (>= i (vec-len seen))
         0
         (if (str= (vec-at seen i) path) 1 (loop (+ i 1))))))
 
-(define (load-file [a Arena] [path String] [seen (Vec Int)]) Int
+;;; Direct `(import name)` targets of `path`, collected in a throwaway arena
+;;; so that nothing lands in the program arena yet.
+(define (scan-imports [path String] [names (Vec String)]) Int
+  (let (([s Arena] (new-arena)))
+    (let (([src String] (read-file path)))
+      (if (= 0 (str-len src))
+          0
+          (let (([toks Toks] (tokenize src)))
+            (begin
+              (parse-all toks src s)
+              (let loop (([i Int] 0) ([n Int] (vec-len (ar-roots s))))
+                (if (>= i n)
+                    0
+                    (let (([node Int] (vec-at (ar-roots s) i)))
+                      (begin
+                        (if (= (is-import s node) 1)
+                            (begin (vec-push! names (import-name s node)) 0)
+                            0)
+                        (loop (+ i 1) n)))))))))))
+
+;;; Load `path` and, transitively, everything it imports — **dependencies
+;;; before dependents**.  The arena's root order is the elaborator's work
+;;; order, so leaves come first and no instance ever has to be elaborated
+;;; inline inside another instance's body (which used to push the elaboration
+;;; stack thousands of frames deep).
+(define (load-file [a Arena] [path String] [seen (Vec String)]) Int
   (if (= (seen? seen path) 1)
       0
       (begin
         (vec-push! seen path)
-        (let (([src String] (read-file path)))
-          (if (= 0 (str-len src))
-              0
-              (let (([toks Toks] (tokenize src)))
-                (let (([before Int] (vec-len (ar-roots a))))
+        (let (([deps (Vec String)] (vec-new)))
+          (begin
+            (scan-imports path deps)
+            (let loop (([i Int] 0))
+              (if (>= i (vec-len deps))
+                  0
                   (begin
-                    (parse-all toks src a)
-                    (let (([after Int] (vec-len (ar-roots a))))
-                      (let loop (([i Int] before))
-                        (if (>= i after)
-                            0
-                            (let (([node Int] (vec-at (ar-roots a) i)))
-                              (begin
-                                (if (= (is-import a node) 1)
-                                    (load-file a (path-join (path-dir path) (import-name a node)) seen)
-                                    0)
-                                (loop (+ i 1)))))))
-                    0))))))))
+                    (load-file a (path-join (path-dir path) (vec-at deps i)) seen)
+                    (loop (+ i 1)))))
+            (let (([src String] (read-file path)))
+              (if (= 0 (str-len src))
+                  0
+                  (let (([toks Toks] (tokenize src)))
+                    (parse-all toks src a)))))))))
 
 ;;; One file, no imports (for the parse/token modes).
 (define (file-arena [path String]) Arena
@@ -151,22 +181,49 @@
                 (begin (println (str-concat "roundtrip ok: " (int->str (arena-size a)))) 0)
                 (begin (println "roundtrip MISMATCH") (exit 1)))))))))
 
+;;; ---------------------------------------------------------------------------
+;;; Elaboration: surface syntax -> typed Core IR
+;;; ---------------------------------------------------------------------------
+
+;;; Elaborate `<path>` (transitive imports included) and print one
+;;; `selfhost: <path>: error: <form>: <message>` line per type diagnostic.
+;;; Returns the diagnostic count: `0` means the module is well-typed.
+(define (report-elab [path String] [p Prog]) Int
+  (let (([a Arena] (. p arena))
+      ([d Diags] (. p diags)))
+    (let loop (([i Int] 0))
+      (if (>= i (diag-count-of d))
+        (diag-count-of d)
+        (begin
+          (println (str-concat "selfhost: "
+                     (str-concat path
+                       (str-concat ": error: "
+                         (str-concat (diag-form-text p i)
+                           (str-concat ": " (node-text a (diag-msg-i d i))))))))
+          (loop (+ i 1)))))))
+
 (define (report-emit-llvm [path String] [out-path String]) Int
-  (let (([a Arena] (module-arena path)))
-    (let (([ir String] (emit-llvm a)))
-      (if (= (str-len out-path) 0)
-        (begin (print ir) 0)
-        (if (write-file out-path ir)
-          0
-          (begin (println (str-concat "selfhost: cannot write " out-path)) (exit 1)))))))
+  (let (([p Prog] (elab-check (module-arena path))))
+    (if (> (report-elab path p) 0)
+      (exit 1)
+      (let (([ir String] (emit-llvm-core p)))
+        (if (= (str-len ir) 0)
+          (exit 1)
+          (if (= (str-len out-path) 0)
+            (begin (print ir) 0)
+            (if (write-file out-path ir)
+              0
+              (begin (println (str-concat "selfhost: cannot write " out-path)) (exit 1)))))))))
 
 (define (report-emit-obj [path String] [out-path String]) Int
   (if (= (str-len out-path) 0)
     (begin (println "selfhost: --emit-obj requires -o <out.o>") (exit 2))
-    (let (([a Arena] (module-arena path)))
-      (if (= (emit-object a out-path) 1)
-        0
-        (exit 1)))))
+    (let (([p Prog] (elab-check (module-arena path))))
+      (if (> (report-elab path p) 0)
+        (exit 1)
+        (if (= (emit-object-core p out-path) 1)
+          0
+          (exit 1))))))
 
 ;;; `cc -o <exe> <obj> <runtime.o> <extra>`; the runtime object and any extra
 ;;; link flags come from the environment so this file needs no build knowledge.
@@ -192,24 +249,25 @@
       (let (([cmd String] (build-command obj out)))
         (if (= 0 (str-len cmd))
           (begin (println "selfhost: set IRQ_RUNTIME_O to irq_runtime.o") (exit 2))
-          (let (([a Arena] (module-arena path)))
-            (begin
-              (if (= 0 (emit-object a obj))
-                (begin (println (str-concat "selfhost: cannot emit " obj)) (exit 1))
-                0)
-              (let (([status Int] (irq_system cmd)))
-                (begin
-                  (irq_system (str-concat "rm -f " obj))
-                  (if (= status 0)
-                    (begin (println (str-concat "selfhost: wrote " out)) 0)
-                    (begin (println "selfhost: link failed") (exit 1))))))))))))
+          (let (([p Prog] (elab-check (module-arena path))))
+            (if (> (report-elab path p) 0)
+              (exit 1)
+              (begin
+                (if (= 0 (emit-object-core p obj))
+                  (begin (println (str-concat "selfhost: cannot emit " obj)) (exit 1))
+                  0)
+                (let (([status Int] (irq_system cmd)))
+                  (begin
+                    (irq_system (str-concat "rm -f " obj))
+                    (if (= status 0)
+                      (begin (println (str-concat "selfhost: wrote " out)) 0)
+                      (begin (println "selfhost: link failed") (exit 1)))))))))))))
 
 (define (report-check [path String]) Int
-  (let (([a Arena] (module-arena path)))
-    (let (([ir String] (emit-llvm a)))
-      (if (= 0 (str-len ir))
-        (begin (println (str-concat "selfhost: " path)) (exit 1))
-        (begin (println (str-concat "selfhost: ok " path)) 0)))))
+  (let (([p Prog] (elab-check (module-arena path))))
+    (if (> (report-elab path p) 0)
+      (exit 1)
+      (begin (println (str-concat "selfhost: ok " path)) 0))))
 
 (define (run [path String] [mode String] [out-path String]) Int
   (cond

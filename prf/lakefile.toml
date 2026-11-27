@@ -27,5 +27,6 @@ roots = [
   "Proofs.LinAccounting",
   "Proofs.RValOblig",
   "Proofs.CellsMono",
+  "Proofs.LinSoundness",
   "Proofs.ModalitySoundness"
 ]

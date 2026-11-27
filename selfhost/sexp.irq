@@ -15,7 +15,7 @@
 (define-type Arena
   (Arena
     [kinds (Vec Int)]
-    [texts (Vec Int)]
+    [texts (Vec String)]
     [values (Vec Int)]
     [heads (Vec Int)]
     [nexts (Vec Int)]
@@ -27,7 +27,7 @@
   (Arena (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
 (define (ar-kinds [a Arena]) (Vec Int) (. a kinds))
-(define (ar-texts [a Arena]) (Vec Int) (. a texts))
+(define (ar-texts [a Arena]) (Vec String) (. a texts))
 (define (ar-values [a Arena]) (Vec Int) (. a values))
 (define (ar-heads [a Arena]) (Vec Int) (. a heads))
 (define (ar-nexts [a Arena]) (Vec Int) (. a nexts))
@@ -136,15 +136,7 @@
 ;;; Printing
 ;;; ---------------------------------------------------------------------------
 
-(define (indent-into [out (Vec Int)] [depth Int]) Int
-  (let loop (([i Int] 0))
-    (if (>= i depth)
-        (vec-len out)
-        (begin
-          (vec-push! out "  ")
-          (loop (+ i 1))))))
-
-(define (print-node [a Arena] [out (Vec Int)] [i Int] [depth Int]) Int
+(define (print-node [a Arena] [out (Vec String)] [i Int] [depth Int]) Int
   (let (([kind Int] (node-kind a i)))
     (cond
       ((or (= kind 6) (= kind 7))
@@ -166,7 +158,7 @@
     (vec-len out)))
 
 ;;; Concatenate the pieces collected in `out`.
-(define (join-pieces [out (Vec Int)]) String
+(define (join-pieces [out (Vec String)]) String
   (let loop (([i Int] 0) ([acc String] ""))
     (if (>= i (vec-len out))
         acc
@@ -175,7 +167,7 @@
 
 ;;; Render the arena as indented source text.
 (define (print-arena [a Arena]) String
-  (let (([out (Vec Int)] (vec-new)))
+  (let (([out (Vec String)] (vec-new)))
     (begin
       (let loop (([i Int] 0))
         (if (>= i (vec-len (. a roots)))

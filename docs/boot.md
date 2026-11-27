@@ -18,7 +18,7 @@ Instead, **hardcode** every surface feature directly in Rust in the simplest, mo
 | :--- | :--- | :--- |
 | **Elaboration (`Elab`)** | Lean-4-style `TermElab` + `ElabSuspend` + `SyntheticMVar` worklist | **None.** Hardcode all surface forms (`->`, `doto`, `when`, `set!`, `lease`, `.`, `with-alg`, `algebra`, `continue`, `named let`, `letrec`, `#:from`, etc.) directly in Rust `match` arms. |
 | **Pass Architecture** | Chez-style nanopasses + pass fusion | **None.** Direct AST evaluation (`src/image/`) or straightforward single/few-pass lowering. |
-| **Type / Row / `forall` Checking** | Bidirectional + HM/Rémy row unification + Union-Find `#:where` | **Erase or minimal sanity checks.** Parse annotations cleanly, then ignore/erase `forall`, `Region`, `Modal`, `#:row`, and `#:where` unless needed for simple dispatch. |
+| **Type / Row / `forall` Checking** | Bidirectional + HM/Rémy row unification + Union-Find `#:with` | **Erase or minimal sanity checks.** Parse annotations cleanly, then ignore/erase `forall`, `Region`, `Modal`, `#:row`, and `#:with` unless needed for simple dispatch. |
 | **Substructural / Borrow / Cut Checking** | Full `(U, K, B, C)`, `Loan`, `end-reg`, `StrengthenTy`, `CapturesWf` | **Do not implement in Rust.** Trust the bootstrap source; let the self-hosted compiler check itself once bootstrapped. |
 | **Protocols & Effects (`with-alg`, `continue`, `#:drop`)** | Full bipartite `ProtoSchema` static verification + `#:flat`/`#:hybrid`/`#:stacklet` lowering | **Hardcoded runtime CEK stack slicing** in `src/image/effects.rs` (single-shot `consumed` flag + dynamic prompt lookup). |
 | **Signatures & Algebras** | Static `RowResolve` + `RootTable` + SAM zero-coerce | **Simple flat lookup table / dynamic dispatch** in Rust. |

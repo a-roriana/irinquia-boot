@@ -1,0 +1,330 @@
+;;; selfhost/prim.irq — the single source of truth for host primitives.
+;;;
+;;; `elab.irq` (name lookup, arity, operand types) and `codegen_core.irq`
+;;; (ABI argument/result representations, C symbol names, inline lowering)
+;;; used to each carry their own copy of this table; every drift between the
+;;; copies was a latent miscompilation.  One module now owns it:
+;;;
+;;;   `prim-find`       name -> primitive id (`-1` when not a primitive)
+;;;   `prim-arity`      number of arguments
+;;;   `prim-param-ty`   type of argument `k`
+;;;   `prim-ret-ty`     result type of the Core `prim` node
+;;;   `prim-emit-kind`  `PRIMK-*`: inline arithmetic/cmp/logic/not, or runtime call
+;;;   `prim-abi-arg`    ABI representation (`REPR-*`) of argument `k`
+;;;   `prim-abi-ret`    ABI representation (`REPR-*`) of the runtime result
+;;;   `prim-cname`      C runtime symbol (`""` when the prim is inline)
+;;;
+;;; The ids themselves are the `PRIM-*` constants of `consts.irq`.  Name lookup
+;;; is grouped by semantic category, each group small enough to stay a shallow
+;;; dispatch (see `docs/compiler.md` §5 on fine-grained single-concern passes).
+
+(import consts)
+
+;;; ---------------------------------------------------------------------------
+;;; Name -> primitive id
+;;; ---------------------------------------------------------------------------
+
+(define (prim-arith-id [name String]) Int
+  (cond
+    ((str= name "+") PRIM-ADD)
+    ((str= name "-") PRIM-SUB)
+    ((str= name "*") PRIM-MUL)
+    ((str= name "/") PRIM-DIV)
+    ((str= name "rem") PRIM-REM)
+    (else -1)))
+
+(define (prim-cmp-id [name String]) Int
+  (cond
+    ((str= name "=") PRIM-EQ)
+    ((str= name "/=") PRIM-NE)
+    ((str= name "!=") PRIM-NE)
+    ((str= name "<") PRIM-LT)
+    ((str= name "<=") PRIM-LE)
+    ((str= name ">") PRIM-GT)
+    ((str= name ">=") PRIM-GE)
+    (else -1)))
+
+(define (prim-bool-id [name String]) Int
+  (cond
+    ((str= name "and") PRIM-AND)
+    ((str= name "or") PRIM-OR)
+    ((str= name "not") PRIM-NOT)
+    (else -1)))
+
+(define (prim-str-id [name String]) Int
+  (cond
+    ((str= name "str-concat") PRIM-STR-CONCAT)
+    ((str= name "str=") PRIM-STR-EQ)
+    ((str= name "str-len") PRIM-STR-LEN)
+    ((str= name "str-at") PRIM-STR-AT)
+    ((str= name "str-sub") PRIM-STR-SUB)
+    ((str= name "str-find") PRIM-STR-FIND)
+    ((str= name "str-has?") PRIM-STR-HAS)
+    (else -1)))
+
+(define (prim-conv-id [name String]) Int
+  (cond
+    ((str= name "int->str") PRIM-INT-TO-STR)
+    ((str= name "char->str") PRIM-CHAR-TO-STR)
+    (else -1)))
+
+(define (prim-vec-id [name String]) Int
+  (cond
+    ((str= name "vec-new") PRIM-VEC-NEW)
+    ((str= name "vec-push!") PRIM-VEC-PUSH)
+    ((str= name "vec-len") PRIM-VEC-LEN)
+    ((str= name "vec-at") PRIM-VEC-AT)
+    ((str= name "vec-set!") PRIM-VEC-SET)
+    ((str= name "vec-free!") PRIM-VEC-FREE)
+    (else -1)))
+
+(define (prim-print-id [name String]) Int
+  (cond
+    ((str= name "print") PRIM-PRINT)
+    ((str= name "println") PRIM-PRINTLN)
+    ((str= name "print-int") PRIM-PRINT-INT)
+    ((str= name "print-bool") PRIM-PRINT-BOOL)
+    ((str= name "print-newline") PRIM-PRINT-NEWLINE)
+    ((str= name "eprint") PRIM-EPRINT)
+    ((str= name "eprint-int") PRIM-EPRINT-INT)
+    ((str= name "flush") PRIM-FLUSH)
+    (else -1)))
+
+(define (prim-io-id [name String]) Int
+  (cond
+    ((str= name "exit") PRIM-EXIT)
+    ((str= name "abort-process") PRIM-ABORT)
+    ((str= name "argc") PRIM-ARGC)
+    ((str= name "argv") PRIM-ARGV)
+    ((str= name "read-file") PRIM-READ-FILE)
+    ((str= name "write-file") PRIM-WRITE-FILE)
+    ((str= name "system") PRIM-SYSTEM)
+    ((str= name "getenv") PRIM-GETENV)
+    (else -1)))
+
+;;; Ask each category in turn; `-1` means "this category does not claim the
+;;; name".  The categories are disjoint, so the first claim wins.
+(define (prim-find [name String]) Int
+  (let (([pid Int] (prim-arith-id name)))
+    (if (>= pid 0)
+      pid
+      (let (([pid2 Int] (prim-cmp-id name)))
+        (if (>= pid2 0)
+          pid2
+          (let (([pid3 Int] (prim-bool-id name)))
+            (if (>= pid3 0)
+              pid3
+              (let (([pid4 Int] (prim-str-id name)))
+                (if (>= pid4 0)
+                  pid4
+                  (let (([pid5 Int] (prim-conv-id name)))
+                    (if (>= pid5 0)
+                      pid5
+                      (let (([pid6 Int] (prim-vec-id name)))
+                        (if (>= pid6 0)
+                          pid6
+                          (let (([pid7 Int] (prim-print-id name)))
+                            (if (>= pid7 0) pid7 (prim-io-id name))))))))))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Arity
+;;; ---------------------------------------------------------------------------
+
+(define (prim-str-arity [pid Int]) Int
+  (cond
+    ((= pid PRIM-STR-LEN) 1)
+    ((= pid PRIM-STR-SUB) 3)
+    ((= pid PRIM-STR-AT) 2)
+    (else 2)))
+
+(define (prim-vec-arity [pid Int]) Int
+  (cond
+    ((= pid PRIM-VEC-NEW) 0)
+    ((= pid PRIM-VEC-LEN) 1)
+    ((= pid PRIM-VEC-FREE) 1)
+    ((= pid PRIM-VEC-PUSH) 2)
+    ((= pid PRIM-VEC-AT) 2)
+    (else 3)))                       ; vec-set!
+
+(define (prim-io-arity [pid Int]) Int
+  (cond
+    ((= pid PRIM-ARGC) 0)
+    ((= pid PRIM-WRITE-FILE) 2)
+    (else 1)))
+
+(define (prim-arity [pid Int]) Int
+  (cond
+    ((and (>= pid PRIM-ADD) (<= pid PRIM-OR)) 2)          ; arithmetic / comparison / and-or
+    ((= pid PRIM-NOT) 1)
+    ((and (>= pid PRIM-STR-CONCAT) (<= pid PRIM-STR-HAS)) (prim-str-arity pid))
+    ((and (>= pid PRIM-INT-TO-STR) (<= pid PRIM-CHAR-TO-STR)) 1)
+    ((and (>= pid PRIM-VEC-NEW) (<= pid PRIM-VEC-FREE)) (prim-vec-arity pid))
+    ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH))
+      (if (or (= pid PRIM-PRINT-NEWLINE) (= pid PRIM-FLUSH)) 0 1))
+    ((and (>= pid PRIM-EXIT) (<= pid PRIM-GETENV)) (prim-io-arity pid))
+    (else 1)))
+
+;;; ---------------------------------------------------------------------------
+;;; Operand and result types (`TY-*`)
+;;; ---------------------------------------------------------------------------
+
+(define (prim-str-param [pid Int] [k Int]) Int
+  (cond
+    ((or (= pid PRIM-STR-AT) (= pid PRIM-STR-SUB))
+      (if (= k 0) TY-STRING TY-INT))
+    (else TY-STRING)))
+
+(define (prim-vec-param [pid Int] [k Int]) Int
+  (cond
+    ((or (= pid PRIM-VEC-AT) (= pid PRIM-VEC-SET))
+      (if (= k 0) TY-HANDLE TY-INT))
+    (else TY-HANDLE)))
+
+(define (prim-print-param [pid Int]) Int
+  (cond
+    ((= pid PRIM-PRINT-BOOL) TY-BOOL)
+    ((or (= pid PRIM-PRINT-INT) (= pid PRIM-EPRINT-INT)) TY-INT)
+    ((or (= pid PRIM-PRINT) (= pid PRIM-PRINTLN) (= pid PRIM-EPRINT)) TY-STRING)
+    (else TY-HANDLE)))
+
+(define (prim-param-ty [pid Int] [k Int]) Int
+  (cond
+    ((and (>= pid PRIM-ADD) (<= pid PRIM-GE)) TY-INT)   ; arithmetic / comparison
+    ((and (>= pid PRIM-AND) (<= pid PRIM-NOT)) TY-BOOL)
+    ((and (>= pid PRIM-STR-CONCAT) (<= pid PRIM-STR-HAS)) (prim-str-param pid k))
+    ((and (>= pid PRIM-INT-TO-STR) (<= pid PRIM-CHAR-TO-STR)) TY-INT)
+    ((and (>= pid PRIM-VEC-PUSH) (<= pid PRIM-VEC-SET)) (prim-vec-param pid k))
+    ((= pid PRIM-VEC-FREE) TY-HANDLE)
+    ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH)) (prim-print-param pid))
+    ((and (>= pid PRIM-EXIT) (<= pid PRIM-ARGV)) TY-INT) ; exit/abort/argc/argv
+    ((and (>= pid PRIM-READ-FILE) (<= pid PRIM-GETENV)) TY-STRING)
+    (else TY-HANDLE)))
+
+(define (prim-str-ret [pid Int]) Int
+  (cond
+    ((or (= pid PRIM-STR-CONCAT) (= pid PRIM-STR-SUB)) TY-STRING)
+    ((or (= pid PRIM-STR-EQ) (= pid PRIM-STR-HAS)) TY-BOOL)
+    (else TY-INT)))
+
+(define (prim-vec-ret [pid Int]) Int
+  (cond
+    ((or (= pid PRIM-VEC-NEW) (= pid PRIM-VEC-AT)) TY-HANDLE)
+    ((= pid PRIM-VEC-LEN) TY-INT)
+    (else TY-UNIT)))
+
+(define (prim-ret-ty [pid Int]) Int
+  (cond
+    ((and (>= pid PRIM-ADD) (<= pid PRIM-REM)) TY-INT)
+    ((and (>= pid PRIM-EQ) (<= pid PRIM-NOT)) TY-BOOL)
+    ((and (>= pid PRIM-STR-CONCAT) (<= pid PRIM-STR-HAS)) (prim-str-ret pid))
+    ((and (>= pid PRIM-INT-TO-STR) (<= pid PRIM-CHAR-TO-STR)) TY-STRING)
+    ((and (>= pid PRIM-VEC-NEW) (<= pid PRIM-VEC-FREE)) (prim-vec-ret pid))
+    ((and (>= pid PRIM-PRINT) (<= pid PRIM-ABORT)) TY-UNIT) ; output + exit/abort
+    ((or (= pid PRIM-ARGC) (= pid PRIM-SYSTEM)) TY-INT)
+    ((= pid PRIM-WRITE-FILE) TY-BOOL)
+    ((or (= pid PRIM-ARGV) (= pid PRIM-READ-FILE) (= pid PRIM-GETENV)) TY-STRING)
+    (else TY-UNIT)))
+
+;;; ---------------------------------------------------------------------------
+;;; Codegen metadata (`codegen_core.irq`)
+;;; ---------------------------------------------------------------------------
+
+;;; Inline arithmetic/cmp/logic/not, or a call into the C runtime?
+(define (prim-emit-kind [pid Int]) Int
+  (cond
+    ((and (>= pid PRIM-ADD) (<= pid PRIM-REM)) PRIMK-ARITH)
+    ((and (>= pid PRIM-EQ) (<= pid PRIM-GE)) PRIMK-CMP)
+    ((or (= pid PRIM-AND) (= pid PRIM-OR)) PRIMK-LOGIC)
+    ((= pid PRIM-NOT) PRIMK-NOT)
+    (else PRIMK-CALL)))
+
+;;; ABI representation of argument `k` (`REPR-*`).
+(define (prim-abi-arg [pid Int] [k Int]) Int
+  (cond
+    ((= pid PRIM-PRINT-BOOL) REPR-I1)
+    ((and (>= pid PRIM-READ-FILE) (<= pid PRIM-GETENV)) REPR-PTR) ; file/env String
+    ((or (= pid PRIM-STR-CONCAT) (= pid PRIM-STR-EQ) (= pid PRIM-STR-FIND)
+        (= pid PRIM-STR-HAS)) REPR-PTR)
+    ((or (= pid PRIM-PRINT) (= pid PRIM-PRINTLN) (= pid PRIM-EPRINT)) REPR-PTR)
+    ((or (= pid PRIM-STR-LEN) (= pid PRIM-STR-AT) (= pid PRIM-STR-SUB))
+      (if (= k 0) REPR-PTR REPR-I64))
+    (else REPR-I64)))
+
+;;; ABI representation of the raw runtime result (`REPR-*`).
+(define (prim-str-abi-ret [pid Int]) Int
+  (cond
+    ((or (= pid PRIM-STR-CONCAT) (= pid PRIM-STR-SUB)) REPR-PTR)
+    ((or (= pid PRIM-STR-EQ) (= pid PRIM-STR-HAS)) REPR-I1)
+    (else REPR-I64)))
+
+(define (prim-vec-abi-ret [pid Int]) Int
+  (cond
+    ((or (= pid PRIM-VEC-PUSH) (= pid PRIM-VEC-SET) (= pid PRIM-VEC-FREE)) REPR-VOID)
+    (else REPR-I64)))
+
+(define (prim-abi-ret [pid Int]) Int
+  (cond
+    ((and (>= pid PRIM-STR-CONCAT) (<= pid PRIM-STR-HAS)) (prim-str-abi-ret pid))
+    ((and (>= pid PRIM-INT-TO-STR) (<= pid PRIM-CHAR-TO-STR)) REPR-PTR)
+    ((and (>= pid PRIM-VEC-NEW) (<= pid PRIM-VEC-FREE)) (prim-vec-abi-ret pid))
+    ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH)) REPR-VOID)
+    ((or (= pid PRIM-EXIT) (= pid PRIM-ABORT)) REPR-VOID)
+    ((or (= pid PRIM-ARGV) (= pid PRIM-READ-FILE) (= pid PRIM-GETENV)) REPR-PTR)
+    ((= pid PRIM-WRITE-FILE) REPR-I1)
+    (else REPR-I64)))
+
+;;; C runtime symbol for a primitive (`""` when it is lowered inline).
+(define (prim-str-cname [pid Int]) String
+  (cond
+    ((= pid PRIM-STR-CONCAT) "irq_str_concat")
+    ((= pid PRIM-STR-EQ) "irq_str_eq")
+    ((= pid PRIM-STR-LEN) "irq_str_len")
+    ((= pid PRIM-STR-AT) "irq_str_at")
+    ((= pid PRIM-STR-SUB) "irq_str_sub")
+    ((= pid PRIM-STR-FIND) "irq_str_find")
+    ((= pid PRIM-STR-HAS) "irq_str_has")
+    (else "")))
+
+(define (prim-vec-cname [pid Int]) String
+  (cond
+    ((= pid PRIM-VEC-NEW) "irq_vec_new")
+    ((= pid PRIM-VEC-PUSH) "irq_vec_push")
+    ((= pid PRIM-VEC-LEN) "irq_vec_len")
+    ((= pid PRIM-VEC-AT) "irq_vec_at")
+    ((= pid PRIM-VEC-SET) "irq_vec_set")
+    ((= pid PRIM-VEC-FREE) "irq_vec_free")
+    (else "")))
+
+(define (prim-print-cname [pid Int]) String
+  (cond
+    ((= pid PRIM-PRINT) "irq_print_str")
+    ((= pid PRIM-PRINTLN) "irq_println")
+    ((= pid PRIM-PRINT-INT) "irq_print_int")
+    ((= pid PRIM-PRINT-BOOL) "irq_print_bool")
+    ((= pid PRIM-PRINT-NEWLINE) "irq_print_newline")
+    ((= pid PRIM-EPRINT) "irq_eprint_str")
+    ((= pid PRIM-EPRINT-INT) "irq_eprint_int")
+    ((= pid PRIM-FLUSH) "irq_flush")
+    (else "")))
+
+(define (prim-io-cname [pid Int]) String
+  (cond
+    ((= pid PRIM-EXIT) "irq_exit")
+    ((= pid PRIM-ABORT) "irq_abort")
+    ((= pid PRIM-ARGC) "irq_argc")
+    ((= pid PRIM-ARGV) "irq_argv")
+    ((= pid PRIM-READ-FILE) "irq_read_file")
+    ((= pid PRIM-WRITE-FILE) "irq_write_file")
+    ((= pid PRIM-SYSTEM) "irq_system")
+    ((= pid PRIM-GETENV) "irq_getenv")
+    (else "")))
+
+(define (prim-cname [pid Int]) String
+  (cond
+    ((and (>= pid PRIM-STR-CONCAT) (<= pid PRIM-STR-HAS)) (prim-str-cname pid))
+    ((and (>= pid PRIM-INT-TO-STR) (<= pid PRIM-CHAR-TO-STR))
+      (if (= pid PRIM-INT-TO-STR) "irq_int_to_str" "irq_char_to_str"))
+    ((and (>= pid PRIM-VEC-NEW) (<= pid PRIM-VEC-FREE)) (prim-vec-cname pid))
+    ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH)) (prim-print-cname pid))
+    ((and (>= pid PRIM-EXIT) (<= pid PRIM-GETENV)) (prim-io-cname pid))
+    (else "")))
