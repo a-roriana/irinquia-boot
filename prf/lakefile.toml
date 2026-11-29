@@ -1,10 +1,15 @@
 name = "irinquia"
 defaultTargets = ["Irinquia"]
 
+# The four layers of the development, in dependency order:
+#   Layer 0  static core (modalities, regions, protocols, types, usage, typing)
+#   Layer 1  dynamic CEK machine, linear/region/1-shot-continuation soundness
+#   Layer 2  the single unified erasure bridge to Layer 1
+#   top      witnesses and the paper-style theorem catalogue
 [[lean_lib]]
 name = "Irinquia"
 roots = [
-  "Irinquia",
+  # Layer 0 — static core
   "Modality",
   "Region",
   "Protocol",
@@ -12,21 +17,28 @@ roots = [
   "Usage",
   "Syntax",
   "Typing",
-  "Semantics",
-  "Runtime",
-  "ModalityRuntime",
-  "Theorems",
   "Proofs.Modality",
   "Proofs.Region",
   "Proofs.Types",
   "Proofs.Usage",
+  "Proofs.Protocol",
   "Proofs.Metatheory",
-  "Proofs.Soundness",
-  "Proofs.Bridge",
-  "Proofs.ModalityWitness",
+  # Layer 1 — dynamic CEK machine and its safety
+  "Semantics",
+  "Runtime",
+  "Proofs.CellsMono",
+  "Proofs.LevelUsage",
   "Proofs.LinAccounting",
   "Proofs.RValOblig",
-  "Proofs.CellsMono",
-  "Proofs.LinSoundness",
-  "Proofs.ModalitySoundness"
+  "Proofs.ObligFn",
+  "Proofs.StoreLinear",
+  "Proofs.Soundness",
+  "Proofs.ContLinear",
+  "Proofs.MainSoundness",
+  # Layer 2 → Layer 1 — the single unified erasure bridge
+  "Proofs.Bridge",
+  # Witnesses and the theorem catalogue
+  "Proofs.Witnesses",
+  "Theorems",
+  "Irinquia"
 ]

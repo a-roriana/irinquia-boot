@@ -254,6 +254,41 @@ inductive Typing : {tv : Nat} → (Δ : TyEnv tv) →
       Usage.SeqGuard Γ Ωf (Usage.shiftUsage (Usage.popVar Ωb)) →
       Typing Δ Γ (.withAlgAct r vAlg e) bRet (Usage.seq Ωf (Usage.shiftUsage (Usage.popVar Ωb)))
 
+  /-- **Isomorphic recursion introduction (`v-roll`).**  A value of the one-step unfolding
+      `A[α := μα.A]` inhabits the recursive type `μα.A`.  Usage passes through unchanged. -/
+  | vRoll {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n}
+      {body : Ty (tv + 1) d} {Ω : Usage d n} :
+      Typing Δ Γ v (body.instTV (.mu body)) Ω →
+      Typing Δ Γ (.roll v) (.mu body) Ω
+
+  /-- **Isomorphic recursion elimination (`t-unroll`).**  Unrolling a closed recursive value
+      binds its one-step unfolding `A[α := μα.A]` for the body, mirroring the runtime rule
+      `rUnroll` (which binds the payload type `a` of `.mu a`). -/
+  | tUnroll {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n}
+      {body : Ty (tv + 1) d} {e : Expr tv d (n + 1)} {b : Ty tv d}
+      {Ω1 : Usage d n} {Ω2 : Usage d (n + 1)} :
+      Typing Δ Γ v (.mu body) Ω1 →
+      Typing Δ (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ)
+        e b Ω2 →
+      Usage.checkBinder 0 (tyMod Δ (body.instTV (.mu body))) Ω2 = true →
+      Usage.SeqGuard Γ Ω1 (Usage.popVar Ω2) →
+      Typing Δ Γ (.unroll v e) b (Usage.seq Ω1 (Usage.popVar Ω2))
+
+  /-- The active algebra token `algAct` is a value of its own algebra type (the lean counterpart
+      of the paper's `v-alg-act`, whose handler payload the erased token does not carry).  This
+      rule is what makes an active `with-alg` scope (`tWithAlgAct`) reachable. -/
+  | vAlgAct {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality}
+      {g : ProtoId} {ret : Ty tv d} {aid : AlgId} :
+      Kinding Δ ret .type →
+      Typing Δ Γ (.algAct r m g ret aid) (.algAct r m g ret aid) Usage.zero
+
+  /-- The passive algebra token `algPass` is a value of its own algebra type (the lean
+      counterpart of the paper's `v-alg-pass`, whose field dictionary the erased token does not
+      carry). -/
+  | vAlgPass {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality}
+      {sig : SigId} {aid : AlgId} :
+      Typing Δ Γ (.algPass r m sig aid) (.algPass r m sig aid) Usage.zero
+
   | tResume {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {g : ProtoId} {proto : ProtoSchema (Ty 0 0)}
       {qD : Fin proto.nD} {beta : Fin (proto.nActD qD)} {vK v : Val tv d n}
       {bRet : Ty tv d} {Ω1 Ω2 : Usage d n} :

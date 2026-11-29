@@ -17,16 +17,6 @@ namespace Irinquia.Proofs
 
 /-! ## 1. Ownership predicate -/
 
-/-- `l` is an unconsumed linear (`l1`) cell of the store. -/
-def IsUnconsumedLinR (S : Store) (l : Loc) : Prop :=
-  ∃ cells cell, S[l.regId]? = some (.active cells) ∧ cells[l.cellId]? = some cell ∧
-    cell.mod.lower = .l1 ∧ cell.consumed = false
-
-/-- Ownership accounting: `O` lists exactly the unconsumed linear locations, without
-    duplicates (Layer 1 analogue of the Layer 1.5 `LinAccounting`). -/
-def LinAccounting (S : Store) (O : List Loc) : Prop :=
-  O.Nodup ∧ ∀ l, IsUnconsumedLinR S l ↔ l ∈ O
-
 /-! ## 2. Dynamic allocation and consumption -/
 
 /-- A fresh, unconsumed linear (`l1`) cell. -/
@@ -103,6 +93,86 @@ theorem storeConsumeLinear_length (S : Store) (l : Loc) :
           cases hc : cells[l.cellId]? with
           | none => simp [hc]
           | some cell => simp [hc, List.length_set]
+
+/-- `storeConsumeLinear` leaves every *other* region index untouched. -/
+theorem storeConsumeLinear_getElem?_ne_reg {S : Store} {l : Loc} {j : Nat}
+    (h : l.regId ≠ j) : (storeConsumeLinear S l)[j]? = S[j]? := by
+  cases hs : S[l.regId]? with
+  | none => simp [storeConsumeLinear, hs]
+  | some rs =>
+      cases rs with
+      | freed => simp [storeConsumeLinear, hs]
+      | active cells =>
+          cases hc : cells[l.cellId]? with
+          | none => simp [storeConsumeLinear, hs, hc]
+          | some cell =>
+              simp only [storeConsumeLinear, hs, hc]
+              exact List.getElem?_set_ne h
+
+/-- Consuming a cell keeps `StoreOk`: the payload and the cell-type list are unchanged,
+    only the `consumed` flag of one runtime cell is set. -/
+theorem storeOk_storeConsumeLinear {ST : StoreTy} {S : Store} (h : StoreOk ST S)
+    (l : Loc) : StoreOk ST (storeConsumeLinear S l) := by
+  rw [storeOk_iff] at h ⊢
+  obtain ⟨hlen, hcells⟩ := h
+  refine ⟨by rw [storeConsumeLinear_length]; exact hlen, fun j => ?_⟩
+  by_cases hj : j = l.regId
+  · subst hj
+    simp only [CellOk]
+    cases hs : S[l.regId]? with
+    | none =>
+        have hval : storeConsumeLinear S l = S := by simp [storeConsumeLinear, hs]
+        rw [hval]
+        exact hcells l.regId
+    | some rs =>
+        cases rs with
+        | freed =>
+            have hval : storeConsumeLinear S l = S := by simp [storeConsumeLinear, hs]
+            rw [hval]
+            exact hcells l.regId
+        | active cells =>
+            cases hc : cells[l.cellId]? with
+            | none =>
+                have hval : storeConsumeLinear S l = S := by
+                  simp [storeConsumeLinear, hs, hc]
+                rw [hval]
+                exact hcells l.regId
+            | some cell =>
+                have hnew : (storeConsumeLinear S l)[l.regId]? =
+                    some (.active (cells.set l.cellId { cell with consumed := true })) :=
+                  storeConsumeLinear_getElem?_self hs hc
+                rw [hnew]
+                have hcellok := hcells l.regId
+                simp only [CellOk, hs] at hcellok
+                cases hstj : ST[l.regId]? with
+                | none =>
+                    rw [hstj] at hcellok
+                    exact hcellok
+                | some rt =>
+                    cases rt with
+                    | freed =>
+                        rw [hstj] at hcellok
+                        exact hcellok
+                    | active tys =>
+                        rw [hstj] at hcellok
+                        refine ⟨by rw [List.length_set]; exact hcellok.1, ?_⟩
+                        intro c a cell' hty hcell'
+                        by_cases hce : c = l.cellId
+                        · subst hce
+                          have hlt : l.cellId < cells.length :=
+                            (List.getElem?_eq_some_iff.mp hc).1
+                          rw [List.getElem?_set_self hlt] at hcell'
+                          cases hcell'
+                          have hold := hcellok.2 l.cellId a cell hty hc
+                          exact ⟨hold.1, hold.2⟩
+                        · rw [List.getElem?_set_ne (l := cells) (i := l.cellId) (j := c)
+                            (Ne.symm hce)] at hcell'
+                          exact hcellok.2 c a cell' hty hcell'
+  · simp only [CellOk]
+    have hval : (storeConsumeLinear S l)[j]? = S[j]? :=
+      storeConsumeLinear_getElem?_ne_reg (by omega)
+    rw [hval]
+    exact hcells j
 
 /-- Consuming `l` removes exactly that linear obligation. -/
 theorem consumeLinear_not_unconsumed {S : Store} {l : Loc} {cells : List RCell} {cell : RCell}
@@ -354,45 +424,45 @@ theorem storeOk_allocLinear {ST : StoreTy} {S : Store} (h : StoreOk ST S)
     (hst : ST[r]? = some (RegTy.active tys))
     (hs : S[r]? = some (RegionState.active cells))
     (hlen : cells.length = tys.length) :
-    StoreOk (storeTyAppendCell ST r .unit) (storeAllocLinear S r) := by
+    StoreOk (storeTyAppendCell ST r (.linRes r)) (storeAllocLinear S r) := by
   obtain ⟨hSlen, hclause⟩ := h
   have hrlt : r < ST.length := (List.getElem?_eq_some_iff.mp hst).1
   have hS' : (storeAllocLinear S r)[r]? = some (.active (cells ++ [linCell])) :=
     storeAllocLinear_getElem?_self hs
-  have hST' : (storeTyAppendCell ST r .unit)[r]? =
-      some (RegTy.active (tys ++ [.unit])) :=
+  have hST' : (storeTyAppendCell ST r (.linRes r))[r]? =
+      some (RegTy.active (tys ++ [.linRes r])) :=
     storeTyAppendCell_getElem?_self hst
-  have hmono : STCellsLeBelow ST.length ST (storeTyAppendCell ST r .unit) :=
-    stCellsLeBelow_of_cellsLe (stCellsLe_appendCell ST r .unit) (Nat.le_refl _)
+  have hmono : STCellsLeBelow ST.length ST (storeTyAppendCell ST r (.linRes r)) :=
+    stCellsLeBelow_of_cellsLe (stCellsLe_appendCell ST r (.linRes r)) (Nat.le_refl _)
   have hmono' : ∀ j, j < ST.length →
-      STCellsLeBelow (j + 1) ST (storeTyAppendCell ST r .unit) := fun j hj =>
+      STCellsLeBelow (j + 1) ST (storeTyAppendCell ST r (.linRes r)) := fun j hj =>
     stCellsLeBelow_mono (Nat.succ_le_of_lt hj) hmono
   refine ⟨by rw [storeAllocLinear_length, storeTyAppendCell_length, hSlen], ?_⟩
   intro j
   have hc := hclause j
   by_cases hj : j = r
   · -- the region that grew
-    subst hj
+    subst j
     rw [hST', hS']
     have hc0 : cells.length = tys.length ∧
         ∀ (c : Nat) (a : RTy) (cell : RCell), tys[c]? = some a → cells[c]? = some cell →
-          RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty cell.val a := by
+          RTy.wf (r + 1) a ∧ RTyping ST (r + 1) RCtx.empty cell.val a.payloadTy := by
       rw [hst, hs] at hc
       exact hc
     obtain ⟨hclen, hcells⟩ := hc0
     refine ⟨by simp only [List.length_append, List.length_singleton, hclen], ?_⟩
     intro c a cell hty hcell
     by_cases hclt : c < tys.length
-    · rw [List.getElem?_append_left (l₂ := [RTy.unit]) hclt] at hty
+    · rw [List.getElem?_append_left (l₂ := [RTy.linRes r]) hclt] at hty
       rw [List.getElem?_append_left (l₂ := [linCell]) (by omega)] at hcell
       obtain ⟨hwf, htyped⟩ := hcells c a cell hty hcell
-      exact ⟨hwf, rtyping_cells_mono (hmono' j (by omega)) htyped⟩
-    · have hclen2 : c < (tys ++ [RTy.unit]).length := (List.getElem?_eq_some_iff.mp hty).1
+      exact ⟨hwf, rtyping_cells_mono (hmono' r (by omega)) htyped⟩
+    · have hclen2 : c < (tys ++ [RTy.linRes r]).length := (List.getElem?_eq_some_iff.mp hty).1
       have hceq : c = tys.length := by
         simp only [List.length_append, List.length_singleton] at hclen2
         omega
       subst hceq
-      have hty' : (tys ++ [RTy.unit])[tys.length]? = some RTy.unit := by
+      have hty' : (tys ++ [RTy.linRes r])[tys.length]? = some (RTy.linRes r) := by
         rw [List.getElem?_append_right (by omega), Nat.sub_self]
         rfl
       have hcell' : (cells ++ [linCell])[tys.length]? = some linCell := by
@@ -402,14 +472,15 @@ theorem storeOk_allocLinear {ST : StoreTy} {S : Store} (h : StoreOk ST S)
         rfl
       rw [hty'] at hty
       rw [hcell'] at hcell
-      have ha : a = RTy.unit := by simpa using hty.symm
+      have ha : a = RTy.linRes r := by simpa using hty.symm
       have hce : cell = linCell := by simpa using hcell.symm
       subst ha
       subst hce
-      exact ⟨rfl, RTyping.rUnit⟩
+      exact ⟨by simp [RTy.wf, RTy.wfB],
+        by simpa [RTy.payloadTy, RTy.isLinRes, linCell] using RTyping.rUnit⟩
   · -- every other region is untouched
-    have hSTj : (storeTyAppendCell ST r .unit)[j]? = ST[j]? :=
-      storeTyAppendCell_getElem?_ne (by omega) RTy.unit
+    have hSTj : (storeTyAppendCell ST r (.linRes r))[j]? = ST[j]? :=
+      storeTyAppendCell_getElem?_ne (by omega) (RTy.linRes r)
     have hSj : (storeAllocLinear S r)[j]? = S[j]? := storeAllocLinear_getElem?_ne (by omega)
     rw [hSTj, hSj]
     cases h1 : ST[j]? with
@@ -441,7 +512,7 @@ theorem storeOk_allocLinear {ST : StoreTy} {S : Store} (h : StoreOk ST S)
                     have hc0 : cells2.length = tys2.length ∧
                         ∀ (c : Nat) (a : RTy) (cell : RCell), tys2[c]? = some a →
                           cells2[c]? = some cell →
-                          RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty cell.val a := by
+                          RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty cell.val a.payloadTy := by
                       simpa using hc
                     obtain ⟨hcl2, hcells2⟩ := hc0
                     refine ⟨hcl2, ?_⟩
@@ -650,5 +721,13 @@ theorem linAccounting_consume {S : Store} {O : List Loc} (h : LinAccounting S O)
     · have hstep : (storeConsumeLinear S l)[l'.regId]? = S[l'.regId]? :=
         storeConsumeLinear_getElem?_ne (by omega)
       exact ⟨cs, c, by rw [hstep]; exact hcs, hcc, hm, hcon⟩
+
+
+/-- An empty accounting list means the store holds no unconsumed linear cell. -/
+theorem not_isUnconsumed_of_linAccounting_nil {S : Store} (h : LinAccounting S []) (l : Loc) :
+    ¬ IsUnconsumedLinR S l := by
+  intro hu
+  have hm : l ∈ ([] : List Loc) := (linAccounting_mem_iff h).mpr hu
+  simp at hm
 
 end Irinquia.Proofs

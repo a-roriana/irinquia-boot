@@ -27,6 +27,13 @@ inductive ETerm : TermSort → Nat → Type where
   | algAct  {n : Nat} : ETerm .val n
   | contP   {n : Nat} (p : PromptId) : ETerm .val n
   | contD   {n : Nat} (k : ContId) : ETerm .val n
+  /-- Recursive closure value: the fixed point of `λx. body` *after one unfolding*, i.e. the
+      value that `fix (λx. body)` reduces to.  It is a first-class value of the fixed-point
+      type `A`, carrying the body whose bound variable denotes the fixed point itself.  This
+      is the ANF witness for recursion: a fixed point of type `A` cannot be substituted for
+      a value variable of type `A` unless it *is* a value, so the unfolding introduces this
+      form instead of a non-value substitution. -/
+  | recLam  {n : Nat} (body : ETerm .expr (n + 1)) : ETerm .val n
 
   -- Erased expressions (`ETerm .expr n`)
   | val         {n : Nat} (v : ETerm .val n) : ETerm .expr n
@@ -47,6 +54,9 @@ inductive ETerm : TermSort → Nat → Type where
   | resume      {n : Nat} (vK : ETerm .val n) (beta : ActionId) (v : ETerm .val n) : ETerm .expr n
   | allocLin    {n : Nat} (r : Nat) : ETerm .expr n
   | consumeLin  {n : Nat} (v : ETerm .val n) : ETerm .expr n
+  /-- Delimited continuation capture: grab the frames above the innermost prompt into a fresh
+      single-shot continuation cell and hand back its handle `.contD k`. -/
+  | capture     {n : Nat} : ETerm .expr n
 
 abbrev EVal  (n : Nat) := ETerm .val n
 abbrev EExpr (n : Nat) := ETerm .expr n
@@ -105,6 +115,7 @@ def renETerm {s : TermSort} {n m : Nat} (ρ : Fin n → Fin m) : ETerm s n → E
   | .algAct             => .algAct
   | .contP p            => .contP p
   | .contD k            => .contD k
+  | .recLam e           => .recLam (renETerm (liftRen ρ) e)
   | .val v              => .val (renETerm ρ v)
   | .app v1 v2          => .app (renETerm ρ v1) (renETerm ρ v2)
   | .letReg e1 e2       => .letReg (renETerm ρ e1) (renETerm (liftRen ρ) e2)
@@ -123,6 +134,7 @@ def renETerm {s : TermSort} {n m : Nat} (ρ : Fin n → Fin m) : ETerm s n → E
   | .resume vK b v      => .resume (renETerm ρ vK) b (renETerm ρ v)
   | .allocLin r         => .allocLin r
   | .consumeLin v       => .consumeLin (renETerm ρ v)
+  | .capture            => .capture
 
 /-- Lift a parallel substitution under one binder. -/
 def liftSub {n m : Nat} (σ : Fin n → EVal m) : Fin (n + 1) → EVal (m + 1) :=
@@ -142,6 +154,7 @@ def subETerm {s : TermSort} {n m : Nat} (σ : Fin n → EVal m) : ETerm s n → 
   | .algAct             => .algAct
   | .contP p            => .contP p
   | .contD k            => .contD k
+  | .recLam e           => .recLam (subETerm (liftSub σ) e)
   | .val v              => .val (subETerm σ v)
   | .app v1 v2          => .app (subETerm σ v1) (subETerm σ v2)
   | .letReg e1 e2       => .letReg (subETerm σ e1) (subETerm (liftSub σ) e2)
@@ -160,6 +173,7 @@ def subETerm {s : TermSort} {n m : Nat} (σ : Fin n → EVal m) : ETerm s n → 
   | .resume vK b v      => .resume (subETerm σ vK) b (subETerm σ v)
   | .allocLin r         => .allocLin r
   | .consumeLin v       => .consumeLin (subETerm σ v)
+  | .capture            => .capture
 
 /-- Closed 1-variable substitution `e[0 := v]`. -/
 def subst0 (v : EVal 0) (e : EExpr 1) : EExpr 0 :=
@@ -255,6 +269,19 @@ def storeAllocLinear (S : Store) (r : Nat) : Store :=
   | some (.active cells) => S.set r (.active (cells ++ [linCell]))
   | _ => S
 
+/-- The runtime cell produced by a mutable-reference allocation `refNew`: a droppable (`l0`)
+    payload cell, not yet consumed and not locked.  The payload is the initial value of the
+    reference. -/
+def refCell (v : EVal 0) : RCell := ⟨v, Modality.aff, false, false⟩
+
+/-- Append one `l0` reference cell holding `v` to the active region `r` (no-op if `r` is not
+    active).  This is the store effect of `refNew`: the fresh cell sits at index
+    `cells.length` of the region, which is exactly the location the step hands back. -/
+def storeAllocRef (S : Store) (r : Nat) (v : EVal 0) : Store :=
+  match S[r]? with
+  | some (.active cells) => S.set r (.active (cells ++ [refCell v]))
+  | _ => S
+
 /-- Mark the cell addressed by `l` as consumed (no-op if the address does not resolve). -/
 def storeConsumeLinear (S : Store) (l : Loc) : Store :=
   match S[l.regId]? with
@@ -263,6 +290,36 @@ def storeConsumeLinear (S : Store) (l : Loc) : Store :=
       | some c => S.set l.regId (.active (cells.set l.cellId { c with consumed := true }))
       | none => S
   | _ => S
+
+/-- Mark the continuation cell `k` as used: the single-shot discipline is recorded in the cell
+    itself, so a second resumption of the same handle is observable (and traps). -/
+def contMarkUsed : List ContCell → ContId → List ContCell
+  | [], _ => []
+  | cell :: rest, 0 => { cell with used := true } :: rest
+  | cell :: rest, k + 1 => cell :: contMarkUsed rest k
+
+/-- Allocate a fresh continuation cell holding the captured `slice`; its handle is
+    `.contD K.length`, i.e. the position it occupies in the table. -/
+def contAlloc (K : List ContCell) (slice : List Frame) : List ContCell :=
+  K ++ [⟨false, slice⟩]
+
+/-- Split a frame stack at its innermost prompt: the frames above the prompt form the captured
+    slice and the prompt frame (with everything below it) stays in place.  With no prompt in
+    scope the whole stack is captured, which makes capture total and hence always progressive;
+    a *typed* configuration never captures without a prompt (see `RTyping`'s absent `capture`
+    rule) so the fallback is only reachable from untyped states. -/
+def contSplit : List Frame → List Frame × List Frame
+  | [] => ([], [])
+  | .prompt p :: rest => ([], .prompt p :: rest)
+  | f :: rest =>
+      match contSplit rest with
+      | (sl, rest') => (f :: sl, rest')
+
+/-- The slice parked in cell `k` (empty when the handle names no cell). -/
+def contSliceOf (K : List ContCell) (k : ContId) : List Frame :=
+  match K[k]? with
+  | some cell => cell.slice
+  | none => []
 
 /-- CEK small-step transition relation (`formal.typ` Section 7). -/
 inductive Step : MachineState → MachineState → Prop where
@@ -308,15 +365,38 @@ inductive Step : MachineState → MachineState → Prop where
       Step (.running (.projRef false (.loc l)) F S K)
            (.running (.val v2) F S K)
 
-  | resumeContD {k : ContId} {beta : ActionId} {v : EVal 0} {F S K} :
+  /-- Resuming a single-shot continuation: the captured slice of the cell named by the handle
+      is spliced back in front of the current stack, and the cell is marked used.  The rule
+      requires the cell to still be unused, so it is disjoint from `resumeReentered`.  The
+      single-shot `used` flag is recorded in the table and constrained by the configuration
+      invariant `ContAccounting` (see `Proofs/MainSoundness.lean`). -/
+  | resumeContD {k : ContId} {beta : ActionId} {v : EVal 0} {F S K} {cell : ContCell} :
+      K[k]? = some cell →
+      cell.used = false →
       Step (.running (.resume (.contD k) beta v) F S K)
-           (.running (.val v) F S K)
+           (.running (.val v) (contSliceOf K k ++ F) S (contMarkUsed K k))
 
   /-- Re-entering an already-used single-shot continuation handle is a trap. -/
-  | resumeReentered {k : ContId} {beta : ActionId} {v : EVal 0} {F S K} :
-      (∃ cell, K[k]? = some cell ∧ cell.used = true) →
+  | resumeReentered {k : ContId} {beta : ActionId} {v : EVal 0} {F S K} {cell : ContCell} :
+      K[k]? = some cell →
+      cell.used = true →
       Step (.running (.resume (.contD k) beta v) F S K)
            (.trapped .reentered)
+
+  /-- Resuming a handle that names no cell is the dangling-continuation trap.  A typed,
+      exactly-accounted configuration never reaches this rule, but keeping it explicit makes
+      `Step` total on resumes, so progress has no missing branch. -/
+  | resumeDangled {k : ContId} {beta : ActionId} {v : EVal 0} {F S K} :
+      K[k]? = none →
+      Step (.running (.resume (.contD k) beta v) F S K)
+           (.trapped .dangled)
+
+  /-- Delimited capture: the frames above the innermost prompt are moved into a fresh
+      single-shot cell and the configuration continues with the handle `.contD K.length`. -/
+  | captureOk {F S K} :
+      Step (.running (.capture) F S K)
+           (.running (.val (.contD K.length)) (contSplit F).2 S
+             (contAlloc K (contSplit F).1))
 
   | getOk {l : Loc} {v : EVal 0} {F S K} :
       storeLookup S l = .ok v →
@@ -362,6 +442,35 @@ inductive Step : MachineState → MachineState → Prop where
       S[p]? = some (.active cells) →
       hasUnconsumedLinR cells = true →
       Step (.running (.val v) (.prompt p :: F) S K) (.trapped .leaked)
+
+  /-- Recursive fixed point: `fix (λx. e)` unfolds one step to `e[x := recLam e]`.  The
+      substituted value is the *recursive closure* `recLam e`, whose body may refer to the
+      fixed point through its bound variable; this is the ANF form of `fix f = f (fix f)`,
+      where the recursive occurrence is a value of the fixed-point type. -/
+  | fixBeta {e : EExpr 1} {F S K} :
+      Step (.running (.fix (.lam e)) F S K)
+           (.running (subst0 (.recLam e) e) F S K)
+
+  /-- Mutable reference allocation: append a fresh droppable (`l0`) cell holding `v` to the
+      active region `0` and yield its location `⟨0, cells.length⟩`.  The erased `refNew`
+      carries no region of its own — regions are erased, and `rtOf` collapses every source
+      region to `0` — so the machine owns a single address space and the rule fixes the
+      target region to `0`; the runtime typing rule `rRefNew` fixes the same region, which is
+      what makes `progress` and step preservation go through. -/
+  | refNewOk {v : EVal 0} {cells : List RCell} {F S K} :
+      S[0]? = some (.active cells) →
+      Step (.running (.refNew v) F S K)
+           (.running (.val (.loc ⟨0, cells.length⟩)) F (storeAllocRef S 0 v) K)
+
+  /-- Allocation into the region the store has already freed: the dangling-region trap.  The
+      erased machine has a single address space (region `0`, exactly as `rtOf` collapses every
+      source region to `0`), so `refNew` names no region of its own and the rule fixes it to
+      `0`.  A region the store never held is *not* a dangling pointer but an unbound region,
+      which no runtime typing derivation can name (`rRefNew` requires the region in the store
+      typing); the trap rule therefore records the genuinely stale case only. -/
+  | refNewDangled {v : EVal 0} {F S K} :
+      S[0]? = some .freed →
+      Step (.running (.refNew v) F S K) (.trapped .dangled)
 
   /-- Linear allocation: append a fresh linear cell to the active region `r`. -/
   | allocLinOk {r : Nat} {cells : List RCell} {F S K} :

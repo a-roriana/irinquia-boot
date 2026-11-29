@@ -20,13 +20,25 @@ private def isLoc : {s : TermSort} → {n : Nat} → ETerm s n → Bool
   | _, _, .loc _ => true
   | _, _, _ => false
 
-/-- Erased term is a *stale store access*: `.get`/`.replace` of a location literal. -/
+/-- Erased term is a continuation handle literal. -/
+private def isContD : {s : TermSort} → {n : Nat} → ETerm s n → Bool
+  | _, _, .contD _ => true
+  | _, _, _ => false
+
+/-- Erased term is a *stale runtime access*: a store access to a location literal, a linear
+    operation, or a resumption of a continuation handle literal (which names no cell). -/
 private def staleAccess : {s : TermSort} → {n : Nat} → ETerm s n → Bool
   | _, _, .get v => isLoc v
   | _, _, .replace v _ => isLoc v
   | _, _, .allocLin _ => true
   | _, _, .consumeLin _ => true
+  | _, _, .resume vK _ _ => isContD vK
   | _, _, _ => false
+
+/-- No erased **value** is a continuation handle literal: the source calculus has no continuation
+    handle value, so `erase` can never produce `.contD k`. -/
+theorem typing_erase_not_contD {tv d n : Nat} (v : Val tv d n) : isContD (erase v) = false := by
+  cases v <;> simp [erase, isContD]
 
 set_option linter.unusedSimpArgs false in
 /-- No well-typed **value** erases to a heap location: `loc` has no typing rule in the
@@ -65,6 +77,9 @@ theorem typing_erase_not_stale {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : 
   | tReplace _ hv1 _ _ =>
       simp only [erase, staleAccess]
       exact typing_erase_not_loc hv1
+  | tResume _ _ _ _ =>
+      simp only [erase, staleAccess]
+      exact typing_erase_not_contD _
   | _ => simp [erase, staleAccess, isLoc]
 
 theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Ω : Usage 0 0} :
@@ -78,5 +93,11 @@ theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Ω : Usage 0 0} 
   | replaceDangled hlook => simp only [he, staleAccess, isLoc, reduceCtorEq] at hok
   | allocLinDangled hlook => simp [he, staleAccess] at hok
   | consumeLinDangled hlook => simp [he, staleAccess] at hok
+  /- Re-entering a continuation handle literal cannot arise: `erase` never produces a `.contD`
+     value, so the source of a `resumeDangled` step is not an erased source term. -/
+  | resumeDangled _ => simp [he, staleAccess, isContD] at hok
+  /- Allocation into a region the initial (empty) store has already freed cannot arise: the
+     store starts empty, so no region is `freed`. -/
+  | refNewDangled hlook => simp at hlook
 
 end Irinquia.Proofs

@@ -44,14 +44,22 @@ inductive RValO (ST : StoreTy) (bound : Nat) {n : Nat} :
       l.regId < bound →
       ST[l.regId]? = some (.active cells) →
       cells[l.cellId]? = some a →
+      a.modality.lower = .l0 →
       a.wf (l.regId + 1) →
       RValO ST bound Γ (.loc l) (.ref l.regId a) []
+
+  | linLoc {Γ : RCtx n} {l : Loc} {cells : List RTy} :
+      l.regId < bound →
+      ST[l.regId]? = some (.active cells) →
+      cells[l.cellId]? = some (.linRes l.regId) →
+      RValO ST bound Γ (.loc l) (.linRes l.regId) [l]
 
   | lam {Γ : RCtx n} {r : Nat} {a b : RTy} {e : EExpr (n + 1)} :
       r ≤ bound →
       a.wf r →
       b.wf r →
       RTyping ST r (RCtx.extend a (RCtx.filterWf r Γ)) e b →
+      BinderOK a e →
       RValO ST bound Γ (.lam e) (.arrow r a b) []
 
   | pair {Γ : RCtx n} {v1 v2 : EVal n} {a b : RTy} {O1 O2 : List Loc} :
@@ -85,9 +93,20 @@ inductive RValO (ST : StoreTy) (bound : Nat) {n : Nat} :
       p < bound →
       RValO ST bound Γ (.contP p) (.contP p) []
 
-  | contD {Γ : RCtx n} {k : ContId} {a : RTy} :
+  | contD {Γ : RCtx n} {k : ContId} :
+      0 < bound →
+      RValO ST bound Γ (.contD k) (.contD k .unit) []
+
+  /-- A recursive closure owns nothing at the value level, exactly like a plain closure: its
+      body is unevaluated code, so it holds no live linear cell.  The body typing is kept as
+      a plain `RTyping` fact (it lives at region bound `0`, in the `filterWf 0` context). -/
+  | recLam {Γ : RCtx n} {a : RTy} {e : EExpr (n + 1)} :
       a.wf bound →
-      RValO ST bound Γ (.contD k) (.contD k a) []
+      a.wf 0 →
+      a.recOk = true →
+      RTyping ST 0 (RCtx.extend a (RCtx.filterWf 0 Γ)) e a →
+      BinderOK a e →
+      RValO ST bound Γ (.recLam e) a []
 
 /-! ## 2. Compatibility with `RTyping` -/
 
@@ -98,8 +117,9 @@ theorem rvalO_rtyping : ∀ {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : EV
   induction h with
   | var hx hwf => exact .rVar hx hwf
   | unit => exact .rUnit
-  | loc hlt hst hc hwf => exact .rLoc hlt hst hc hwf
-  | lam hle hwfa hwfb hbody => exact .rLam hle hwfa hwfb hbody
+  | loc hlt hst hc hlin hwf => exact .rLoc hlt hst hc hlin hwf
+  | linLoc hlt hst hc => exact .rLinLoc hlt hst hc
+  | lam hle hwfa hwfb hbody hok => exact .rLam hle hwfa hwfb hbody hok
   | pair _ _ ih1 ih2 => exact .rPair ih1 ih2
   | inl _ hwf ih => exact .rInl ih hwf
   | inr _ hwf ih => exact .rInr ih hwf
@@ -107,7 +127,8 @@ theorem rvalO_rtyping : ∀ {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : EV
   | algPass hwf => exact .rAlgPass hwf
   | algAct hwf => exact .rAlgAct hwf
   | contP hlt => exact .rContP hlt
-  | contD hwf => exact .rContD hwf
+  | contD hpos => exact .rContD hpos
+  | recLam hwf hwa hrec hbody hok => exact .rRecLam hwf hwa hrec hbody hok
 
 /-- Strong induction on the value's size: every typeable value admits an obligation list. -/
 theorem rvalO_exists_strong : ∀ (m : Nat) {ST : StoreTy} {bound n : Nat} {Γ : RCtx n}
@@ -120,9 +141,11 @@ theorem rvalO_exists_strong : ∀ (m : Nat) {ST : StoreTy} {bound n : Nat} {Γ :
     cases v with
     | var x => cases h with | rVar hx hwf => exact ⟨_, .var hx hwf⟩
     | unit => cases h with | rUnit => exact ⟨_, .unit⟩
-    | loc l => cases h with | rLoc hlt hst hc hwf => exact ⟨_, .loc hlt hst hc hwf⟩
+    | loc l => cases h with
+      | rLoc hlt hst hc hlin hwf => exact ⟨_, .loc hlt hst hc hlin hwf⟩
+      | rLinLoc hlt hst hc => exact ⟨_, .linLoc hlt hst hc⟩
     | lam body => cases h with
-      | rLam hle hwfa hwfb hbody => exact ⟨_, .lam hle hwfa hwfb hbody⟩
+      | rLam hle hwfa hwfb hbody hok => exact ⟨_, .lam hle hwfa hwfb hbody hok⟩
     | pair v1 v2 => cases h with
       | rPair h1 h2 =>
         obtain ⟨O1, h1'⟩ := ih (sizeOf v1) (by
@@ -153,7 +176,9 @@ theorem rvalO_exists_strong : ∀ (m : Nat) {ST : StoreTy} {bound n : Nat} {Γ :
     | algPass => cases h with | rAlgPass hwf => exact ⟨_, .algPass hwf⟩
     | algAct => cases h with | rAlgAct hwf => exact ⟨_, .algAct hwf⟩
     | contP p => cases h with | rContP hlt => exact ⟨_, .contP hlt⟩
-    | contD d => cases h with | rContD hwf => exact ⟨_, .contD hwf⟩
+    | contD d => cases h with | rContD hpos => exact ⟨_, .contD hpos⟩
+    | recLam body => cases h with
+      | rRecLam hwf hwa hrec hbody hok => exact ⟨_, .recLam hwf hwa hrec hbody hok⟩
 
 /-- Every typeable value owns *some* set of linear obligations. -/
 theorem rtyping_val_rvalO {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : EVal n}
@@ -170,6 +195,11 @@ theorem rvalO_oblig_lt : ∀ {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : E
   | var => intro l hl; simp at hl
   | unit => intro l hl; simp at hl
   | loc => intro l hl; simp at hl
+  | linLoc hlt _ _ =>
+      intro l hl
+      simp only [List.mem_singleton] at hl
+      subst hl
+      exact hlt
   | lam => intro l hl; simp at hl
   | pair _ _ ih1 ih2 =>
       intro l hl
@@ -183,6 +213,7 @@ theorem rvalO_oblig_lt : ∀ {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : E
   | algAct => intro l hl; simp at hl
   | contP => intro l hl; simp at hl
   | contD => intro l hl; simp at hl
+  | recLam => intro l hl; simp at hl
 
 /-- The evaluation stack owns no store obligations: its frames are *unevaluated* code, so
     no linear cell of the store is accounted to the stack (obligations come into

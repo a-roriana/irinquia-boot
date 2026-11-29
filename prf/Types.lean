@@ -125,6 +125,62 @@ def liftClosed (tv : Nat) : (d : Nat) → Ty 0 0 → Ty tv d
   | 0, a => liftClosedTV tv a
   | d + 1, a => (liftClosed tv d a).shiftR
 
+/-- Parallel type-variable substitution `Ty tv' d → Ty tv d`: every free type variable is
+    replaced by the type supplied by `ρ`, and the substitution is lifted under the type-variable
+    binders `mu` and `forallTy` (keeping the bound variable intact). -/
+def substTV {tv d : Nat} : {tv' : Nat} → (Fin tv' → Ty tv d) → Ty tv' d → Ty tv d
+  | _, ρ, .var i              => ρ i
+  | _, _, .unit               => .unit
+  | _, _, .bot                => .bot
+  | _, ρ, .prod a b           => .prod (substTV ρ a) (substTV ρ b)
+  | _, ρ, .sum a b            => .sum (substTV ρ a) (substTV ρ b)
+  | _, ρ, .mu body            =>
+      .mu (substTV (tv := tv + 1) (fun i => Fin.cases (.var 0) (fun j => (ρ j).shiftTV) i)
+        body)
+  | _, ρ, .arrow r m a b      => .arrow r m (substTV ρ a) (substTV ρ b)
+  | _, ρ, .forallTy k body    =>
+      .forallTy k (substTV (tv := tv + 1) (fun i => Fin.cases (.var 0) (fun j => (ρ j).shiftTV) i)
+        body)
+  | _, ρ, .forallReg r m bd a => .forallReg r m bd (substTV ρ a)
+  | _, ρ, .forallMod m1 m2 a  => .forallMod m1 m2 (substTV ρ a)
+  | _, ρ, .forallSig s a      => .forallSig s (substTV ρ a)
+  | _, _, .algPass r m s aid  => .algPass r m s aid
+  | _, ρ, .algAct r m g ret aid => .algAct r m g (substTV ρ ret) aid
+  | _, ρ, .dyn s b            => .dyn s (substTV ρ b)
+  | _, ρ, .ref r m a          => .ref r m (substTV ρ a)
+  | _, _, .contP r m g q      => .contP r m g q
+  | _, ρ, .contD r m g q b    => .contD r m g q (substTV ρ b)
+
+/-- One-step unfolding `A[α := X]` of a type-variable-scoped body. -/
+def instTV {tv d : Nat} (body : Ty (tv + 1) d) (X : Ty tv d) : Ty tv d :=
+  substTV (Fin.cases X (fun j => .var j)) body
+
+/-- Occurrence of the type variable at de Bruijn level `n` (free, i.e. not under a binder). -/
+def occTV {tv d : Nat} (n : Nat) : Ty tv d → Bool
+  | .var i              => decide (i.val = n)
+  | .unit               => false
+  | .bot                => false
+  | .prod a b           => occTV n a || occTV n b
+  | .sum a b            => occTV n a || occTV n b
+  | .mu body            => occTV (n + 1) body
+  | .arrow _ _ a b      => occTV n a || occTV n b
+  | .forallTy _ body    => occTV (n + 1) body
+  | .forallReg _ _ _ a  => occTV n a
+  | .forallMod _ _ a    => occTV n a
+  | .forallSig _ a      => occTV n a
+  | .algPass _ _ _ _    => false
+  | .algAct _ _ _ ret _ => occTV n ret
+  | .dyn _ b            => occTV n b
+  | .ref _ _ a          => occTV n a
+  | .contP _ _ _ _      => false
+  | .contD _ _ _ _ b    => occTV n b
+
+/-- The recursive type `μα.A` is *non-recursive* when `A` does not refer to its own type
+    variable.  These are exactly the recursive types whose one-step unfolding `A[α := μα.A]`
+    coincides with `A`, which is what makes them erasable into the machine's equi-recursive
+    `.mu` runtime type. -/
+def muFlat {tv d : Nat} (A : Ty (tv + 1) d) : Bool := !occTV 0 A
+
 /-- Computable type strengthening `strengthen : Ty tv (d + 1) → Option (Ty tv d)`. -/
 def strengthen {tv d : Nat} : Ty tv (d + 1) → Option (Ty tv d)
   | .var i => some (.var i)
