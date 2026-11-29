@@ -1,0 +1,177 @@
+;;; examples/std_selftest.irq — the `std/` smoke test.
+;;;
+;;; Every standard-library module is exercised here and the output is fixed,
+;;; so `tests/selfhost_tests.rs` can compile it with stage 2 and compare the
+;;; exact bytes.
+;;;
+;;; SH-8 covers five new shapes here: the extendable `PlaceElab` places of
+;;; `set!` (scalar local, product field, reference, dereferenced path), the
+;;; type-indexed `std:Drop` instances of two linear resources held in one scope,
+;;; the passive `(Ord T)` dictionary behind `#:row ((Ord T))`, and the typed
+;;; heap words of `IntBox` (`std:raw`'s raw pointer primitives).
+
+(import ../std/option)
+(import ../std/ord)
+(import ../std/box)
+(import ../std/list)
+(import ../std/stream)
+(import ../std/vec)
+(import ../std/raw)
+
+(define (inc [x Int]) Int (+ x 1))
+(define (even? [x Int]) Bool (= (rem x 2) 0))
+(define (add [a Int] [b Int]) Int (+ a b))
+
+;;; A two-field product, so the self-test can exercise the product and
+;;; reference place forms of `set!`.
+(define-type Counter
+  (Counter [n Int] [m Int]))
+
+(define (ord-tag [o Ordering]) Int
+  (elim o
+    ((Less) 1)
+    ((Equal) 2)
+    ((Greater) 3)))
+
+(define (main) Int
+  (begin
+    ;; std/option: Option + Result combinators
+    (println (int-show (opt-unwrap-or (opt-map (Some 41) inc) 0)))
+    (println (int-show (opt-unwrap-or (opt-map (None) inc) 7)))
+    (println (int-show (if (opt-is-some? (Some 1)) 1 0)))
+    (println (int-show (if (opt-is-none? (None)) 1 0)))
+    (println (int-show (res-unwrap-or (res-map (Ok 20) inc) 0)))
+    (println (int-show (res-unwrap-or (res-map (Err "boom") inc) 5)))
+    (println (int-show (if (res-ok? (Ok 9)) 1 0)))
+    (println (int-show (if (res-err? (Err 8)) 1 0)))
+
+    ;; std/ord: Int/String algebras and the generic search/sort helpers
+    (println (int-show (ord-tag (int-compare 2 3))))
+    (println (int-show (ord-tag (int-compare 3 3))))
+    (println (int-show (ord-tag (int-compare 4 3))))
+    (println (str-show "irinquia"))
+    (println (int-show (ord-tag (str-compare "abc" "abd"))))
+    (let (([sorted (Vec Int)] (vec-new)))
+      (begin
+        (vec-push! sorted 10)
+        (vec-push! sorted 20)
+        (vec-push! sorted 30)
+        (vec-push! sorted 40)
+        (println (int-show (ord-bsearch sorted 30)))
+        (println (int-show (ord-bsearch sorted 25)))))
+    (let (([raw (Vec Int)] (vec-new)))
+      (begin
+        (vec-push! raw 5)
+        (vec-push! raw 1)
+        (vec-push! raw 4)
+        (vec-push! raw 2)
+        (vec-push! raw 3)
+        (ord-insertion-sort raw)
+        (let (([a Int] (vec-at raw 0))
+              ([b Int] (vec-at raw 1))
+              ([c Int] (vec-at raw 2))
+              ([d Int] (vec-at raw 3))
+              ([e Int] (vec-at raw 4)))
+          (println (str-concat (int-show a)
+                    (str-concat (int-show b)
+                      (str-concat (int-show c)
+                        (str-concat (int-show d) (int-show e)))))))))
+
+    ;; std/list: persistent list
+    (let (([xs (List Int)] (list-cons 1 (list-cons 2 (list-cons 3 (list-new))))))
+      (begin
+        (println (int-show (list-len xs)))
+        (println (int-show (list-foldl xs 0 add)))
+        (elim (list-rev xs)
+          ((Nil) (println "rev=empty"))
+          ((Cons h t) (println (int-show h))))
+        (elim (list-map xs inc)
+          ((Nil) (println "map=empty"))
+          ((Cons h t) (println (int-show h))))
+        (elim (list-filter xs even?)
+          ((Nil) (println "filter=empty"))
+          ((Cons h t) (println (int-show h))))))
+
+    ;; std/stream: flat byte-stream scanner
+    (println (int-show (bs-skip-ws "   \n\ttail" 0)))
+    (println (int-show (if (bs-match "  true," 2 "true") 1 0)))
+    (println (int-show (if (bs-match "  false," 2 "true") 1 0)))
+    (println (int-show (bs-scan-digits "abc12345x" 3)))
+
+    ;; std/vec: bounds-checked reads and the lease/transit! lens write
+    (let (([v IntVec] (intvec-new)))
+      (begin
+        (intvec-push! v 10)
+        (intvec-push! v 20)
+        (intvec-push! v 30)
+        (println (int-show (opt-unwrap-or (intvec-get v 1) (- 0 1))))
+        (println (int-show (if (intvec-lease-set! v 1 99) 1 0)))
+        (println (int-show (opt-unwrap-or (intvec-get v 1) (- 0 1))))
+        (println (int-show (if (intvec-lease-set! v 9 0) 1 0)))
+        (println (int-show (if (intvec-set! v 2 31) 1 0)))
+        (println (int-show (intvec-len v)))))
+
+    ;; std/raw: the manual-proof boundary used directly (alloc / memset / free)
+    (manual-proof
+      (let (([p String] (raw-alloc 8)))
+        (begin
+          (let (([zeroed String] (raw-memset p 0 8)))
+            ())
+          (let (([filled String] (raw-memset p 65 3)))
+            ())
+          (println (str-sub p 0 3))
+          (raw-dealloc p))))
+
+    ;; std/box: RAII heap box, released by the logged std:Drop algebra
+    (with-alg (intbox-drop-logged)
+      (let ((#:mod rel boxed (intbox-new 16)))
+        (begin
+          (intbox-copy-from-string! boxed "irinquia" 8)
+          (println (str-sub (intbox-ptr boxed) 0 8))
+          (println (int-show (intbox-bytes boxed))))))
+
+    ;; SH-8: `set!` on a scalar local — the elaborator promotes the `let`
+    ;; binding to a one-slot cell (`PlaceElab`, PLACE-LOCAL)
+    (let ((idx 0))
+      (begin
+        (set! idx (+ idx 1))
+        (set! idx (+ idx 1))
+        (set! idx (* idx 10))
+        (println (int-show idx))))
+
+    ;; SH-8: the product-field place `(set! (. p f) v)`
+    (let (([c Counter] (Counter 1 2)))
+      (begin
+        (set! (. c n) 40)
+        (println (int-show (+ (. c n) (. c m))))))
+
+    ;; SH-8: the reference places.  `(. r * f)` writes through the cell into the
+    ;; product it points at, and `(&* r)` rebinds the cell itself.
+    (let (([c Counter] (Counter 1 2)))
+      (let ((r (.&! c)))
+        (begin
+          (set! (. r * n) 50)
+          (println (int-show (+ (. c n) (. c m))))
+          (set! (&* r) (Counter 7 8))
+          (let (([v Counter] (get r)))
+            (println (int-show (+ (. v n) (. v m))))))))
+
+    ;; SH-8: `IntBox` stores real `Int` values through `std:raw`'s pointer
+    ;; primitives, and the type-indexed `std:Drop IntBox` releases it silently
+    (let ((#:mod rel words (intbox-new 32)))
+      (begin
+        (println (int-show (if (intbox-write-i64 words 0 1234567) 1 0)))
+        (println (int-show (intbox-read-i64 words 0)))
+        (println (int-show (if (intbox-write-i64 words 9 5) 1 0)))
+        (println (int-show (intbox-read-i64 words 3)))))
+
+    ;; SH-8: two different linear resources in one scope, each with its own
+    ;; `(std:Drop T)` instance; the logged `IntBox` algebra is installed lexically
+    (with-alg (intbox-drop-logged)
+      (let ((#:mod rel bx (intbox-new 16))
+            (#:mod rel bb (bytebuf-new 8)))
+        (begin
+          (intbox-write-i64 bx 0 7)
+          (println (int-show (intbox-read-i64 bx 0))))))
+
+    (exit 0)))

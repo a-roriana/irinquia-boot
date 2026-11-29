@@ -1,0 +1,134 @@
+;;; std/ord.irq — equality, ordering and display, with generic search/sort.
+;;;
+;;; The signatures are the declared capability shapes (`Eq`, `Ord`, `Show`), and
+;;; their methods are **passive** (`docs/syntax.md` §6): a passive method has no
+;;; continuation and no runtime handler, so an algebra implements it as an
+;;; ordinary function.
+;;;
+;;;   (define-alg (Ord Int) #:as int-ord (define (compare [a Int] [b Int]) ...))
+;;;
+;;; registers that function under the type-indexed `(Ord, Int)` key of the
+;;; capability row (SH-8).  A function that declares `#:row ((Ord T))` may then
+;;; call `compare` directly: at every instantiation `T` is concrete, the row
+;;; entry is checked, and the `(Ord T)` implementation is selected statically —
+;;; no comparator parameter and no runtime dictionary.
+
+(module std:ord)
+
+(define-type #:pub Ordering
+  (Less)
+  (Equal)
+  (Greater))
+
+(define-sig #:pub #:forall (T) Eq
+  [(eq? [a T] [b T]) Bool])
+
+(define-sig #:pub #:forall (T) Ord
+  [(compare [a T] [b T]) Ordering])
+
+(define-sig #:pub #:forall (T) Show
+  [(show [a T]) String])
+
+;;; --- Int ---------------------------------------------------------------
+
+(define #:pub (int-eq? [a Int] [b Int]) Bool
+  (= a b))
+
+(define #:pub (int-compare [a Int] [b Int]) Ordering
+  (if (< a b) (Less) (if (= a b) (Equal) (Greater))))
+
+(define #:pub (int-show [a Int]) String
+  (int->str a))
+
+;;; --- String ------------------------------------------------------------
+
+(define #:pub (str-eq? [a String] [b String]) Bool
+  (str= a b))
+
+(define #:pub (str-compare [a String] [b String]) Ordering
+  (let loop (([i Int] 0))
+    (let (([la Int] (str-len a))
+          ([lb Int] (str-len b))
+          ([ca Int] (str-at a i))
+          ([cb Int] (str-at b i)))
+      (cond
+        ((and (>= i la) (>= i lb)) (Equal))
+        ((>= i la) (Less))
+        ((>= i lb) (Greater))
+        ((< ca cb) (Less))
+        ((> ca cb) (Greater))
+        (else (loop (+ i 1)))))))
+
+(define #:pub (str-show [a String]) String
+  (str-concat "\"" (str-concat a "\"")))
+
+;;; --- the `(Ord T)` instances ------------------------------------------
+
+;;; The `Ord` capability of `Int`.  Exactly one passive method, so the algorithm
+;;; is the plain three-way comparison.
+(define-alg #:pub (Ord Int) #:as int-ord
+  (define (compare [a Int] [b Int]) Ordering
+    (if (< a b) (Less) (if (= a b) (Equal) (Greater)))))
+
+;;; The `Ord` capability of `String` (lexicographic by byte).
+(define-alg #:pub (Ord String) #:as str-ord
+  (define (compare [a String] [b String]) Ordering
+    (let loop (([i Int] 0))
+      (let (([la Int] (str-len a))
+            ([lb Int] (str-len b))
+            ([ca Int] (str-at a i))
+            ([cb Int] (str-at b i)))
+        (cond
+          ((and (>= i la) (>= i lb)) (Equal))
+          ((>= i la) (Less))
+          ((>= i lb) (Greater))
+          ((< ca cb) (Less))
+          ((> ca cb) (Greater))
+          (else (loop (+ i 1))))))))
+
+;;; --- Generic helpers ---------------------------------------------------
+;;;
+;;; Both helpers only declare the capability they need; the comparison itself is
+;;; the passive `Ord` method of `T`, resolved at each instantiation.
+
+(define #:pub (ord-greater? [o Ordering]) Bool
+  (elim o
+    ((Less) #f)
+    ((Equal) #f)
+    ((Greater) #t)))
+
+(define #:pub #:forall (T) #:row ((Ord T))
+    (ord-bsearch [xs (Vec T)] [key T]) Int
+  (let loop (([lo Int] 0) ([hi Int] (- (vec-len xs) 1)))
+    (if (> lo hi)
+        (- 0 1)
+        (let (([mid Int] (/ (+ lo hi) 2)))
+          (let (([x T] (vec-at xs mid)))
+            (elim (compare x key)
+              ((Less) (loop (+ mid 1) hi))
+              ((Equal) mid)
+              ((Greater) (loop lo (- mid 1)))))))))
+
+;;; Move `v` left until the capability says it belongs, and return the index
+;;; where it must be written.
+(define #:pub #:forall (T) #:row ((Ord T))
+    (ord-shift-right [xs (Vec T)] [j Int] [v T]) Int
+  (if (< j 0)
+      0
+      (let (([x T] (vec-at xs j)))
+        (if (ord-greater? (compare x v))
+            (begin
+              (vec-set! xs (+ j 1) x)
+              (ord-shift-right xs (- j 1) v))
+            (+ j 1)))))
+
+(define #:pub #:forall (T) #:row ((Ord T))
+    (ord-insertion-sort [xs (Vec T)]) Unit
+  (let loop (([i Int] 1))
+    (if (>= i (vec-len xs))
+        ()
+        (let (([v T] (vec-at xs i)))
+          (begin
+            (let (([slot Int] (ord-shift-right xs (- i 1) v)))
+              (vec-set! xs slot v))
+            (loop (+ i 1)))))))

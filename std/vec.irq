@@ -1,0 +1,66 @@
+;;; std/vec.irq — the dynamic integer vector and its checked write lens.
+;;;
+;;; `IntVec` is an opaque wrapper over the runtime's growable 64-bit vector.
+;;; Every read and every write is bounds-checked; `intvec-lease-set!` performs
+;;; its write through the `lease` / `transit!` staged-place lens, so the
+;;; caller's update is committed only inside the lens' `commit` edge.
+
+(module std:vec)
+
+(import option)
+
+(define-type #:pub #:opaque IntVec
+  (IntVec [items (Vec Int)]))
+
+;;; The staged-place protocol `(lease r)` / `(transit! r v)` expands to.
+(define-sig #:pub #:forall (T) std:ref:TransitPlace
+  #:cont transit-place
+  (primal init
+    [(mk-lease) #:ret (Ref (global-reg) aff T)]
+    [(commit) #:ret Unit]))
+
+(define (intvec-items [v IntVec]) (Vec Int)
+  (. v items))
+
+(define #:pub (intvec-new) IntVec
+  (IntVec (vec-new)))
+
+(define #:pub (intvec-len [v IntVec]) Int
+  (vec-len (intvec-items v)))
+
+(define #:pub (intvec-push! [v IntVec] [x Int]) Unit
+  (vec-push! (intvec-items v) x))
+
+(define #:pub (intvec-in-bounds? [v IntVec] [i Int]) Bool
+  (and (>= i 0) (< i (intvec-len v))))
+
+(define #:pub (intvec-get [v IntVec] [i Int]) (Option Int)
+  (if (intvec-in-bounds? v i)
+      (let (([x Int] (vec-at (intvec-items v) i)))
+        (Some x))
+      (None)))
+
+(define #:pub (intvec-set! [v IntVec] [i Int] [x Int]) Bool
+  (if (intvec-in-bounds? v i)
+      (begin
+        (vec-set! (intvec-items v) i x)
+        #t)
+      #f))
+
+;;; A bounds-checked lens write: stage the current element, `transit!` the new
+;;; value, and let the algebra's `commit` edge store it back into the vector.
+(define #:pub (intvec-lease-set! [v IntVec] [i Int] [x Int]) Bool
+  (if (intvec-in-bounds? v i)
+      (let (([cur Int] (vec-at (intvec-items v) i)))
+        (let (([staged (Ref (global-reg) aff Int)] (.&! cur)))
+          (let (((lease r) (alg (std:ref:TransitPlace Int)
+                             (node init
+                               ((mk-lease #:cont k) (continue k staged))
+                               ((commit #:cont k)
+                                 (begin
+                                   (vec-set! (intvec-items v) i (get (&* staged)))
+                                   (continue k ())))))))
+            (begin
+              (transit! r x)
+              #t))))
+      #f))

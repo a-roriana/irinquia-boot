@@ -1,0 +1,367 @@
+;;; examples/json_check.irq — a real JSON lexer + recursive-descent validator.
+;;;
+;;; The program is deliberately built out of the first standard-library layer:
+;;;
+;;;   std/stream  `#:mode #:flat` ByteStream drives all whitespace skipping,
+;;;               keyword lookahead and digit runs (peek before advance);
+;;;   std/vec     the statistics board: bounds-checked reads, length checks and
+;;;               `intvec-lease-set!` (the `lease`/`transit!` lens) writes;
+;;;   std/option  `Option`/`Result` plumbing (`res-map`, `opt-unwrap-or`, ...);
+;;;   std/ord     `Ordering`, `int-show` and `ord-bsearch` (the sorted hex-digit
+;;;               table, which reaches its `compare` through
+;;;               `#:row ((Ord Int))`);
+;;;   std/box     `IntBox` owns the document bytes; the `#:mod rel` binding is
+;;;               released by the exported silent `std:Drop` algebra.
+;;;
+;;; Usage: json_check <file.json>
+;;;   valid:    ok objects=N arrays=N keys=N numbers=N strings=N bools=N \
+;;;             nulls=N values=N depth=N
+;;;   invalid:  error: <message> at <byte-offset>          (exit 1)
+
+(import ../std/option)
+(import ../std/ord)
+(import ../std/box)
+(import ../std/stream)
+(import ../std/vec)
+
+(define-type JsonError
+  (JsonError [at Int] [msg String]))
+
+(define STAT-OBJ 0)
+(define STAT-ARR 1)
+(define STAT-KEY 2)
+(define STAT-NUM 3)
+(define STAT-STR 4)
+(define STAT-BOOL 5)
+(define STAT-NULL 6)
+(define STAT-VAL 7)
+(define STAT-DEPTH 8)
+(define STAT-COUNT 9)
+
+;;; --- statistics board (std/vec) ----------------------------------------
+
+(define (stats-new) IntVec
+  (let (([st IntVec] (intvec-new)))
+    (begin
+      (let loop (([i Int] 0))
+        (if (>= i STAT-COUNT)
+            0
+            (begin (intvec-push! st 0) (loop (+ i 1)))))
+      st)))
+
+(define (stat-get [st IntVec] [i Int]) Int
+  (opt-unwrap-or (intvec-get st i) 0))
+
+(define (stat-bump! [st IntVec] [i Int]) Unit
+  (let (([n Int] (stat-get st i)))
+    (let (([updated Bool] (intvec-lease-set! st i (+ n 1))))
+      ())))
+
+(define (stat-max! [st IntVec] [depth Int]) Unit
+  (let (([n Int] (stat-get st STAT-DEPTH)))
+    (if (> depth n)
+        (let (([updated Bool] (intvec-lease-set! st STAT-DEPTH depth)))
+          ())
+        ())))
+
+;;; --- errors -------------------------------------------------------------
+
+(define (jfail [at Int] [msg String]) (Result Int JsonError)
+  (Err (JsonError at msg)))
+
+(define (jerror-at [e JsonError]) Int
+  (. e at))
+
+(define (jerror-msg [e JsonError]) String
+  (. e msg))
+
+;;; --- character classes (std/ord) ---------------------------------------
+
+(define (digit? [c Int]) Bool
+  (and (>= c 48) (<= c 57)))
+
+;;; The sorted table of JSON `\uXXXX` digits, searched with `ord-bsearch`.
+(define (hex-digit? [c Int]) Bool
+  (let (([digits (Vec Int)] (vec-new)))
+    (begin
+      (vec-push! digits 48) (vec-push! digits 49) (vec-push! digits 50)
+      (vec-push! digits 51) (vec-push! digits 52) (vec-push! digits 53)
+      (vec-push! digits 54) (vec-push! digits 55) (vec-push! digits 56)
+      (vec-push! digits 57)
+      (vec-push! digits 65) (vec-push! digits 66) (vec-push! digits 67)
+      (vec-push! digits 68) (vec-push! digits 69) (vec-push! digits 70)
+      (vec-push! digits 97) (vec-push! digits 98) (vec-push! digits 99)
+      (vec-push! digits 100) (vec-push! digits 101) (vec-push! digits 102)
+      (>= (ord-bsearch digits c) 0))))
+
+;;; --- strings ------------------------------------------------------------
+
+;;; `parse-escape` is called with `j` on the backslash.
+(define (parse-unicode-escape [s String] [e Int]) (Result Int JsonError)
+  (let loop (([k Int] 1) ([at Int] (+ e 1)))
+    (if (> k 4)
+        (Ok (+ e 5))
+        (if (>= at (str-len s))
+            (jfail at "unterminated \\u escape")
+            (if (hex-digit? (str-at s at))
+                (loop (+ k 1) (+ at 1))
+                (jfail at "invalid \\u digit"))))))
+
+(define (parse-escape [s String] [j Int]) (Result Int JsonError)
+  (let (([e Int] (+ j 1)))
+    (if (>= e (str-len s))
+        (jfail j "unterminated escape")
+        (let (([c Int] (str-at s e)))
+          (cond
+            ((= c 117) (parse-unicode-escape s e))
+            ((or (= c 34) (= c 92) (= c 47) (= c 98) (= c 102)
+                 (= c 110) (= c 114) (= c 116))
+              (Ok (+ e 1)))
+            (else (jfail e "invalid escape")))))))
+
+;;; `i` is the offset of the opening quote; the result is the offset just past
+;;; the closing quote.
+(define (parse-string-end [s String] [i Int]) (Result Int JsonError)
+  (let loop (([j Int] (+ i 1)))
+    (if (>= j (str-len s))
+        (jfail i "unterminated string")
+        (let (([c Int] (str-at s j)))
+          (cond
+            ((= c 34) (Ok (+ j 1)))
+            ((= c 92)
+              (elim (parse-escape s j)
+                ((Ok end) (loop end))
+                ((Err err) (Err err))))
+            ((< c 32) (jfail j "control character in string"))
+            (else (loop (+ j 1))))))))
+
+(define (parse-string [s String] [i Int] [st IntVec]) (Result Int JsonError)
+  (elim (parse-string-end s i)
+    ((Ok end) (begin (stat-bump! st STAT-STR) (Ok end)))
+    ((Err err) (Err err))))
+
+;;; --- numbers ------------------------------------------------------------
+;;;
+;;; A four-state scanner over `bs-scan-digits`: 0 = first digit, 1 = integer
+;;; tail, 2 = fraction, 3 = exponent.  The stream helper consumes whole digit
+;;; runs without allocating; the state machine enforces JSON's strict shape
+;;; (`0` alone, no leading `+`, a digit on both sides of `.`/`e`).
+
+(define (scan-number [s String] [j Int] [state Int]) (Result Int JsonError)
+  (let (([end Int] (bs-scan-digits s j)))
+    (cond
+      ((= state 0)
+        (if (= end j)
+            (jfail j "expected a digit")
+            (if (and (= (str-at s j) 48) (> end (+ j 1)))
+                (jfail (+ j 1) "leading zero in number")
+                (scan-after-int s end))))
+      ((= state 2)
+        (if (= end j)
+            (jfail j "expected a digit after '.'")
+            (scan-after-frac s end)))
+      (else
+        (if (= end j)
+            (jfail j "expected a digit in the exponent")
+            (Ok end))))))
+
+(define (scan-exp [s String] [k Int]) (Result Int JsonError)
+  (if (>= k (str-len s))
+      (jfail k "expected exponent digits")
+      (let (([c Int] (str-at s k)))
+        (if (or (= c 43) (= c 45))
+            (scan-number s (+ k 1) 3)
+            (scan-number s k 3)))))
+
+(define (scan-after-frac [s String] [end Int]) (Result Int JsonError)
+  (if (>= end (str-len s))
+      (Ok end)
+      (let (([c Int] (str-at s end)))
+        (if (or (= c 101) (= c 69))
+            (scan-exp s (+ end 1))
+            (Ok end)))))
+
+(define (scan-after-int [s String] [end Int]) (Result Int JsonError)
+  (if (>= end (str-len s))
+      (Ok end)
+      (let (([c Int] (str-at s end)))
+        (cond
+          ((= c 46) (scan-number s (+ end 1) 2))
+          ((or (= c 101) (= c 69)) (scan-exp s (+ end 1)))
+          (else (Ok end))))))
+
+(define (parse-number [s String] [i Int] [st IntVec]) (Result Int JsonError)
+  (let (([j0 Int] (if (and (< i (str-len s)) (= (str-at s i) 45)) (+ i 1) i)))
+    (elim (scan-number s j0 0)
+      ((Ok end) (begin (stat-bump! st STAT-NUM) (Ok end)))
+      ((Err err) (Err err)))))
+
+;;; --- literals -----------------------------------------------------------
+
+(define (parse-literal [s String] [i Int] [word String] [which Int]
+                       [st IntVec]) (Result Int JsonError)
+  (if (bs-match s i word)
+      (begin
+        (stat-bump! st which)
+        (Ok (+ i (str-len word))))
+      (jfail i (str-concat "expected " word))))
+
+;;; --- values -------------------------------------------------------------
+
+(define (parse-object-member [s String] [j Int] [depth Int]
+                             [st IntVec]) (Result Int JsonError)
+  (if (and (< j (str-len s)) (= (str-at s j) 34))
+      (elim (parse-string-end s j)
+        ((Ok after-key)
+          (begin
+            (stat-bump! st STAT-KEY)
+            (let (([k Int] (bs-skip-ws s after-key)))
+              (if (and (< k (str-len s)) (= (str-at s k) 58))
+                  (let (([v Int] (bs-skip-ws s (+ k 1))))
+                    (elim (parse-value s v depth st)
+                      ((Ok end) (parse-object-tail s end depth st))
+                      ((Err err) (Err err))))
+                  (jfail k "expected ':' after object key")))))
+        ((Err err) (Err err)))
+      (jfail j "object key must be a string")))
+
+(define (parse-object-tail [s String] [e Int] [depth Int]
+                           [st IntVec]) (Result Int JsonError)
+  (let (([k Int] (bs-skip-ws s e)))
+    (if (>= k (str-len s))
+        (jfail k "unterminated object")
+        (let (([c Int] (str-at s k)))
+          (cond
+            ((= c 125) (Ok (+ k 1)))
+            ((= c 44)
+              (parse-object-member s (bs-skip-ws s (+ k 1)) depth st))
+            (else (jfail k "expected ',' or '}'")))))))
+
+(define (parse-object [s String] [i Int] [depth Int] [st IntVec])
+    (Result Int JsonError)
+  (begin
+    (stat-bump! st STAT-OBJ)
+    (stat-max! st (+ depth 1))
+    (let (([j Int] (bs-skip-ws s (+ i 1))))
+      (if (and (< j (str-len s)) (= (str-at s j) 125))
+          (Ok (+ j 1))
+          (parse-object-member s j (+ depth 1) st)))))
+
+(define (parse-array-tail [s String] [e Int] [depth Int]
+                          [st IntVec]) (Result Int JsonError)
+  (let (([k Int] (bs-skip-ws s e)))
+    (if (>= k (str-len s))
+        (jfail k "unterminated array")
+        (let (([c Int] (str-at s k)))
+          (cond
+            ((= c 93) (Ok (+ k 1)))
+            ((= c 44)
+              (let (([v Int] (bs-skip-ws s (+ k 1))))
+                (elim (parse-value s v depth st)
+                  ((Ok end) (parse-array-tail s end depth st))
+                  ((Err err) (Err err)))))
+            (else (jfail k "expected ',' or ']'")))))))
+
+(define (parse-array [s String] [i Int] [depth Int] [st IntVec])
+    (Result Int JsonError)
+  (begin
+    (stat-bump! st STAT-ARR)
+    (stat-max! st (+ depth 1))
+    (let (([j Int] (bs-skip-ws s (+ i 1))))
+      (if (and (< j (str-len s)) (= (str-at s j) 93))
+          (Ok (+ j 1))
+          (elim (parse-value s j (+ depth 1) st)
+            ((Ok end) (parse-array-tail s end (+ depth 1) st))
+            ((Err err) (Err err)))))))
+
+(define (parse-value [s String] [i Int] [depth Int] [st IntVec])
+    (Result Int JsonError)
+  (let (([j Int] (bs-skip-ws s i)))
+    (if (> depth 64)
+        (jfail j "nesting too deep")
+        (if (>= j (str-len s))
+            (jfail j "unexpected end of input")
+            (let (([c Int] (str-at s j)))
+              (begin
+                (stat-bump! st STAT-VAL)
+                (cond
+                  ((= c 123) (parse-object s j depth st))
+                  ((= c 91) (parse-array s j depth st))
+                  ((= c 34) (parse-string s j st))
+                  ((= c 116) (parse-literal s j "true" STAT-BOOL st))
+                  ((= c 102) (parse-literal s j "false" STAT-BOOL st))
+                  ((= c 110) (parse-literal s j "null" STAT-NULL st))
+                  ((or (= c 45) (digit? c)) (parse-number s j st))
+                  (else (jfail j "unexpected character")))))))))
+
+;;; A document is one value plus trailing whitespace only.
+(define (parse-document [doc String] [st IntVec]) (Result Int JsonError)
+  (elim (parse-value doc 0 0 st)
+    ((Ok end)
+      (let (([k Int] (bs-skip-ws doc end)))
+        (if (>= k (str-len doc))
+            (Ok end)
+            (jfail k "trailing characters after JSON value"))))
+    ((Err err) (Err err))))
+
+;;; --- report -------------------------------------------------------------
+
+(define (stat-line [st IntVec]) String
+  (str-concat "ok objects="
+    (str-concat (int-show (stat-get st STAT-OBJ))
+      (str-concat " arrays="
+        (str-concat (int-show (stat-get st STAT-ARR))
+          (str-concat " keys="
+            (str-concat (int-show (stat-get st STAT-KEY))
+              (str-concat " numbers="
+                (str-concat (int-show (stat-get st STAT-NUM))
+                  (str-concat " strings="
+                    (str-concat (int-show (stat-get st STAT-STR))
+                      (str-concat " bools="
+                        (str-concat (int-show (stat-get st STAT-BOOL))
+                          (str-concat " nulls="
+                            (str-concat (int-show (stat-get st STAT-NULL))
+                              (str-concat " values="
+                                (str-concat (int-show (stat-get st STAT-VAL))
+                                  (str-concat " depth="
+                                    (int-show (stat-get st STAT-DEPTH))))))))))))))))))))
+
+(define (jerror-line [e JsonError]) String
+  (str-concat "error: "
+    (str-concat (jerror-msg e)
+      (str-concat " at " (int-show (jerror-at e))))))
+
+(define (report [st IntVec] [r (Result Int JsonError)]) Int
+  (elim (res-map r (lambda ([end Int]) end))
+    ((Ok end) (begin (println (stat-line st)) 0))
+    ((Err e) (begin (println (jerror-line e)) 1))))
+
+;;; --- the RAII box owns the parsed bytes (std/box) -----------------------
+
+;;; `check-doc` copies the document into an `IntBox` (zero-filled, so the copy
+;;; is NUL-terminated) and parses the owned copy.  The `#:mod rel` binding is
+;;; transferred to the silent `intbox-drop` algebra at scope exit.
+(define (check-doc [doc String]) Int
+  (let (([st IntVec] (stats-new)))
+    (let (([words Int] (+ (/ (str-len doc) 8) 2)))
+      (with-alg (intbox-drop)
+        (let ((#:mod rel owned (intbox-new (* words 8))))
+          (begin
+            (intbox-copy-from-string! owned doc (str-len doc))
+            (let (([owned-doc String] (intbox-ptr owned)))
+              (report st (parse-document owned-doc st)))))))))
+
+(define (check-file [path String]) Int
+  (let (([doc String] (read-file path)))
+    (if (= 0 (str-len doc))
+        (begin
+          (println (str-concat "error: cannot read " path))
+          1)
+        (check-doc doc))))
+
+(define (main) Int
+  (if (>= (argc) 2)
+      (exit (check-file (argv 1)))
+      (begin
+        (println "usage: json_check <file>")
+        (exit 2))))

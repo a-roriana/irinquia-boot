@@ -1,0 +1,62 @@
+;;; std/stream.irq — a zero-allocation byte scanner driven by a flat protocol.
+;;;
+;;; `ByteStream` is a `#:mode #:flat` two-part protocol: `peek` and `advance`
+;;; are `#:ret` self-loops on the single primal state `ready`.  A driver
+;;; installs an inline algebra and threads the cursor through a `let loop`
+;;; parameter.  Flat lowering inlines the handler body at each perform site,
+;;; so the clause can read the call site's `pos` directly: no continuation
+;;; context, no `setjmp`, no handler record, and no heap cell for the cursor.
+
+(module std:stream)
+
+(define-sig #:pub ByteStream
+  #:cont ByteStreamTag
+  (primal ready
+    [(peek) #:ret Int]
+    [(advance) #:ret Int]))
+
+;;; Skip ASCII blanks and return the first non-blank offset.
+(define #:pub (bs-skip-ws [src String] [from Int]) Int
+  (with-alg (((alg (ByteStream)
+                (node ready
+                  ((peek #:cont k) (continue k (str-at src pos)))
+                  ((advance #:cont k) (continue k (+ pos 1)))))
+              #:mode #:flat))
+    (let loop (([pos Int] from))
+      (let (([c Int] (call/alg (peek) ((v) v))))
+        (if (or (= c 32) (= c 9) (= c 10) (= c 13))
+            (let (([next Int] (call/alg (advance) ((v) v))))
+              (loop next))
+            pos)))))
+
+;;; Does the source spell `word` exactly at `from`?  Lookahead only: the cursor
+;;; stops at the first mismatch, and the caller keeps `from` for backtracking.
+(define #:pub (bs-match [src String] [from Int] [word String]) Bool
+  (with-alg (((alg (ByteStream)
+                (node ready
+                  ((peek #:cont k) (continue k (str-at src pos)))
+                  ((advance #:cont k) (continue k (+ pos 1)))))
+              #:mode #:flat))
+    (let loop (([k Int] 0) ([pos Int] from))
+      (if (>= k (str-len word))
+          #t
+          (let (([c Int] (call/alg (peek) ((v) v))))
+            (if (= c (str-at word k))
+                (let (([next Int] (call/alg (advance) ((v) v))))
+                  (loop (+ k 1) next))
+                #f))))))
+
+;;; The end of the run of ASCII digits starting at `from` (which may be `from`
+;;; itself).  Peek first, advance only on a digit, and never allocate.
+(define #:pub (bs-scan-digits [src String] [from Int]) Int
+  (with-alg (((alg (ByteStream)
+                (node ready
+                  ((peek #:cont k) (continue k (str-at src pos)))
+                  ((advance #:cont k) (continue k (+ pos 1)))))
+              #:mode #:flat))
+    (let loop (([pos Int] from))
+      (let (([c Int] (call/alg (peek) ((v) v))))
+        (if (and (>= c 48) (<= c 57))
+            (let (([next Int] (call/alg (advance) ((v) v))))
+              (loop next))
+            pos)))))

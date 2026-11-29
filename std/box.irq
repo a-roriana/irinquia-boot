@@ -1,0 +1,119 @@
+;;; std/box.irq — unprivileged RAII heap boxes.
+;;;
+;;; `IntBox` is a raw, word-sized block plus its byte length, and `IntBox` is the
+;;; *typed* face of it: `intbox-read-i64` / `intbox-write-i64` read and write the
+;;; heap words through `std:raw`'s `raw-ptr-read` / `raw-ptr-write`, so the box
+;;; stores real `Int` values instead of raw bytes only.
+;;;
+;;; `ByteBuf` is the second linear resource of the module: it exists to show that
+;;; `std:Drop` is *type indexed* — one program may hold several linear resource
+;;; types in one scope, each with its own destructor (SH-8).
+;;;
+;;; Both types are `#:mod lin`, `#:opaque` keeps their layout inside this module,
+;;; and the exported `(std:Drop T)` algebras release the block when a `#:mod rel`
+;;; binding leaves its scope.
+
+(module std:box)
+
+(import raw)
+
+(define-type #:pub #:opaque #:mod lin IntBox
+  (IntBox [ptr String] [bytes Int]))
+
+(define-type #:pub #:opaque #:mod lin ByteBuf
+  (ByteBuf [ptr String] [bytes Int]))
+
+;;; Bytes owned by the box.  The block is exactly this large and zeroed.
+(define #:pub (intbox-bytes [b IntBox]) Int
+  (. b bytes))
+
+;;; The raw start of the block.  Valid until the box is dropped.
+(define #:pub (intbox-ptr [b IntBox]) String
+  (. b ptr))
+
+(define #:pub (intbox-new [bytes Int]) IntBox
+  (manual-proof
+    (if (< bytes 0)
+        (abort-process "intbox-new: negative size")
+        (let (([p String] (raw-alloc bytes)))
+          (let (([zeroed String] (raw-memset p 0 bytes)))
+            (IntBox p bytes))))))
+
+(define #:pub (intbox-zero! [b IntBox]) Unit
+  (manual-proof
+    (let (([filled String] (raw-memset (intbox-ptr b) 0 (intbox-bytes b))))
+      ())))
+
+;;; Copy the first `n` bytes of `src` into the box.  A request larger than the
+;;; box is ignored instead of overrunning the block.
+(define #:pub (intbox-copy-from-string! [b IntBox] [src String] [n Int]) Unit
+  (if (and (>= n 0) (<= n (intbox-bytes b)))
+      (manual-proof
+        (let (([copied String] (raw-memcpy (intbox-ptr b) src n)))
+          ()))
+      ()))
+
+;;; In-range check for the `i`-th 64-bit word of a box.
+(define (intbox-word-in? [b IntBox] [i Int]) Bool
+  (and (>= i 0) (<= (* (+ i 1) 8) (intbox-bytes b))))
+
+;;; The `i`-th heap word of the box, as an `Int`.  Out of range reads 0.
+(define #:pub (intbox-read-i64 [b IntBox] [i Int]) Int
+  (if (intbox-word-in? b i)
+      (manual-proof (raw-ptr-read (raw-ptr-offset (intbox-ptr b) (* i 8))))
+      0))
+
+;;; Write `v` into the `i`-th heap word; `#f` when `i` is out of range.
+(define #:pub (intbox-write-i64 [b IntBox] [i Int] [v Int]) Bool
+  (if (intbox-word-in? b i)
+      (begin
+        (manual-proof (raw-ptr-write (raw-ptr-offset (intbox-ptr b) (* i 8)) v))
+        #t)
+      #f))
+
+(define (intbox-release [b IntBox]) Unit
+  (manual-proof (raw-dealloc (intbox-ptr b))))
+
+;;; --- the second linear resource -----------------------------------------
+
+(define #:pub (bytebuf-bytes [b ByteBuf]) Int
+  (. b bytes))
+
+(define #:pub (bytebuf-ptr [b ByteBuf]) String
+  (. b ptr))
+
+(define #:pub (bytebuf-new [bytes Int]) ByteBuf
+  (manual-proof
+    (if (< bytes 0)
+        (abort-process "bytebuf-new: negative size")
+        (let (([p String] (raw-alloc bytes)))
+          (let (([zeroed String] (raw-memset p 0 bytes)))
+            (ByteBuf p bytes))))))
+
+(define (bytebuf-release [b ByteBuf]) Unit
+  (manual-proof (raw-dealloc (bytebuf-ptr b))))
+
+;;; --- the `std:Drop` instances -------------------------------------------
+;;;
+;;; `pass-drop-insert` resolves `(std:Drop T)` from the row at every `rel`
+;;; cleanup, so `IntBox` and `ByteBuf` each find their own destructor even when
+;;; one scope holds both.  The root dictionary keeps the *last* registered
+;;; algebra of a key, so the silent instances come last and the logged ones stay
+;;; available for an explicit `with-alg` (the dogfood self-test does exactly
+;;; that).
+
+(define-alg #:pub (std:Drop IntBox) #:as intbox-drop-logged
+  (define (drop [b IntBox]) Unit
+    (begin
+      (intbox-release b)
+      (println (str-concat "intbox freed " (int->str (intbox-bytes b)))))))
+
+(define-alg #:pub (std:Drop ByteBuf) #:as bytebuf-drop
+  (define (drop [b ByteBuf]) Unit
+    (begin
+      (println (str-concat "bytebuf freed " (int->str (bytebuf-bytes b))))
+      (bytebuf-release b))))
+
+(define-alg #:pub (std:Drop IntBox) #:as intbox-drop
+  (define (drop [b IntBox]) Unit
+    (intbox-release b)))

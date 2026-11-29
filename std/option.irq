@@ -1,0 +1,54 @@
+;;; std/option.irq — `Option` / `Result` and their combinators.
+;;;
+;;; The bootstrap keeps both types payload-generic but representation-erased,
+;;; so the combinators are ordinary `#:forall` functions taking a closure.
+
+(module std:option)
+
+(define-type #:pub #:forall (T) Option
+  (None)
+  (Some [value T]))
+
+(define-type #:pub #:forall (T E) Result
+  (Ok [value T])
+  (Err [error E]))
+
+(define #:pub #:forall (T) (opt-is-some? [o (Option T)]) Bool
+  (elim o
+    ((None) #f)
+    ((Some v) #t)))
+
+(define #:pub #:forall (T) (opt-is-none? [o (Option T)]) Bool
+  (elim o
+    ((None) #t)
+    ((Some v) #f)))
+
+(define #:pub #:forall (T U) (opt-map [o (Option T)] [f (fn T U)]) (Option U)
+  (elim o
+    ((None) (None))
+    ((Some v) (Some (f v)))))
+
+(define #:pub #:forall (T) (opt-unwrap-or [o (Option T)] [fallback T]) T
+  (elim o
+    ((None) fallback)
+    ((Some v) v)))
+
+(define #:pub #:forall (T U E) (res-map [r (Result T E)] [f (fn T U)]) (Result U E)
+  (elim r
+    ((Ok v) (Ok (f v)))
+    ((Err e) (Err e))))
+
+(define #:pub #:forall (T E) (res-unwrap-or [r (Result T E)] [fallback T]) T
+  (elim r
+    ((Ok v) v)
+    ((Err e) fallback)))
+
+(define #:pub #:forall (T E) (res-ok? [r (Result T E)]) Bool
+  (elim r
+    ((Ok v) #t)
+    ((Err e) #f)))
+
+(define #:pub #:forall (T E) (res-err? [r (Result T E)]) Bool
+  (elim r
+    ((Ok v) #f)
+    ((Err e) #t)))

@@ -1,0 +1,77 @@
+;;; std/raw.irq — the unprivileged raw-memory layer.
+;;;
+;;; There is no allocator intrinsic: like the C world it wraps, every entry
+;;; point here is a thin `extern #:abi C` declaration behind an `#:manual-proof`
+;;; wrapper.  A caller that wants a safe box builds one on top (`std/box.irq`);
+;;; this module only owns the boundary and never exposes a safe alias for it.
+
+(module std:raw)
+
+(extern #:abi C
+  [(c-malloc [n Int]) String (#:link-name "malloc")]
+  [(c-realloc [p String] [n Int]) String (#:link-name "realloc")]
+  [(c-free [p String]) Unit (#:link-name "free")]
+  [(c-memcpy [dst String] [src String] [n Int]) String (#:link-name "memcpy")]
+  [(c-memset [dst String] [byte Int] [n Int]) String (#:link-name "memset")])
+
+;;; Allocate `n` bytes.  The result is an uninitialised, untyped block: the
+;;; caller must keep the length and use `raw-memcpy`/`raw-memset` to fill it.
+(define #:pub #:manual-proof (raw-alloc [n Int]) String
+  (manual-proof "malloc returns a live block of n bytes"
+    (c-malloc n)))
+
+;;; Grow or shrink a block allocated by `raw-alloc`.  `p` must not be used
+;;; afterwards; the fresh block is returned even when it did not move.
+(define #:pub #:manual-proof (raw-realloc [p String] [n Int]) String
+  (manual-proof "realloc keeps p live until it returns"
+    (c-realloc p n)))
+
+;;; Release a block allocated by `raw-alloc`/`raw-realloc`.
+(define #:pub #:manual-proof (raw-dealloc [p String]) Unit
+  (manual-proof "p came from raw-alloc and is not used afterwards"
+    (c-free p)))
+
+;;; Copy `n` bytes between blocks.  Overlapping blocks are undefined, exactly
+;;; like C `memcpy`.
+(define #:pub #:manual-proof (raw-memcpy [dst String] [src String] [n Int]) String
+  (manual-proof "both blocks are n bytes and do not overlap"
+    (c-memcpy dst src n)))
+
+;;; Fill `n` bytes of `dst` with `byte` (the low byte of the integer).
+(define #:pub #:manual-proof (raw-memset [dst String] [byte Int] [n Int]) String
+  (manual-proof "dst is a writable block of n bytes"
+    (c-memset dst byte n)))
+
+;;; --- raw pointer access (SH-8) -------------------------------------------
+;;;
+;;; `ptr-read-i64` / `ptr-write-i64` / `ptr-offset` are compiler primitives over
+;;; an untyped `String` pointer: they read and write one 64-bit word and offset
+;;; a pointer by *bytes*.  Element addressing is `(raw-ptr-offset p (* i 8))`.
+;;; Like every other entry point here they are `#:manual-proof`, so a caller
+;;; needs an explicit `(manual-proof ...)` block (the body of a
+;;; `define #:manual-proof` is not one).
+
+;;; Read the 64-bit word at `p`.
+(define #:pub #:manual-proof (raw-ptr-read [p String]) Int
+  (manual-proof "p is a live, aligned 64-bit word"
+    (ptr-read-i64 p)))
+
+;;; Write `v` into the 64-bit word at `p`.
+(define #:pub #:manual-proof (raw-ptr-write [p String] [v Int]) Unit
+  (manual-proof "p is a live, aligned 64-bit word"
+    (ptr-write-i64 p v)))
+
+;;; `p` advanced by `n` bytes.
+(define #:pub #:manual-proof (raw-ptr-offset [p String] [n Int]) String
+  (manual-proof "the result stays inside the same allocation"
+    (ptr-offset p n)))
+
+;;; --- `std:Drop` -----------------------------------------------------------
+;;;
+;;; The well-known cleanup signature of `docs/syntax.md` §8.5.  It is a
+;;; *passive* method signature with one erased type parameter, so the compiler
+;;; can synthesize `(std:Drop:drop v)` for a linear binding and pick the
+;;; instance of `v`'s own type `T` (SH-8).  A linear resource type declares its
+;;; `(std:Drop T)` algebra next to its declaration (`std/box.irq`).
+(define-sig #:pub #:forall (T) std:Drop
+  [(drop [val T]) Unit])
