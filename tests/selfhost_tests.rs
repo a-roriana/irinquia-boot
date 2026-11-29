@@ -17,6 +17,15 @@ use irinquia_boot::{
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The bootstrap tests that build a whole selfhost tree (`stage2`, and `stage3`
+/// for the self-hosting one) are the memory peaks of this file.  They take this
+/// lock so they never run at the same time; one more concurrent bootstrap
+/// build can otherwise push a no-swap host into the OOM killer.
+fn heavy_bootstrap_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn scratch(name: &str) -> PathBuf {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("irq-selfhost-{}-{id}-{name}", std::process::id()))
@@ -175,6 +184,7 @@ fn selfhost_roundtrip_and_llvm_c_codegen_match_stage0() {
 /// binary, which must compile and run real programs exactly like Stage 0.
 #[test]
 fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
+    let _heavy = heavy_bootstrap_lock();
     let dir = scratch("stage2");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
@@ -708,6 +718,2007 @@ fn selfhost_check_accepts_global_function_as_value() {
     assert!(
         !stdout.contains("unbound identifier"),
         "--check still reports the function value as unbound; stdout:\n{stdout}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+/// SH-3: the fine-grained substructural Core passes of `selfhost/passes.irq`
+/// must reject real violations through `stage2 --check` — an unused or twice
+/// used `lin` binding, a borrowed (`dep`) binding moved while the borrow is
+/// live, a twice transferred 1-shot `Cont`, code after a `Bot` statement, a
+/// local `Ref` escaping its region, a use of a value whose region an `end-reg`
+/// cut, a `#:no-drop` node that never uses its `k`, and a `call/alg #:start`
+/// that misses a primal node.
+///
+/// The same bootstrap also proves the `pass-drop-insert` rewrite: a `#:mod rel`
+/// binding (l1) is transferred to `std:Drop` at scope exit, while a `(drop/auto
+/// …)` of an l0 value folds to `Unit`, and `--passes` reports the five read-only
+/// checks as one fused traversal.
+#[test]
+fn selfhost_substructural_passes_reject_violations() {
+    let dir = scratch("sh3");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 (selfhost) -> Stage 2 (selfhost).
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    // (case, source, fragment of the diagnostic the check must produce)
+    let cases: [(&str, &str, &str); 9] = [
+        (
+            "lin-unused",
+            r#"
+(define (main) Int
+  (let ((#:mod lin x 42))
+    (exit 0)))
+"#,
+            "linear binding is never used",
+        ),
+        (
+            "lin-twice",
+            r#"
+(define (main) Int
+  (let ((#:mod lin x 42))
+    (+ x x)))
+"#,
+            "linear binding is used more than once",
+        ),
+        (
+            "dep-move",
+            r#"
+(define (main) Int
+  (let ((#:mod dep x 41))
+    (+ x 1)))
+"#,
+            "borrowed binding is used while deprived",
+        ),
+        (
+            "cont-twice",
+            r#"
+(define-sig P
+  (primal ready [(go) done])
+  (dual done))
+
+(define-alg (P) #:as p-alg
+  (node ready
+    ((go #:cont k)
+      (if #t (continue k #:fin 1) (continue k #:fin 2)))))
+
+(define (main) Int
+  (with-alg (p-alg)
+    (call/alg P #:start (ready 1)
+      (node (ready [n Int]) n)))
+  (exit 0))
+"#,
+            "single-shot continuation is transferred more than once",
+        ),
+        (
+            "bot-dead",
+            r#"
+(define-sig P
+  (primal ready [(go) done])
+  (dual done))
+
+(define-alg (P) #:as p-alg
+  (node ready
+    ((go #:cont k)
+      (begin
+        (continue k #:fin 0)
+        42))))
+
+(define (main) Int
+  (with-alg (p-alg)
+    (call/alg P #:start (ready 1)
+      (node (ready [n Int]) n)))
+  (exit 0))
+"#,
+            "unreachable code after a Bot expression",
+        ),
+        (
+            "ref-escape",
+            r#"
+(define (make) (Ref Int)
+  (let (([p (Ref Int)] (.&! 41)))
+    p))
+
+(define (main) Int
+  (get (make)))
+"#,
+            "a local reference/closure escapes its lexical region",
+        ),
+        (
+            "end-reg-use",
+            r#"
+(define (main) Int
+  (let (([p (Ref Int)] (.&! 41)))
+    (end-reg (min-reg)
+      (get p))))
+"#,
+            "use of a reference/closure from a region cut by end-reg",
+        ),
+        (
+            "no-drop-unused",
+            r#"
+(define-sig P
+  (primal ready [(go) done])
+  (dual done))
+
+(define-alg (P) #:as p-alg
+  (node ready
+    ((go #:cont k #:no-drop)
+      0)))
+
+(define (main) Int
+  (with-alg (p-alg)
+    (call/alg P #:start (ready 1)
+      (node (ready [n Int]) n)))
+  (exit 0))
+"#,
+            "a #:no-drop node must use its continuation k explicitly",
+        ),
+        (
+            "proto-missing",
+            r#"
+(define-sig P
+  (primal ready [(go [n Int]) mid])
+  (primal later [(next [n Int]) mid])
+  (dual mid))
+
+(define-alg (P) #:as p-alg
+  (node mid ((go [n Int] #:cont k) (continue k #:fin n))))
+
+(define (main) Int
+  (with-alg (p-alg)
+    (call/alg P #:start (ready 1)
+      (node (ready [n Int]) n)))
+  (exit 0))
+"#,
+            "call/alg #:start is missing the node of primal state later",
+        ),
+    ];
+
+    for (name, source, needle) in cases {
+        let path = dir.join(format!("{name}.irq"));
+        fs::write(&path, source).expect("write case source");
+        let check = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(&path)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check");
+        let stdout = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            !check.status.success(),
+            "{name}: --check accepted a substructural violation; stdout:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("error:"),
+            "{name}: --check printed no diagnostic; stdout:\n{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("{name}.irq")),
+            "{name}: diagnostic does not name the file; stdout:\n{stdout}"
+        );
+        assert!(
+            stdout.contains(needle),
+            "{name}: expected diagnostic containing {needle:?}; stdout:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains("selfhost: ok"),
+            "{name}: --check reported ok; stdout:\n{stdout}"
+        );
+    }
+
+    // `pass-drop-insert`: the `rel` (l1) binding is transferred to `std:Drop`
+    // *after* the block's value is computed, and the `(drop/auto 7)` of an l0
+    // value folds to `Unit` (so no "drop 7" line ever runs).
+    let drop_src = dir.join("drop.irq");
+    fs::write(
+        &drop_src,
+        r#"
+(define-sig #:pub #:forall (T) std:Drop
+  [(drop [val T]) Unit])
+
+(define-alg (std:Drop Int) #:as int-drop
+  (define (drop [v Int]) Unit
+    (println (str-concat "drop " (int->str v)))))
+
+(define (main) Int
+  (begin
+    (let ((#:mod rel x 42))
+      (println (str-concat "keep " (int->str x))))
+    (drop/auto 7)
+    (println "done")
+    (exit 0)))
+"#,
+    )
+    .expect("write drop source");
+    let drop_bin = dir.join("drop");
+    build(&stage2, &drop_src, &drop_bin);
+    let run = Command::new(&drop_bin)
+        .current_dir(&dir)
+        .output()
+        .expect("run drop program");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "drop program exited {:?}, stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "keep 42\ndrop 42\ndone\n",
+        "the cleanup inserted for an l1 binding (and only there) must run"
+    );
+
+    // `--passes`: five read-only checks registered as one fused traversal.
+    let passes = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&entry)
+        .arg("--passes")
+        .output()
+        .expect("run stage2 --passes");
+    let report = String::from_utf8_lossy(&passes.stdout);
+    assert!(
+        passes.status.success(),
+        "--passes failed: {}",
+        String::from_utf8_lossy(&passes.stderr)
+    );
+    assert!(
+        report.contains("registered=31") && report.contains("traversals=9"),
+        "unexpected fusion report:\n{report}"
+    );
+    assert!(
+        report.contains("check-passes=13") && report.contains("check-traversals=3"),
+        "the read-only checks are not fused:\n{report}"
+    );
+    assert!(
+        report.contains(
+            "group 0 [check] pass-post-bot-check, pass-usage-check, pass-borrow-cut, \
+             pass-region-wf, pass-proto-verify, pass-type-complete"
+        ),
+        "the substructural checks are not one traversal:\n{report}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SH-4: the elaborator is aligned with the current surface syntax of
+/// `docs/syntax.md` — `#:id` namespaced algebra slots (`(my-id:op ...)` and the
+/// explicit `(#:id my-id op ...)` form), anonymous `(alg ...)` values, `#:partial`
+/// functor templates with repeatable `#:from` composition, `#:with` signature
+/// refinements, `(opaque ...)`/`(sig ...)`/`#:as-type` type forms, downward
+/// `#:return` early returns (lowered to join points, with `std:Drop` cleanup of
+/// live linear resources), and `BotCoerce` in both branch orders.
+#[test]
+fn selfhost_sh4_surface_forms_compile_and_run() {
+    let dir = scratch("sh4");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 (selfhost) -> Stage 2 (selfhost): every case
+    // below is compiled by the *self-hosted* stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    // One `(name, source, expected stdout)` case per SH-4 feature group.
+    let cases: [(&str, &str, &str); 6] = [
+        (
+            "id-namespace",
+            r#"
+(define-sig Counter
+  [#:effect (next [step Int]) Int])
+
+;; two algebras over one signature, addressed through their `#:id` keys
+(define-alg (Counter) #:as ten-alg #:id ten
+  (define #:effect (next [step Int] #:cont k)
+    (continue k (* step 10))))
+
+(define-alg (Counter) #:as dbl-alg #:id dbl
+  (define #:effect (next [step Int] #:cont k)
+    (continue k (* step 2))))
+
+;; `#:ambient` additionally fills the default `(Sig, Type*)` slot
+(define-alg (Counter) #:as amb-alg #:id amb #:ambient
+  (define #:effect (next [step Int] #:cont k)
+    (continue k (+ step 1000))))
+
+(define (use [which Int] [n Int]) Int
+  (if (= which 0)
+      (with-alg (ten-alg) (call/alg (ten:next n) ((v) v)))
+      (with-alg (dbl-alg) (call/alg (dbl:next n) ((v) v)))))
+
+(define (main) Int
+  (begin
+    (println (int->str (use 0 3)))
+    (println (int->str (use 1 3)))
+    ;; the explicit form of the same namespaced call
+    (println (int->str (with-alg (ten-alg)
+                         (call/alg (#:id ten next 4) ((v) v)))))
+    ;; `#:id` + `#:ambient`: reachable through the key and under the plain name
+    (println (int->str (with-alg (amb-alg)
+                         (call/alg (amb:next 1) ((v) v)))))
+    (println (int->str (with-alg (amb-alg)
+                         (call/alg (next 2) ((v) v)))))
+    (exit 0)))
+"#,
+            "30\n6\n40\n1001\n1002\n",
+        ),
+        (
+            "anon-alg-partial-from",
+            r#"
+(define-sig Trace
+  [#:effect (trace [msg String]) Unit]
+  [#:effect (sink [msg String]) Unit])
+
+(define-alg (Trace) #:as sink-alg
+  (define #:effect (sink [msg String] #:cont k)
+    (begin (println (str-concat "sink " msg)) (continue k ()))))
+
+(define-alg (Trace) #:as trace-alg
+  (define #:effect (trace [msg String] #:cont k)
+    (begin (println (str-concat "trace " msg)) (continue k ()))))
+
+;; a `#:partial` template: provides `trace`, takes the rest algebra as its tail
+(define-alg #:partial (Trace) #:as trace-base
+  (define #:effect (trace [msg String] #:cont k)
+    (begin (println (str-concat "partial " msg)) (continue k ()))))
+
+(define (partial-run) Unit
+  (with-alg (trace-base sink-alg)
+    (begin
+      (call/alg (trace "a") ((k) ()))
+      (call/alg (sink "a") ((k) ())))))
+
+;; an anonymous `(alg ...)` with `#:from`, which installs the named algebra too
+(define (from-run) Unit
+  (with-alg (((alg (Trace)
+                (define #:effect (sink [msg String] #:cont k)
+                  (begin (println (str-concat "local " msg)) (continue k ())))
+                #:from trace-alg)))
+    (begin
+      (call/alg (trace "b") ((k) ()))
+      (call/alg (sink "b") ((k) ())))))
+
+;; an anonymous `(alg ...)` bound by a plain `define` is an algebra value
+(define bound-alg
+  (alg (Trace)
+    (define #:effect (sink [msg String] #:cont k)
+      (begin (println (str-concat "bound " msg)) (continue k ())))))
+
+(define (value-run) Unit
+  (with-alg (bound-alg)
+    (call/alg (sink "c") ((k) ()))))
+
+(define (main) Int
+  (begin
+    (partial-run)
+    (from-run)
+    (value-run)
+    (exit 0)))
+"#,
+            "partial a\nsink a\ntrace b\nlocal b\nbound c\n",
+        ),
+        (
+            "early-return",
+            r#"
+;; `(define #:return ret ...)`: a downward, non-escaping early return
+(define #:return ret (clamp [n Int]) Int
+  (begin
+    (if (< n 0) (ret 0) 0)
+    (if (> n 100) (ret 100) 0)
+    n))
+
+;; `(begin #:return out ...)` binds its own frame
+(define (sign* [n Int]) Int
+  (begin #:return out
+    (if (= n 0) (out 0) 0)
+    (if (< n 0) (out (- 0 1)) 1)))
+
+(define (main) Int
+  (begin
+    (println (int->str (clamp -5)))
+    (println (int->str (clamp 50)))
+    (println (int->str (clamp 500)))
+    (println (int->str (sign* (- 0 3))))
+    (println (int->str (sign* 0)))
+    (println (int->str (sign* 7)))
+    (exit 0)))
+"#,
+            "0\n50\n100\n-1\n0\n1\n",
+        ),
+        (
+            "return-drops-linear",
+            r#"
+;; SH-8: `std:Drop` is a passive signature, so the instance of the binding's
+;; own type is resolved statically at the cleanup site (no handler is installed)
+(define-sig #:pub #:forall (T) std:Drop
+  [(drop [val T]) Unit])
+
+(define-alg (std:Drop Int) #:as int-drop
+  (define (drop [v Int]) Unit
+    (println (str-concat "drop " (int->str v)))))
+
+;; an early return leaves the frame, so a live `rel` (l1) binding has to be
+;; handed to `(std:Drop Int)` on that path as well as on the normal one
+(define #:return ret (report [n Int]) Int
+  (begin
+    (let ((#:mod rel x (* n 10)))
+      (if (> x 100) (ret x) 0))
+    n))
+
+(define (main) Int
+  (begin
+    (println (str-concat "big " (int->str (report 42))))
+    (println (str-concat "small " (int->str (report 3))))
+    (exit 0)))
+"#,
+            "drop 420\nbig 420\ndrop 30\nsmall 3\n",
+        ),
+        (
+            "bot-coerce-both-orders",
+            r#"
+;; `Bot` never constrains the branch join, in either order
+(define (pick-a [c Bool]) Int
+  (if c (abort-process "err") 42))
+
+(define (pick-b [c Bool]) Int
+  (if c 42 (abort-process "err")))
+
+(define (main) Int
+  (begin
+    (println (int->str (pick-a #f)))
+    (println (int->str (pick-b #t)))
+    (exit 0)))
+"#,
+            "42\n42\n",
+        ),
+        (
+            "surface-types",
+            r#"
+(define-sig #:forall (T) Ord
+  [#:type Out Type]
+  [(compare [a T] [b T]) Int])
+
+(define-sig Ping
+  [#:effect (ping [x Int]) Int])
+
+;; `#:as-type` binds the algebra's singleton type; `#:id` is not required
+(define-alg (Ping) #:as ping-alg #:as-type PingWitness
+  (define #:effect (ping [x Int] #:cont k)
+    (continue k (+ x 1))))
+
+;; `#:with ((Assoc Ty) ...)` refinement, `(opaque Sig)`, anonymous `(sig ...)`,
+;; and the `#:as-type` singleton type are all accepted in type position
+(define (witness [o (Ord Int #:with ((Out Bool)))] [n Int]) Int n)
+(define (holder [h (opaque (Ping))] [n Int]) Int n)
+(define (structural [s (sig #:closed [(ping [x Int]) Int])] [n Int]) Int n)
+(define (singleton [w PingWitness] [n Int]) Int n)
+
+(define (main) Int
+  (begin
+    (println (int->str (witness (vec-new) 1)))
+    (println (int->str (holder (vec-new) 2)))
+    (println (int->str (structural (vec-new) 3)))
+    (println (int->str (singleton (vec-new) 4)))
+    (println (int->str (with-alg (ping-alg) (call/alg (ping 41) ((v) v)))))
+    (exit 0)))
+"#,
+            "1\n2\n3\n4\n42\n",
+        ),
+    ];
+
+    for (name, source, expected) in cases {
+        let path = dir.join(format!("{name}.irq"));
+        fs::write(&path, source).expect("write case source");
+
+        // `--check` runs the fused read-only prefix (including the new
+        // type-completeness guard): no plain-error output is allowed here.
+        let check = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(&path)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check");
+        let check_out = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            check.status.success() && check_out.contains("selfhost: ok"),
+            "{name}: --check rejected a well-formed program; stdout:\n{check_out}"
+        );
+
+        let bin = dir.join(name);
+        build(&stage2, &path, &bin);
+        let run = Command::new(&bin)
+            .current_dir(&dir)
+            .output()
+            .expect("run compiled case");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{name}: exited {:?}, stderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: unexpected output"
+        );
+    }
+
+    // `#:return` is a control-transfer `Bot`, so `pass-usage-check` polices it
+    // like any other jump: a `lin` binding consumed only on the early-return
+    // path is a branch-consistency violation.
+    let bad = dir.join("ret-lin.irq");
+    fs::write(
+        &bad,
+        r#"
+(define #:return ret (f [c Bool]) Int
+  (let ((#:mod lin x 42))
+    (begin
+      (if c (ret x) 0)
+      7)))
+
+(define (main) Int
+  (begin (println (int->str (f #f))) (exit 0)))
+"#,
+    )
+    .expect("write ret-lin source");
+    let check = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&bad)
+        .arg("--check")
+        .output()
+        .expect("run stage2 --check on ret-lin");
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        !check.status.success(),
+        "--check accepted a linear value consumed on only one return path; stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("linear binding is used in only one branch"),
+        "unexpected ret-lin diagnostic:\n{stdout}"
+    );
+
+    // `pass-type-complete` (the "no leftover metavariable" guard) is fused into
+    // the same check traversal as the substructural passes.
+    let passes = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&entry)
+        .arg("--passes")
+        .output()
+        .expect("run stage2 --passes");
+    let report = String::from_utf8_lossy(&passes.stdout);
+    assert!(
+        report.contains("registered=31") && report.contains("traversals=9"),
+        "unexpected fusion report:\n{report}"
+    );
+    assert!(
+        report.contains("pass-type-complete"),
+        "the type-completeness guard is not registered:\n{report}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SH-5: the polymorphic two-part protocol (`call/alg` + `#:mode`/`#:drop`),
+/// `(dyn Sig)` virtual dispatch, and the Join-Point Core optimisations must be
+/// observable end to end through the **self-hosted** stage 2:
+///
+/// * a multi-node `call/alg (Sig ...) #:start` automaton under `#:mode #:flat`
+///   (primal/dual `node` blocks, a `#:ret` self-loop, `#:fin`, `(method k ...)`
+///   sugar) lowered to join-point jumps with **no** context record / `setjmp` /
+///   `escape` / handler stack allocation (the emitted LLVM calls none of them);
+/// * `(continue k #:drop)` as the teardown bridge (`Unit`, then the caller
+///   continues);
+/// * `(ref:dyn ...)` + `(with-alg (s) ...)` dispatching one `(dyn Sig)` through
+///   two different concrete algebras (vtables built by `pass-dyn-lower`);
+/// * a `#:mode #:flat` handler that re-enters itself is statically rejected by
+///   `pass-proto-verify`, and `--passes` reports the new single-concern passes.
+#[test]
+fn selfhost_sh5_protocols_dyn_and_optimizations() {
+    let dir = scratch("sh5");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 -> Stage 2; every case is compiled by stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    // `#:mode #:flat` two-part protocol + `#:ret` self-loop + `#:fin` + method.
+    let flat_src = r#"
+(define-sig Pair
+  #:cont PairTag
+  (primal ready
+    [(step [n Int]) #:ret Int]
+    [(done [n Int]) #:fin]))
+
+(define-alg (Pair) #:as flat-alg #:mode #:flat
+  (node ready
+    ((step [n Int] #:cont k) (continue k (* n 3)))
+    ((done [n Int] #:cont k) (continue k #:fin 0))))
+
+(define (run-flat [n Int]) Int
+  (with-alg (flat-alg)
+    (call/alg (Pair) #:start (ready n)
+      (node (ready [m Int])
+        (let (([x Int] (call/alg (step m) ((v) v))))
+          (if (> x 100)
+              (method k #:fin (- x 100))
+              (continue k #:fin x)))))))
+
+(define (main) Int
+  (begin
+    (println (int->str (run-flat 4)))
+    (println (int->str (run-flat 41)))
+    (exit 0)))
+"#;
+    // `(continue k #:drop)`: the drop bridge abandons the session and returns
+    // `Unit` to the dropping side.
+    let drop_src = r#"
+(define-sig Pair
+  #:cont PairTag
+  (primal ready
+    [(step [n Int]) #:ret Int]))
+
+(define-alg (Pair) #:as hybrid-alg
+  (node ready
+    ((step [n Int] #:cont k) (continue k (* n 3)))))
+
+(define (run-drop [n Int]) Unit
+  (with-alg (hybrid-alg)
+    (call/alg Pair #:start (ready n)
+      (node (ready [m Int])
+        (continue k #:drop)))))
+
+(define (main) Int
+  (begin
+    (run-drop 1)
+    (println "dropped")
+    (exit 0)))
+"#;
+    // `(ref:dyn ...)` + `(with-alg (s) ...)`: two concrete algebras, one
+    // signature, one dynamic dispatch path.
+    let dyn_src = r#"
+(define-sig Oracle
+  #:cont OracleTag
+  (primal ready
+    [(ask [n Int]) #:ret Int]))
+
+(define (make-alg [factor Int]) (opaque (Oracle) #:reg (global-reg))
+  (alg (Oracle)
+    (node ready
+      ((ask [n Int] #:cont k) (continue k (* n factor))))))
+
+(define (use-oracle [s (Ref aff (dyn Oracle))] [n Int]) Int
+  (with-alg (s)
+    (call/alg (ask n) ((v) v))))
+
+(define (main) Int
+  (begin
+    (let (([a (opaque (Oracle) #:reg (global-reg))] (make-alg 2)))
+      (let (([ra (Ref aff (dyn Oracle))] (ref:dyn (.&! a))))
+        (println (int->str (use-oracle ra 21)))))
+    (let (([b (opaque (Oracle) #:reg (global-reg))] (make-alg 3)))
+      (let (([rb (Ref aff (dyn Oracle))] (ref:dyn (.&! b))))
+        (println (int->str (use-oracle rb 21)))))
+    (exit 0)))
+"#;
+
+    let cases: [(&str, &str, &str); 3] = [
+        ("flat-protocol", flat_src, "12\n23\n"),
+        ("drop-bridge", drop_src, "dropped\n"),
+        ("dyn-dispatch", dyn_src, "42\n63\n"),
+    ];
+
+    for (name, source, expected) in cases {
+        let path = dir.join(format!("{name}.irq"));
+        fs::write(&path, source).expect("write case source");
+
+        let check = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(&path)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check");
+        let check_out = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            check.status.success() && check_out.contains("selfhost: ok"),
+            "{name}: --check rejected a well-formed program; stdout:\n{check_out}"
+        );
+
+        let bin = dir.join(name);
+        build(&stage2, &path, &bin);
+        let run = Command::new(&bin)
+            .current_dir(&dir)
+            .output()
+            .expect("run compiled case");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{name}: exited {:?}, stderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: unexpected output"
+        );
+    }
+
+    // `#:mode #:flat` must lower to a stackless state machine: a flat-only
+    // program never reaches the context/`setjmp`/escape/handler runtime.
+    let flat_path = dir.join("flat-protocol.irq");
+    let ir = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&flat_path)
+        .arg("--emit-llvm")
+        .output()
+        .expect("run stage2 --emit-llvm");
+    assert!(
+        ir.status.success(),
+        "flat --emit-llvm failed: {}",
+        String::from_utf8_lossy(&ir.stderr)
+    );
+    let ir_text = String::from_utf8_lossy(&ir.stdout);
+    for needle in [
+        "irq_ctx_new",
+        "_setjmp",
+        "irq_escape",
+        "irq_resume",
+        "irq_handler",
+        "irq_handle_add",
+        "irq_record_new",
+    ] {
+        // declarations are emitted unconditionally; what matters is that the
+        // flat program never *calls* the context/handler machinery
+        let used = ir_text
+            .lines()
+            .any(|line| line.contains("call") && line.contains(needle));
+        assert!(
+            !used,
+            "flat protocol lowering still calls `{needle}`:\n{ir_text}"
+        );
+    }
+
+    // Unbounded recursion across a suspension point inside `#:mode #:flat` is a
+    // static error, reported by the fused `pass-proto-verify`.
+    let bad = dir.join("flat-recursive.irq");
+    fs::write(
+        &bad,
+        r#"
+(define-sig P
+  #:cont PTag
+  (primal ready
+    [(go) #:ret Int]))
+
+(define-alg (P) #:as rec-alg #:mode #:flat
+  (node ready
+    ((go #:cont k) (call/alg (go) ((v) (continue k v))))))
+
+(define (main) Int
+  (with-alg (rec-alg)
+    (call/alg (go) ((v) v))))
+"#,
+    )
+    .expect("write flat-recursive source");
+    let check = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&bad)
+        .arg("--check")
+        .output()
+        .expect("run stage2 --check on flat-recursive");
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        !check.status.success(),
+        "--check accepted unbounded flat recursion; stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("with-alg #:mode #:flat cannot recurse across a suspension point"),
+        "unexpected flat-recursion diagnostic:\n{stdout}"
+    );
+
+    // The three new single-concern passes are fused into the plan.
+    let passes = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&entry)
+        .arg("--passes")
+        .output()
+        .expect("run stage2 --passes");
+    let report = String::from_utf8_lossy(&passes.stdout);
+    assert!(
+        report.contains("registered=31") && report.contains("traversals=9"),
+        "unexpected fusion report:\n{report}"
+    );
+    for needle in ["pass-dyn-lower", "pass-const-fold", "pass-dce"] {
+        assert!(
+            report.contains(needle),
+            "missing `{needle}` in the fused plan:\n{report}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SH-6: the C-ABI FFI surface (`extern #:abi C` + `#:link-name`,
+/// `define #:abi C`, `define-type #:abi C`) and the `manual-proof` boundary
+/// (`(define #:manual-proof ...)` / `(manual-proof ...)`).
+///
+/// Positive: a `stage2`-compiled program calls real libc through `#:link-name`,
+/// passes a `#:abi C` struct to a `#:abi C` function, calls an `#:manual-proof`
+/// function inside `(manual-proof ...)` (both without and with a leading reason
+/// string), wraps the body of a `(define #:manual-proof ...)` explicitly,
+/// discharges a `(define-sig #:manual-proof ...)` with a marked
+/// `(define-alg #:manual-proof ...)`, and calls a
+/// `[#:manual-proof (m ...) Ret]` method only inside `(manual-proof ...)`.
+/// Negative: `pass-c-abi-check` and
+/// `pass-manual-proof-check` reject a payload-carrying `#:abi C` coproduct, an
+/// `#:abi C` function with an explicit `#:row`, a `#:manual-proof`/foreign/raw
+/// primitive/method call outside `(manual-proof ...)`, an unchecked call directly
+/// in a `(define #:manual-proof ...)` body, and an unmarked algebra implementing
+/// a `#:manual-proof` signature.
+#[test]
+fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
+    let dir = scratch("sh6");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 -> Stage 2; every case is compiled by stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    // `labs`/`strlen` are the exact LP64 C ABI shapes (`long(long)`,
+    // `size_t(const char*)`), so `#:link-name` can be verified against the real
+    // libc symbols instead of a shim.
+    let ffi_src = r#"
+(extern #:abi C
+  [(c-labs [x Int]) Int (#:link-name "labs")]
+  [(c-strlen [s String]) Int (#:link-name "strlen")])
+
+(define-type Point2D #:abi C
+  (Point2D [x Int] [y Int]))
+
+(define #:abi C (point-sum [p Point2D]) Int
+  (+ (. p x) (. p y)))
+
+(define #:manual-proof (bump [x Int]) Int
+  (manual-proof "bump only adds one" (+ x 1)))
+
+(define-sig #:manual-proof Trusted
+  [(trusted [x Int]) Int])
+
+(define-alg #:manual-proof (Trusted) #:as trusted-alg
+  (define (trusted [x Int]) Int
+    (manual-proof "the trusted handler is the identity" x)))
+
+(define-sig Risky
+  [#:manual-proof (risky [x Int]) Int])
+
+(define-alg (Risky) #:as risky-alg
+  (define (risky [x Int]) Int x))
+
+(define (main) Int
+  (begin
+    (println (int->str (point-sum (Point2D 20 22))))
+    (manual-proof
+      (println (int->str (c-labs -42)))
+      (println (int->str (c-strlen "irinquia")))
+      (println (int->str (bump 41))))
+    (println (int->str (manual-proof "libc is trusted" (c-labs -42))))
+    (println (int->str (manual-proof "trusted is the identity" (trusted 7))))
+    (println (int->str (manual-proof "risky is the identity" (risky 11))))
+    (exit 0)))
+"#;
+    let path = dir.join("ffi.irq");
+    fs::write(&path, ffi_src).expect("write ffi source");
+
+    let check = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&path)
+        .arg("--check")
+        .output()
+        .expect("run stage2 --check on ffi");
+    let check_out = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        check.status.success() && check_out.contains("selfhost: ok"),
+        "--check rejected a well-formed C-ABI program; stdout:\n{check_out}"
+    );
+
+    let bin = dir.join("ffi");
+    build(&stage2, &path, &bin);
+    let run = Command::new(&bin)
+        .current_dir(&dir)
+        .output()
+        .expect("run compiled ffi case");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "ffi: exited {:?}, stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "42\n42\n8\n42\n42\n7\n11\n",
+        "ffi: unexpected output"
+    );
+
+    // `#:link-name` reaches the emitter: the declaration and the call site use
+    // the real C symbol, not the irinquia-side name.
+    let ir = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&path)
+        .arg("--emit-llvm")
+        .output()
+        .expect("run stage2 --emit-llvm");
+    assert!(
+        ir.status.success(),
+        "ffi --emit-llvm failed: {}",
+        String::from_utf8_lossy(&ir.stderr)
+    );
+    let ir_text = String::from_utf8_lossy(&ir.stdout);
+    for needle in [
+        "declare i64 @labs(i64)",
+        "declare i64 @strlen(ptr)",
+        "call i64 @labs(i64 -42)",
+    ] {
+        assert!(
+            ir_text.contains(needle),
+            "missing `{needle}` in the emitted module:\n{ir_text}"
+        );
+    }
+    assert!(
+        !ir_text.contains("@c_labs") && !ir_text.contains("@c_strlen"),
+        "the irinquia name leaked into the emitted module:\n{ir_text}"
+    );
+
+    let reject = |name: &str, source: &str, expected: &str| {
+        let path = dir.join(format!("{name}.irq"));
+        fs::write(&path, source).expect("write negative case");
+        let out = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(&path)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check on a negative case");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success(),
+            "{name}: --check accepted an ill-formed program; stdout:\n{stdout}"
+        );
+        assert!(
+            stdout.contains(expected),
+            "{name}: unexpected diagnostic (wanted `{expected}`):\n{stdout}"
+        );
+    };
+
+    // A `#:abi C` coproduct may only be an enum: a payload variant has no C
+    // layout, so `pass-c-abi-check` rejects it.
+    reject(
+        "abi-payload-coproduct",
+        r#"
+(define-type Bad #:abi C
+  (A [v Int])
+  (B))
+
+(define (main) Int (exit 0))
+"#,
+        "a `#:abi C` coproduct may only have empty variants",
+    );
+
+    // A field type outside `c-abi-able`.
+    reject(
+        "abi-bad-field",
+        r#"
+(define-type Cell
+  (Cell [data (Vec Int)]))
+
+(define-type Holder #:abi C
+  (Holder [items Cell]))
+
+(define (main) Int (exit 0))
+"#,
+        "a `#:abi C` field type is not C-ABI compatible",
+    );
+
+    // A C-ABI function has no capability row to pass.
+    reject(
+        "abi-row",
+        r#"
+(define #:abi C #:row () (scaled [x Int]) Int (+ x 1))
+
+(define (main) Int (scaled 1))
+"#,
+        "a `#:abi C` function cannot carry a `#:row` capability requirement",
+    );
+
+    // A `#:manual-proof` function may only be called from a `(manual-proof ...)` block.
+    reject(
+        "manual-proof-call-outside",
+        r#"
+(define #:manual-proof (bump [x Int]) Int (+ x 1))
+
+(define (main) Int (bump 1))
+"#,
+        "only allowed inside a `(manual-proof ...)` block",
+    );
+
+    // … and so may a foreign declaration.
+    reject(
+        "extern-call-outside",
+        r#"
+(extern #:abi C [(c-labs [x Int]) Int (#:link-name "labs")])
+
+(define (main) Int (c-labs 1))
+"#,
+        "only allowed inside a `(manual-proof ...)` block",
+    );
+
+    // … and so may a `std:raw` pointer primitive.
+    reject(
+        "raw-primitive-call-outside",
+        r#"
+(define (main) Int (ptr-read-i64 "x"))
+"#,
+        "only allowed inside a `(manual-proof ...)` block",
+    );
+
+    // A `(define #:manual-proof ...)` body is **not** an implicit block (Rust
+    // 2024 `unsafe_op_in_unsafe_fn`): the foreign call must be wrapped.
+    reject(
+        "manual-proof-body-unwrapped",
+        r#"
+(extern #:abi C [(c-labs [x Int]) Int (#:link-name "labs")])
+
+(define #:manual-proof (bump [x Int]) Int
+  (c-labs x))
+
+(define (main) Int (manual-proof (bump 1)))
+"#,
+        "only allowed inside a `(manual-proof ...)` block",
+    );
+
+    // A `[#:manual-proof (m ...) Ret]` method may only be called from a
+    // `(manual-proof ...)` block.
+    reject(
+        "manual-proof-method-call-outside",
+        r#"
+(define-sig Risky
+  [#:manual-proof (risky [x Int]) Int])
+
+(define-alg (Risky) #:as risky-alg
+  (define (risky [x Int]) Int x))
+
+(define (main) Int (risky 1))
+"#,
+        "only allowed inside a `(manual-proof ...)` block",
+    );
+
+    // A `(define-sig #:manual-proof ...)` must be implemented by a marked
+    // `(define-alg #:manual-proof ...)`.
+    reject(
+        "manual-proof-sig-unmarked",
+        r#"
+(define-sig #:manual-proof Trusted
+  [(trusted [x Int]) Int])
+
+(define-alg (Trusted) #:as trusted-alg
+  (define (trusted [x Int]) Int x))
+
+(define (main) Int (manual-proof "trusted" (trusted 1)))
+"#,
+        "so its algebra must be marked `#:manual-proof` too",
+    );
+
+    // Both SH-6 checks are fused into the existing check traversal: two more
+    // passes, the same nine traversals.
+    let passes = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&entry)
+        .arg("--passes")
+        .output()
+        .expect("run stage2 --passes");
+    let report = String::from_utf8_lossy(&passes.stdout);
+    assert!(
+        report.contains("registered=31")
+            && report.contains("barriers=8")
+            && report.contains("traversals=9"),
+        "the SH-6 checks changed the traversal count:\n{report}"
+    );
+    assert!(
+        report.contains("check-passes=13") && report.contains("check-traversals=3"),
+        "the SH-6 checks are not fused into the read-only traversal:\n{report}"
+    );
+    assert!(
+        report.contains("pass-c-abi-check") && report.contains("pass-manual-proof-check"),
+        "the SH-6 checks are missing from the fused plan:\n{report}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SH-7: module visibility (`import` filters, `#:opaque`, `#:priv`,
+/// `#:shadow`), the staged place transit (`lease` / `transit!`) and a real
+/// RAII heap cell.
+///
+/// Positive: a `stage2`-compiled multi-module program imports an `#:opaque`
+/// module through `#:prefix` / `#:only` / `#:as` / `#:renaming` / `#:except`
+/// and shadows one of its functions with `#:shadow`; a `(lease r)` lens commits
+/// a new value with `(transit! r v)`; and a `#:mod lin` type over `malloc`/`free`
+/// is reclaimed by a `std:Drop` handler at scope exit.  Negative: the read-only
+/// `pass-vis-check` rejects cross-module construction of the `#:opaque` type and
+/// cross-module access to its `#:priv` field.
+#[test]
+fn selfhost_sh7_modules_visibility_and_lease() {
+    let dir = scratch("sh7");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    let write = |rel: &str, text: &str| -> PathBuf {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create case dir");
+        }
+        fs::write(&path, text).expect("write case source");
+        path
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 -> Stage 2; every case is compiled by stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    // (1) A strict `(module ...)` that exports an `#:opaque` type with one
+    // `#:priv` field plus a `#:pub` API, a private helper and an exported one.
+    write(
+        "api/base.irq",
+        r#"
+(module geo:base)
+
+(define-type #:pub #:opaque Point
+  (Point [x Int] [y Int] [#:priv secret Int]))
+
+(define #:pub (point-new [x Int] [y Int] [s Int]) Point (Point x y s))
+(define #:pub (point-x [p Point]) Int (. p x))
+(define #:pub (point-y [p Point]) Int (. p y))
+(define #:pub (point-sum [p Point]) Int (+ (. p x) (. p y)))
+(define #:pub (point-secret [p Point]) Int (. p secret))
+(define (internal-only) Int 7)
+"#,
+    );
+    let modules_src = r#"
+(import api/base #:prefix geo #:only (point-new point-x point-y point-sum))
+(import api/base #:as raw #:renaming ((point-x point-absx)))
+(import api/base #:except (internal-only))
+
+(define #:shadow (point-sum [p Point]) Int 99)
+
+(define (main) Int
+  (begin
+    (let (([p Point] (geo:point-new 20 22 5)))
+      (begin
+        (println (int->str (geo:point-x p)))
+        (println (int->str (raw:point-absx p)))
+        (println (int->str (geo:point-sum p)))
+        (println (int->str (point-sum p)))))
+    (exit 0)))
+"#;
+    let modules = write("modules.irq", modules_src);
+
+    // (2) `(lease r)` / `(transit! r v)`: the staged cell is written by the
+    // lens and committed to the target on `commit`.
+    let lease_src = r#"
+(define-sig #:forall (T) std:ref:TransitPlace
+  #:cont transit-place
+  (primal init
+    [(mk-lease) #:ret (Ref (global-reg) aff T)]
+    [(commit) #:ret Unit]))
+
+(define (main) Int
+  (begin
+    (let (([value Int] 10))
+      (let (([staged Int] 0))
+        (let (([target (Ref (global-reg) aff Int)] (.&! value)))
+          (let (([slot (Ref (global-reg) aff Int)] (.&! staged)))
+            (let (((lease r) (alg (std:ref:TransitPlace Int)
+                               (node init
+                                 ((mk-lease #:cont k) (continue k slot))
+                                 ((commit #:cont k)
+                                   (begin
+                                     (replace target (get (&* slot)))
+                                     (continue k ())))))))
+              (begin
+                (transit! r 42)
+                (println (str-concat "value " (int->str (get (&* target)))))))))
+    (exit 0)))
+"#;
+    let lease = write("lease.irq", lease_src);
+
+    // (3) A real RAII heap cell: `malloc`/`memcpy`/`strlen`/`free` through
+    // `extern #:abi C`, a `#:mod lin` type, and a `std:Drop` handler that frees
+    // the block when the `rel` binding leaves its scope.
+    let heap_src = r#"
+(extern #:abi C
+  [(c-malloc [n Int]) String (#:link-name "malloc")]
+  [(c-free [p String]) Unit (#:link-name "free")]
+  [(c-memcpy [d String] [s String] [n Int]) String (#:link-name "memcpy")]
+  [(c-strlen [s String]) Int (#:link-name "strlen")])
+
+(define-type #:mod lin Heap
+  (Heap [ptr String] [len Int]))
+
+;; SH-8: the destructor of `Heap` is its own `(std:Drop Heap)` instance
+(define-sig #:pub #:forall (T) std:Drop
+  [(drop [val T]) Unit])
+
+(define (heap-ptr [h Heap]) String (. h ptr))
+(define (heap-len [h Heap]) Int (. h len))
+
+(define (c-malloc-mp [n Int]) String (manual-proof (c-malloc n)))
+(define (c-memcpy-mp [d String] [s String] [n Int]) String
+  (manual-proof (c-memcpy d s n)))
+(define (c-strlen-mp [s String]) Int (manual-proof (c-strlen s)))
+(define (c-free-mp [p String]) Unit (manual-proof (c-free p)))
+
+(define (heap-new [s String]) Heap
+  (let (([n Int] (+ (c-strlen-mp s) 1)))
+    (let (([p String] (c-malloc-mp n)))
+      (let (([u String] (c-memcpy-mp p s n)))
+        (Heap p n)))))
+
+(define (heap-release [h Heap]) Unit
+  (c-free-mp (heap-ptr h)))
+
+(define-alg (std:Drop Heap) #:as heap-drop
+  (define (drop [h Heap]) Unit
+    (begin
+      (heap-release h)
+      (println "heap freed"))))
+
+(define (main) Int
+  (begin
+    (let ((#:mod rel h (heap-new "irinquia")))
+      (println (str-concat "heap " (int->str (heap-len h)))))
+    (println "done")
+    (exit 0)))
+"#;
+    let heap = write("heap.irq", heap_src);
+
+    let cases: [(&str, &Path, &str); 3] = [
+        ("modules", &modules, "20\n20\n42\n99\n"),
+        ("lease", &lease, "value 42\n"),
+        ("heap", &heap, "heap 9\nheap freed\ndone\n"),
+    ];
+
+    for (name, path, expected) in cases {
+        let check = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(path)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check");
+        let check_out = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            check.status.success() && check_out.contains("selfhost: ok"),
+            "{name}: --check rejected a well-formed program; stdout:\n{check_out}"
+        );
+
+        let bin = dir.join(name);
+        build(&stage2, path, &bin);
+        let run = Command::new(&bin)
+            .current_dir(&dir)
+            .output()
+            .expect("run compiled case");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{name}: exited {:?}, stderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: unexpected output"
+        );
+    }
+
+    let reject = |name: &str, source: &str, expected: &str| {
+        let path = write(&format!("{name}.irq"), source);
+        let out = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(&path)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check on a negative case");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success(),
+            "{name}: --check accepted an ill-formed program; stdout:\n{stdout}"
+        );
+        assert!(
+            stdout.contains(expected),
+            "{name}: unexpected diagnostic (wanted `{expected}`):\n{stdout}"
+        );
+    };
+
+    // `pass-vis-check`: the `#:opaque` type may not be constructed elsewhere…
+    reject(
+        "opaque-constructor",
+        r#"
+(import api/base)
+
+(define (main) Int
+  (begin
+    (let (([p Point] (Point 1 2 3)))
+      (println (int->str (point-x p))))
+    (exit 0)))
+"#,
+        "a `#:opaque` type cannot be constructed outside its defining module",
+    );
+
+    // …and its `#:priv` field may only be read through the module's own API.
+    reject(
+        "priv-field",
+        r#"
+(import api/base)
+
+(define (main) Int
+  (begin
+    (let (([p Point] (point-new 1 2 3)))
+      (println (int->str (. p secret))))
+    (exit 0)))
+"#,
+        "this field is `#:priv` and is only visible inside its defining module",
+    );
+
+    // A non-`#:pub` declaration of a strict module is not reachable either.
+    reject(
+        "private-decl",
+        r#"
+(import api/base)
+
+(define (main) Int
+  (begin
+    (println (int->str (internal-only)))
+    (exit 0)))
+"#,
+        "this declaration is private to its defining module",
+    );
+
+    // The visibility check is fused into the existing read-only traversal.
+    let passes = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&entry)
+        .arg("--passes")
+        .output()
+        .expect("run stage2 --passes");
+    let report = String::from_utf8_lossy(&passes.stdout);
+    assert!(
+        report.contains("registered=31")
+            && report.contains("barriers=8")
+            && report.contains("traversals=9"),
+        "the SH-7 check changed the traversal count:\n{report}"
+    );
+    assert!(
+        report.contains("check-passes=13") && report.contains("check-traversals=3"),
+        "the SH-7 check is not fused into the read-only traversal:\n{report}"
+    );
+    assert!(
+        report.contains("pass-vis-check"),
+        "the visibility check is missing from the fused plan:\n{report}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// STD-1: the first real `std/` layer and a real program built on it.
+///
+/// `stage2` compiles and runs `examples/std_selftest.irq`, which exercises every
+/// module under `std/` (`raw`, `option`, `ord`, `list`, `box`, `stream`, `vec`),
+/// and `examples/json_check.irq`, a JSON lexer + recursive-descent validator
+/// that drives the flat `ByteStream`, the RAII `IntBox`, the `IntVec`
+/// `lease`/`transit!` lens and the `Option`/`Result`/`Ord` combinators.
+///
+/// The valid fixture checks the exact statistics line; four malformed documents
+/// check the exact byte offset and message of each rejection.
+#[test]
+fn selfhost_std_library_and_json_check_example() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("std");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 -> Stage 2; the library and both programs are
+    // compiled by the self-hosted stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    let selftest_src = root.join("examples/std_selftest.irq");
+    let json_src = root.join("examples/json_check.irq");
+
+    for src in [&selftest_src, &json_src] {
+        let check = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(src)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check");
+        let stdout = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            check.status.success() && stdout.contains("selfhost: ok"),
+            "{}: --check rejected a well-formed program; stdout:\n{stdout}",
+            src.display()
+        );
+    }
+
+    // 1. The std/ self-test: every module, one fixed output.
+    let selftest = dir.join("std_selftest");
+    build(&stage2, &selftest_src, &selftest);
+    let run = Command::new(&selftest)
+        .current_dir(&dir)
+        .output()
+        .expect("run std_selftest");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "std_selftest exited {:?}, stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let expected_selftest = "\
+42
+7
+1
+1
+21
+5
+1
+1
+1
+2
+3
+\"irinquia\"
+1
+2
+-1
+12345
+3
+6
+3
+2
+2
+5
+1
+0
+8
+20
+1
+99
+0
+1
+3
+AAA
+irinquia
+16
+intbox freed 16
+20
+42
+52
+15
+1
+1234567
+0
+0
+7
+intbox freed 16
+bytebuf freed 8
+";
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected_selftest,
+        "std_selftest: unexpected output"
+    );
+
+    // 2. json_check: one valid nested document, exact statistics.
+    let json_bin = dir.join("json_check");
+    build(&stage2, &json_src, &json_bin);
+
+    let valid_path = dir.join("valid.json");
+    fs::write(
+        &valid_path,
+        "{\n  \"name\": \"irinquia\",\n  \"n\": 42,\n  \"ok\": true,\n  \"no\": false,\n  \"nil\": null,\n  \"xs\": [1, 2.5, -3e2],\n  \"nested\": {\"a\": {\"b\": []}}\n}\n",
+    )
+    .expect("write valid fixture");
+    let run = Command::new(&json_bin)
+        .current_dir(&dir)
+        .arg(&valid_path)
+        .output()
+        .expect("run json_check on valid.json");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "json_check(valid) exited {:?}, stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "ok objects=3 arrays=2 keys=9 numbers=4 strings=1 bools=2 nulls=1 values=13 depth=4\n",
+        "json_check(valid): unexpected output"
+    );
+
+    // 3. Malformed documents: exact offset + message, exit 1.
+    let invalid: [(&str, &str, &str); 4] = [
+        ("trailing-comma.json", "{\"a\":1,}", "error: object key must be a string at 7\n"),
+        ("missing-comma.json", "[1 2]", "error: expected ',' or ']' at 3\n"),
+        ("missing-colon.json", "{\"a\" 1}", "error: expected ':' after object key at 5\n"),
+        ("leading-zero.json", "01", "error: leading zero in number at 1\n"),
+    ];
+    for (name, text, expected) in invalid {
+        let path = dir.join(name);
+        fs::write(&path, text).expect("write invalid fixture");
+        let run = Command::new(&json_bin)
+            .current_dir(&dir)
+            .arg(&path)
+            .output()
+            .expect("run json_check on an invalid document");
+        assert_eq!(
+            run.status.code(),
+            Some(1),
+            "{name}: expected exit 1, got {:?} (stderr={})",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: unexpected diagnostic"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SH-8: the extendable `PlaceElab` places of `set!`, the *type-indexed*
+/// `(std:Drop T)` instances (and their `--check` diagnostics), the `#:row`
+/// capability dictionary behind generic ordering, and the typed heap words of
+/// `std:box`'s `IntBox` over `std:raw`'s pointer primitives.
+#[test]
+fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("sh8");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> Stage 1 -> Stage 2; every case below is checked,
+    // compiled and run by the *self-hosted* stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    // A private copy of `std/`, so the cases below import it relatively.
+    let std_src = root.join("std");
+    let std_dst = dir.join("std");
+    fs::create_dir_all(&std_dst).expect("create std copy");
+    for entry in fs::read_dir(&std_src).expect("read std/") {
+        let entry = entry.expect("std entry");
+        let name = entry.file_name();
+        fs::copy(entry.path(), std_dst.join(name)).expect("copy std module");
+    }
+
+    let check = |source: &Path| -> (bool, String) {
+        let out = Command::new(&stage2)
+            .current_dir(&dir)
+            .arg(source)
+            .arg("--check")
+            .output()
+            .expect("run stage2 --check");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+
+    let write = |name: &str, source: &str| -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, source).expect("write case source");
+        path
+    };
+
+    let run_case = |name: &str, source: &str, expected: &str| {
+        let src = write(name, source);
+        let (ok, text) = check(&src);
+        assert!(ok, "{name}: --check rejected a well-formed program:\n{text}");
+        let bin = dir.join(format!("{name}.bin"));
+        build(&stage2, &src, &bin);
+        let run = Command::new(&bin)
+            .current_dir(&dir)
+            .output()
+            .unwrap_or_else(|e| panic!("run {name}: {e}"));
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{name}: exited {:?}, stderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name}: unexpected output"
+        );
+    };
+
+    // 1. The place registry: a scalar local (promoted to a one-slot cell), a
+    //    product field, a reference and a dereferenced path.
+    run_case(
+        "places",
+        r#"
+(define-type Counter
+  (Counter [n Int] [m Int]))
+
+(define (main) Int
+  (begin
+    ;; PLACE-LOCAL: the `let` binding becomes a mutable slot
+    (let ((idx 0))
+      (begin
+        (set! idx (+ idx 1))
+        (set! idx (* idx 10))
+        (println (int->str idx))))
+    ;; PLACE-PATH: a product field
+    (let (([c Counter] (Counter 1 2)))
+      (begin
+        (set! (. c n) 40)
+        (println (int->str (+ (. c n) (. c m))))))
+    ;; PLACE-PATH / PLACE-DEREF: through a reference, then the cell itself
+    (let (([c Counter] (Counter 1 2)))
+      (let ((r (.&! c)))
+        (begin
+          (set! (. r * n) 50)
+          (println (int->str (+ (. c n) (. c m))))
+          (set! (&* r) (Counter 7 8))
+          (let (([v Counter] (get r)))
+            (println (int->str (+ (. v n) (. v m))))))))
+    (exit 0)))
+"#,
+        "10\n42\n52\n15\n",
+    );
+
+    // 2. Two different linear resource types in one scope, each with its own
+    //    `(std:Drop T)` instance; the logged `IntBox` algebra is installed
+    //    lexically, the `ByteBuf` one comes from the root dictionary.
+    run_case(
+        "drop_two",
+        r#"
+(import std/raw)
+(import std/box)
+
+(define (main) Int
+  (begin
+    (with-alg (intbox-drop-logged)
+      (let ((#:mod rel bx (intbox-new 16))
+            (#:mod rel bb (bytebuf-new 8)))
+        (begin
+          (println (int->str (intbox-bytes bx)))
+          (println (int->str (bytebuf-bytes bb))))))
+    (exit 0)))
+"#,
+        "16\n8\nintbox freed 16\nbytebuf freed 8\n",
+    );
+
+    // 3. A `#:mod rel` binding of a type without any `(std:Drop T)` instance is
+    //    rejected by the *read-only* group, i.e. by `--check` alone.
+    let missing = write(
+        "drop_missing.irq",
+        r#"
+(import std/raw)
+
+(define-type Leaky
+  (Leaky [n Int]))
+
+(define (main) Int
+  (let ((#:mod rel r (Leaky 1)))
+    (begin
+      (println (int->str (. r n)))
+      (exit 0))))
+"#,
+    );
+    let (ok, text) = check(&missing);
+    assert!(
+        !ok,
+        "drop_missing: --check accepted a linear binding without a std:Drop instance"
+    );
+    assert!(
+        text.contains("std:Drop"),
+        "drop_missing: unexpected diagnostic:\n{text}"
+    );
+
+    // 4. `#:row ((Ord T))` resolves the passive `compare` method of Int and of
+    //    String, and the generic search/sort helpers need no comparator.
+    run_case(
+        "row_ord",
+        r#"
+(import std/ord)
+
+(define #:forall (T) #:row ((Ord T))
+  (smaller? [a T] [b T]) Bool
+  (elim (compare a b)
+    ((Less) #t)
+    ((Equal) #f)
+    ((Greater) #f)))
+
+(define (main) Int
+  (begin
+    (println (if (smaller? 1 2) "1" "0"))
+    (println (if (smaller? "b" "a") "1" "0"))
+    (let (([xs (Vec Int)] (vec-new)))
+      (begin
+        (vec-push! xs 5)
+        (vec-push! xs 1)
+        (vec-push! xs 3)
+        (ord-insertion-sort xs)
+        (println (int->str (vec-at xs 0)))
+        (println (int->str (ord-bsearch xs 3)))
+        (println (int->str (ord-bsearch xs 4)))))
+    (exit 0)))
+"#,
+        "1\n0\n1\n1\n-1\n",
+    );
+
+    // 5. `#:row ((Ord T))` is a real *lookup*: a type with no `(Ord T)`
+    //    algebra cannot be supplied by the row, and the call is a static error.
+    let no_row = write(
+        "row_missing.irq",
+        r#"
+(import std/ord)
+
+(define-type Widget
+  (Widget [n Int]))
+
+(define (main) Int
+  (let (([xs (Vec Widget)] (vec-new)))
+    (begin
+      (vec-push! xs (Widget 1))
+      (println (int->str (ord-bsearch xs (Widget 1))))
+      (exit 0))))
+"#,
+    );
+    let (ok, text) = check(&no_row);
+    assert!(
+        !ok,
+        "row_missing: --check accepted a generic call whose `(Ord T)` has no instance:\n{text}"
+    );
+    assert!(
+        text.contains("capability row"),
+        "row_missing: unexpected diagnostic:\n{text}"
+    );
+
+    // 6. `IntBox` stores and reloads real `Int` values (heap words), and its
+    //    type-indexed drop releases the block at scope exit.
+    run_case(
+        "intbox_words",
+        r#"
+(import std/raw)
+(import std/box)
+
+(define (main) Int
+  (begin
+    (let ((#:mod rel w (intbox-new 24)))
+      (begin
+        (println (if (intbox-write-i64 w 0 9001) "1" "0"))
+        (println (int->str (intbox-read-i64 w 0)))
+        (println (if (intbox-write-i64 w 5 1) "1" "0"))
+        (println (int->str (intbox-read-i64 w 2)))))
+    (exit 0)))
+"#,
+        "1\n9001\n0\n0\n",
     );
 
     let _ = fs::remove_dir_all(&dir);

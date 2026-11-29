@@ -1385,7 +1385,7 @@ impl<'s> Lowerer<'s> {
                         "#:pub"
                             | "#:shadowable"
                             | "#:shadow"
-                            | "#:unsafe"
+                            | "#:manual-proof"
                             | "#:erasable"
                             | "#:effect"
                     ) =>
@@ -2232,7 +2232,17 @@ impl<'s> Lowerer<'s> {
                 self.lower_expr(expr, expected.as_ref())
             }
             "end-reg" => self.lower_body(items.get(2..).unwrap_or(&[]), expected),
-            "unsafe" | "fn:ptr" => self.lower_body(&items[1..], expected),
+            "manual-proof" | "fn:ptr" => {
+                // `(manual-proof ["reason"] body...)`: a leading reason string is
+                // audit documentation, not an evaluated expression.
+                let mut body = &items[1..];
+                if body.len() >= 2 {
+                    if let Elem::Lit(Lit::Str(_)) = &body[0].elem {
+                        body = &body[1..];
+                    }
+                }
+                self.lower_body(body, expected)
+            }
             "abort-process" => {
                 if let Some(message) = items.get(1) {
                     let value = self.require_value(message, Some(&Ty::Opaque))?;
@@ -3697,6 +3707,12 @@ impl<'s> Lowerer<'s> {
         while index < items.len() {
             match items[index].as_ident().map(|symbol| self.name(symbol)) {
                 Some(flag) if flag.starts_with("#:") && flag != "#:effect" => {
+                    // `#:manual-proof` is a bare flag even when the declaration it
+                    // precedes is a `(Sig T...)` list (e.g. `define-alg`).
+                    if flag == "#:manual-proof" {
+                        index += 1;
+                        continue;
+                    }
                     index += if items.get(index + 1).map(|item| item.is_list()).unwrap_or(false)
                         || matches!(flag.as_str(), "#:as" | "#:as-ty" | "#:as-type" | "#:id")
                     {
@@ -3824,14 +3840,29 @@ impl<'s> Lowerer<'s> {
                     pending.push((state_index, actions));
                 }
                 _ => {
-                    if let Some(method) = first.as_list() {
+                    // A passive method may carry leading declaration flags, e.g.
+                    // `[#:manual-proof (m [p T]) Ret]`.
+                    let mut cursor = 0;
+                    while cursor < parts.len() {
+                        match parts[cursor]
+                            .as_ident()
+                            .map(|symbol| self.name(symbol))
+                            .as_deref()
+                        {
+                            Some(flag) if flag.starts_with("#:") => cursor += 1,
+                            _ => break,
+                        }
+                    }
+                    if let Some(method) = parts.get(cursor).and_then(|item| item.as_list()) {
                         let Some(method_name) = method.first().and_then(|item| item.as_ident())
                         else {
                             return Err(LowerError::at(item, "malformed method declaration"));
                         };
                         let params = self.parse_params(&method[1..])?;
-                        let ret =
-                            parts.get(1).map(|item| self.ty_from_ast(item)).unwrap_or(Ty::Unknown);
+                        let ret = parts
+                            .get(cursor + 1)
+                            .map(|item| self.ty_from_ast(item))
+                            .unwrap_or(Ty::Unknown);
                         let symbol = self.method_symbol(name, method_name);
                         self.funcs.insert(
                             symbol,

@@ -302,7 +302,7 @@ fn erases_annotations_and_region_forms() {
         (define #:pub #:forall ([T (Ord T)]) #:row ((Logger))
             [(add [a Int] [b Int]) Int]
           (end-reg (min-reg)
-            (unsafe (: (+ a b) Int))))
+            (manual-proof "annotated sum" (: (+ a b) Int))))
         "#,
     );
     assert!(ir.contains("define i64 @\"root::add\"(i64 %"));

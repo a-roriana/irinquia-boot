@@ -1,0 +1,184 @@
+;;; selfhost/cg_ir.irq — the low-level control-flow graph Codegen IR.
+;;;
+;;; This is the "Codegen IR" of `docs/compiler.md` §5 and the self-hosted mirror
+;;; of `src/ir.rs`: functions made of basic blocks, instructions with SSA value
+;;; ids, and one terminator per block.  It is deliberately *dumb*: no types, no
+;;; names, no control constructs — `lower_cg.irq` has already resolved every
+;;; type to a machine representation and every control transfer to a block
+;;; branch, and `emit_llvm.irq` only translates one instruction at a time.
+;;;
+;;; Representation tags (the same four the rest of the backend uses):
+;;;   0 i64   1 i1   2 ptr   3 void   4 i64 (handle: record/vector/ref)
+;;;   5 i64[31] (a one-shot continuation context; `alloca` only)
+;;;
+;;; Instruction opcodes:
+;;;   0 const-i64  (a=value)              1 const-i1     (a=value)
+;;;   2 const-string (a=arena node)       3 add   4 sub   5 mul   6 sdiv  7 srem
+;;;   8 and       9 or                    10 not
+;;;   11 icmp (a, b, c=predicate)         12 zext-i1
+;;;   13 ptr-to-i64                       14 i64-to-ptr
+;;;   15 alloca (repr)                    16 load (a=ptr)   17 store (a=ptr, b=val)
+;;;   18 call (a=callee name node, b=arg start, c=arg count)
+;;;   19 fparam (a=parameter index)
+;;;   20 setjmp (a=ctx)                  -> i64 0/1 (`_setjmp` on the context)
+;;;   21 ptr-off (a=ptr, b=byte offset)  -> ptr (a field of a context/record)
+;;;   22 fnref (a=callee id)             -> i64 (a function's address)
+;;;   23 call-indirect (a=fn value, b=arg start, c=arg count)
+;;;
+;;; Block terminators:
+;;;   0 none   1 br (a=block)   2 condbr (a=cond, b=then, c=else)
+;;;   3 ret (a=value)   4 ret-void   5 unreachable
+
+(import sexp)
+
+(define-type Cg
+  (Cg
+    [cg-arena Arena]
+    ;; functions
+    [cg-fn-names (Vec Int)]   ; name (arena node)
+    [cg-fn-rets (Vec Int)]    ; return repr
+    [cg-fn-params (Vec Int)]  ; parameter count
+    [cg-fn-pfirst (Vec Int)]  ; start of the parameter reprs in `cg-fn-ptags`
+    [cg-fn-extern (Vec Int)]  ; 1 = declaration only (no body)
+    [cg-fn-blk (Vec Int)]     ; entry block id
+    [cg-fn-ptags (Vec Int)]   ; parameter reprs, concatenated
+    ;; blocks
+    [cg-blk-fn (Vec Int)]
+    [cg-blk-labels (Vec Int)] ; label (arena node)
+    ;; instructions
+    [cg-ins-blk (Vec Int)]
+    [cg-ins-op (Vec Int)]
+    [cg-ins-a (Vec Int)]
+    [cg-ins-b (Vec Int)]
+    [cg-ins-c (Vec Int)]
+    [cg-ins-repr (Vec Int)]
+    ;; terminators, one per block
+    [cg-t-kind (Vec Int)]
+    [cg-t-a (Vec Int)]
+    [cg-t-b (Vec Int)]
+    [cg-t-c (Vec Int)]
+    ;; call arguments (append-only, sliced by `cg-ins-b`/`cg-ins-c`)
+    [cg-args (Vec Int)]
+    ;; interned callee names: call instructions carry this index, not a name
+    [cg-callees (Vec Int)]))
+
+(define (cg-new [a Arena]) Cg
+  (Cg a
+    ;; functions: names, returns, param counts, first param repr, extern, entry
+    ;; block, parameter reprs
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    ;; blocks: owning function, label
+    (vec-new) (vec-new)
+    ;; instructions
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    ;; terminators
+    (vec-new) (vec-new) (vec-new) (vec-new)
+    ;; call arguments, interned callee names
+    (vec-new) (vec-new)))
+
+;; ---------------------------------------------------------------------------
+;;; Functions and blocks
+;; ---------------------------------------------------------------------------
+
+(define (cg-fn-add [cg Cg] [name Int] [ret Int] [nparams Int] [extern Int]) Int
+  (begin
+    (vec-push! (. cg cg-fn-names) name)
+    (vec-push! (. cg cg-fn-rets) ret)
+    (vec-push! (. cg cg-fn-params) nparams)
+    (vec-push! (. cg cg-fn-pfirst) (vec-len (. cg cg-fn-ptags)))
+    (vec-push! (. cg cg-fn-extern) extern)
+    (vec-push! (. cg cg-fn-blk) -1)
+    (- (vec-len (. cg cg-fn-names)) 1)))
+
+;;; Append one parameter representation to the function being built.
+(define (cg-param-add [cg Cg] [repr Int]) Int
+  (begin (vec-push! (. cg cg-fn-ptags) repr) 0))
+
+(define (cg-fn-ptag [cg Cg] [f Int] [k Int]) Int
+  (vec-at (. cg cg-fn-ptags) (+ (vec-at (. cg cg-fn-pfirst) f) k)))
+
+(define (cg-fn-name [cg Cg] [f Int]) String
+  (node-text (. cg cg-arena) (vec-at (. cg cg-fn-names) f)))
+
+(define (cg-blk-add [cg Cg] [fn Int] [label String]) Int
+  (begin
+    (vec-push! (. cg cg-blk-fn) fn)
+    (vec-push! (. cg cg-blk-labels) (add-node (. cg cg-arena) 0 label 0))
+    (vec-push! (. cg cg-t-kind) 0)
+    (vec-push! (. cg cg-t-a) -1)
+    (vec-push! (. cg cg-t-b) -1)
+    (vec-push! (. cg cg-t-c) -1)
+    (let (([b Int] (- (vec-len (. cg cg-blk-fn)) 1)))
+      (begin
+        ;; first block of a function is its entry
+        (if (< (vec-at (. cg cg-fn-blk) fn) 0)
+          (begin (vec-set! (. cg cg-fn-blk) fn b) b)
+          b)
+        b))))
+
+(define (cg-blk-label [cg Cg] [b Int]) String
+  (node-text (. cg cg-arena) (vec-at (. cg cg-blk-labels) b)))
+
+;; ---------------------------------------------------------------------------
+;;; Instructions and terminators
+;; ---------------------------------------------------------------------------
+
+(define (cg-emit [cg Cg] [blk Int] [op Int] [a Int] [b Int] [c Int] [repr Int]) Int
+  (begin
+    (vec-push! (. cg cg-ins-blk) blk)
+    (vec-push! (. cg cg-ins-op) op)
+    (vec-push! (. cg cg-ins-a) a)
+    (vec-push! (. cg cg-ins-b) b)
+    (vec-push! (. cg cg-ins-c) c)
+    (vec-push! (. cg cg-ins-repr) repr)
+    (- (vec-len (. cg cg-ins-op)) 1)))
+
+(define (cg-op [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-op) i))
+(define (cg-a [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-a) i))
+(define (cg-b [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-b) i))
+(define (cg-c [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-c) i))
+(define (cg-ins-blk [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-blk) i))
+(define (cg-repr [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-repr) i))
+
+(define (cg-args-start [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-b) i))
+(define (cg-args-count [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-c) i))
+(define (cg-arg-at [cg Cg] [start Int] [k Int]) Int
+  (vec-at (. cg cg-args) (+ start k)))
+
+;;; Intern a callee name: the index is what a `call` instruction stores, so the
+;;; emitter resolves each distinct callee exactly once.
+(define (cg-callee [cg Cg] [name String]) Int
+  (let (([a Arena] (. cg cg-arena)))
+    (let loop (([i Int] 0))
+      (if (>= i (vec-len (. cg cg-callees)))
+        (begin
+          (vec-push! (. cg cg-callees) (add-node a 0 name 0))
+          (- (vec-len (. cg cg-callees)) 1))
+        (if (str= (node-text a (vec-at (. cg cg-callees) i)) name)
+          i
+          (loop (+ i 1)))))))
+
+(define (cg-callee-name [cg Cg] [id Int]) String
+  (node-text (. cg cg-arena) (vec-at (. cg cg-callees) id)))
+
+(define (cg-args-begin [cg Cg] [vals (Vec Int)]) Int
+  (let (([start Int] (vec-len (. cg cg-args))))
+    (begin
+      (let loop (([k Int] 0))
+        (if (>= k (vec-len vals))
+          0
+          (begin (vec-push! (. cg cg-args) (vec-at vals k)) (loop (+ k 1)))))
+      start)))
+
+(define (cg-term [cg Cg] [blk Int] [kind Int] [a Int] [b Int] [c Int]) Int
+  (begin
+    (vec-set! (. cg cg-t-kind) blk kind)
+    (vec-set! (. cg cg-t-a) blk a)
+    (vec-set! (. cg cg-t-b) blk b)
+    (vec-set! (. cg cg-t-c) blk c)
+    0))
+
+(define (cg-term-kind [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-kind) blk))
+(define (cg-term-a [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-a) blk))
+(define (cg-term-b [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-b) blk))
+(define (cg-term-c [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-c) blk))

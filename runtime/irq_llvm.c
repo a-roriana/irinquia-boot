@@ -17,6 +17,7 @@
  */
 
 #include <llvm-c/Core.h>
+#include <llvm-c/IRReader.h>
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
@@ -128,6 +129,12 @@ int64_t irq_llvm_add_function(int64_t mod, const char* name, int64_t fnty) {
 int64_t irq_llvm_get_function(int64_t mod, const char* name) {
   LLVMValueRef fn = LLVMGetNamedFunction((LLVMModuleRef)unwrap(mod), name);
   return fn ? wrap_ptr(fn) : 0;
+}
+
+/* The function type of a declared function (`LLVMGlobalGetValueType`), so a
+   call site does not need its own copy of the signature table. */
+int64_t irq_llvm_value_type(int64_t fn) {
+  return wrap_ptr(LLVMGlobalGetValueType((LLVMValueRef)unwrap(fn)));
 }
 
 int64_t irq_llvm_append_block(int64_t ctx, int64_t fn, const char* name) {
@@ -391,4 +398,97 @@ int64_t irq_llvm_emit_object(int64_t mod, const char* path) {
   LLVMDisposeTargetMachine(machine);
   free(triple);
   return failed ? 0 : 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* One-shot continuations: setjmp contexts, field offsets, indirect calls    */
+/* ------------------------------------------------------------------------ */
+
+/* The `returns_twice` enum attribute kind id is not exported by the C API, so
+ * the first request parses a one-line stub module and reads the id back out of
+ * the parsed declaration.  Without the attribute the optimiser would be free to
+ * assume `_setjmp` returns once, which is exactly what a resumed continuation
+ * violates. */
+static unsigned g_returns_twice_kind = 0;
+
+static unsigned returns_twice_kind(LLVMContextRef ctx) {
+  if (g_returns_twice_kind) return g_returns_twice_kind;
+  const char* decl = "declare void @irq.rt() returns_twice\n";
+  LLVMMemoryBufferRef buffer = NULL;
+  LLVMModuleRef module = NULL;
+  char* message = NULL;
+  buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(decl, strlen(decl), "irq.rt");
+  if (!buffer) return 0;
+  if (LLVMParseIRInContext(ctx, buffer, &module, &message)) {
+    if (message) LLVMDisposeMessage(message);
+    return 0;
+  }
+  LLVMValueRef fn = LLVMGetNamedFunction(module, "irq.rt");
+  unsigned count = fn ? LLVMGetAttributeCountAtIndex(fn, LLVMAttributeFunctionIndex) : 0;
+  if (count > 0) {
+    LLVMAttributeRef* attrs = (LLVMAttributeRef*)malloc(sizeof(LLVMAttributeRef) * count);
+    LLVMGetAttributesAtIndex(fn, LLVMAttributeFunctionIndex, attrs);
+    g_returns_twice_kind = LLVMGetEnumAttributeKind(attrs[0]);
+    free(attrs);
+  }
+  LLVMDisposeModule(module);
+  return g_returns_twice_kind;
+}
+
+/* `_setjmp(ctx) != 0` widened to i64: the `resumed` flag of a perform site. */
+int64_t irq_llvm_setjmp(int64_t b, int64_t ctx_ptr) {
+  LLVMBuilderRef builder = (LLVMBuilderRef)unwrap(b);
+  LLVMValueRef ptr = (LLVMValueRef)unwrap(ctx_ptr);
+  LLVMContextRef ctx = LLVMGetTypeContext(LLVMTypeOf(ptr));
+  LLVMBasicBlockRef bb = LLVMGetInsertBlock(builder);
+  LLVMModuleRef mod = LLVMGetGlobalParent(LLVMGetBasicBlockParent(bb));
+  LLVMTypeRef i32 = LLVMInt32TypeInContext(ctx);
+  LLVMTypeRef i64 = LLVMInt64TypeInContext(ctx);
+  LLVMTypeRef param = LLVMPointerType(LLVMInt8TypeInContext(ctx), 0);
+  LLVMTypeRef fnty = LLVMFunctionType(i32, &param, 1, 0);
+  LLVMValueRef fn = LLVMGetNamedFunction(mod, "_setjmp");
+  if (!fn) {
+    fn = LLVMAddFunction(mod, "_setjmp", fnty);
+    unsigned kind = returns_twice_kind(ctx);
+    if (kind)
+      LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+                              LLVMCreateEnumAttribute(ctx, kind, 0));
+  }
+  LLVMValueRef call = LLVMBuildCall2(builder, fnty, fn, &ptr, 1, "irq.save");
+  LLVMValueRef zero = LLVMConstInt(i32, 0, 0);
+  LLVMValueRef ne = LLVMBuildICmp(builder, LLVMIntNE, call, zero, "irq.resumed");
+  return wrap_ptr(LLVMBuildZExt(builder, ne, i64, "resumed"));
+}
+
+/* The `{ [30 x i64] jmp, ptr result }` continuation context: 31 slots. */
+int64_t irq_llvm_ty_ctx(int64_t ctx) {
+  return wrap_ptr(
+      LLVMArrayType(LLVMInt64TypeInContext((LLVMContextRef)unwrap(ctx)), 31));
+}
+
+/* A byte-offset pointer: `ctx.result` is 30 i64 slots past the context start. */
+int64_t irq_llvm_ptr_off(int64_t b, int64_t ptr, int64_t bytes) {
+  LLVMBuilderRef builder = (LLVMBuilderRef)unwrap(b);
+  LLVMValueRef base = (LLVMValueRef)unwrap(ptr);
+  LLVMContextRef ctx = LLVMGetTypeContext(LLVMTypeOf(base));
+  LLVMTypeRef i8 = LLVMInt8TypeInContext(ctx);
+  LLVMValueRef index =
+      LLVMConstInt(LLVMInt64TypeInContext(ctx), (unsigned long long)bytes, 0);
+  return wrap_ptr(LLVMBuildGEP2(builder, i8, base, &index, 1, "off"));
+}
+
+/* Call `fn` through a value with the arguments staged by `irq_llvm_arg_*`.
+ * The callee's function type is rebuilt from the staged arguments, so a
+ * dynamically dispatched call needs no static signature table. */
+int64_t irq_llvm_call_indirect(int64_t b, int64_t fn, int64_t ret_ty) {
+  LLVMBuilderRef builder = (LLVMBuilderRef)unwrap(b);
+  LLVMTypeRef params[IRQ_LLM_MAX];
+  for (unsigned i = 0; i < g_call_len; i++) params[i] = LLVMTypeOf(g_call_args[i]);
+  LLVMTypeRef fnty =
+      LLVMFunctionType((LLVMTypeRef)unwrap(ret_ty), params, g_call_len, 0);
+  const char* name = (LLVMGetTypeKind((LLVMTypeRef)unwrap(ret_ty)) == LLVMVoidTypeKind) ? "" : "icall";
+  LLVMValueRef call = LLVMBuildCall2(builder, fnty, (LLVMValueRef)unwrap(fn), g_call_args,
+                                     g_call_len, name);
+  g_call_len = 0;
+  return wrap_ptr(call);
 }

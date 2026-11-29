@@ -90,6 +90,15 @@
     ((str= name "flush") PRIM-FLUSH)
     (else -1)))
 
+;;; Raw pointer access (`std:raw`, SH-8).  `ptr-offset` is a *byte* offset: a
+;;; caller that wants element addressing multiplies by the element size.
+(define (prim-ptr-id [name String]) Int
+  (cond
+    ((str= name "ptr-read-i64") PRIM-PTR-READ)
+    ((str= name "ptr-write-i64") PRIM-PTR-WRITE)
+    ((str= name "ptr-offset") PRIM-PTR-OFFSET)
+    (else -1)))
+
 (define (prim-io-id [name String]) Int
   (cond
     ((str= name "exit") PRIM-EXIT)
@@ -124,7 +133,10 @@
                         (if (>= pid6 0)
                           pid6
                           (let (([pid7 Int] (prim-print-id name)))
-                            (if (>= pid7 0) pid7 (prim-io-id name))))))))))))))))
+                            (if (>= pid7 0)
+                              pid7
+                              (let (([pid8 Int] (prim-ptr-id name)))
+                                (if (>= pid8 0) pid8 (prim-io-id name))))))))))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Arity
@@ -162,6 +174,8 @@
     ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH))
       (if (or (= pid PRIM-PRINT-NEWLINE) (= pid PRIM-FLUSH)) 0 1))
     ((and (>= pid PRIM-EXIT) (<= pid PRIM-GETENV)) (prim-io-arity pid))
+    ((= pid PRIM-PTR-READ) 1)
+    ((or (= pid PRIM-PTR-WRITE) (= pid PRIM-PTR-OFFSET)) 2)
     (else 1)))
 
 ;;; ---------------------------------------------------------------------------
@@ -196,8 +210,14 @@
     ((and (>= pid PRIM-VEC-PUSH) (<= pid PRIM-VEC-SET)) (prim-vec-param pid k))
     ((= pid PRIM-VEC-FREE) TY-HANDLE)
     ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH)) (prim-print-param pid))
-    ((and (>= pid PRIM-EXIT) (<= pid PRIM-ARGV)) TY-INT) ; exit/abort/argc/argv
+    ((or (= pid PRIM-EXIT) (= pid PRIM-ARGC) (= pid PRIM-ARGV)) TY-INT)
+    ;; `(abort-process "msg")` carries a message, not an exit code
+    ((= pid PRIM-ABORT) TY-STRING)
     ((and (>= pid PRIM-READ-FILE) (<= pid PRIM-GETENV)) TY-STRING)
+    ;; raw pointer operations: `(ptr, Int)` and `(ptr)`
+    ((= pid PRIM-PTR-READ) TY-STRING)
+    ((or (= pid PRIM-PTR-WRITE) (= pid PRIM-PTR-OFFSET))
+      (if (= k 0) TY-STRING TY-INT))
     (else TY-HANDLE)))
 
 (define (prim-str-ret [pid Int]) Int
@@ -223,6 +243,8 @@
     ((or (= pid PRIM-ARGC) (= pid PRIM-SYSTEM)) TY-INT)
     ((= pid PRIM-WRITE-FILE) TY-BOOL)
     ((or (= pid PRIM-ARGV) (= pid PRIM-READ-FILE) (= pid PRIM-GETENV)) TY-STRING)
+    ((= pid PRIM-PTR-READ) TY-INT)
+    ((= pid PRIM-PTR-OFFSET) TY-STRING)
     (else TY-UNIT)))
 
 ;;; ---------------------------------------------------------------------------
@@ -245,8 +267,11 @@
     ((and (>= pid PRIM-READ-FILE) (<= pid PRIM-GETENV)) REPR-PTR) ; file/env String
     ((or (= pid PRIM-STR-CONCAT) (= pid PRIM-STR-EQ) (= pid PRIM-STR-FIND)
         (= pid PRIM-STR-HAS)) REPR-PTR)
-    ((or (= pid PRIM-PRINT) (= pid PRIM-PRINTLN) (= pid PRIM-EPRINT)) REPR-PTR)
+    ((or (= pid PRIM-PRINT) (= pid PRIM-PRINTLN) (= pid PRIM-EPRINT)
+         (= pid PRIM-ABORT)) REPR-PTR)
     ((or (= pid PRIM-STR-LEN) (= pid PRIM-STR-AT) (= pid PRIM-STR-SUB))
+      (if (= k 0) REPR-PTR REPR-I64))
+    ((or (= pid PRIM-PTR-READ) (= pid PRIM-PTR-WRITE) (= pid PRIM-PTR-OFFSET))
       (if (= k 0) REPR-PTR REPR-I64))
     (else REPR-I64)))
 
@@ -271,6 +296,8 @@
     ((or (= pid PRIM-EXIT) (= pid PRIM-ABORT)) REPR-VOID)
     ((or (= pid PRIM-ARGV) (= pid PRIM-READ-FILE) (= pid PRIM-GETENV)) REPR-PTR)
     ((= pid PRIM-WRITE-FILE) REPR-I1)
+    ((= pid PRIM-PTR-WRITE) REPR-VOID)
+    ((= pid PRIM-PTR-OFFSET) REPR-PTR)
     (else REPR-I64)))
 
 ;;; C runtime symbol for a primitive (`""` when it is lowered inline).
@@ -319,6 +346,13 @@
     ((= pid PRIM-GETENV) "irq_getenv")
     (else "")))
 
+(define (prim-ptr-cname [pid Int]) String
+  (cond
+    ((= pid PRIM-PTR-READ) "irq_ptr_read_i64")
+    ((= pid PRIM-PTR-WRITE) "irq_ptr_write_i64")
+    ((= pid PRIM-PTR-OFFSET) "irq_ptr_offset")
+    (else "")))
+
 (define (prim-cname [pid Int]) String
   (cond
     ((and (>= pid PRIM-STR-CONCAT) (<= pid PRIM-STR-HAS)) (prim-str-cname pid))
@@ -327,4 +361,5 @@
     ((and (>= pid PRIM-VEC-NEW) (<= pid PRIM-VEC-FREE)) (prim-vec-cname pid))
     ((and (>= pid PRIM-PRINT) (<= pid PRIM-FLUSH)) (prim-print-cname pid))
     ((and (>= pid PRIM-EXIT) (<= pid PRIM-GETENV)) (prim-io-cname pid))
+    ((>= pid PRIM-PTR-READ) (prim-ptr-cname pid))
     (else "")))

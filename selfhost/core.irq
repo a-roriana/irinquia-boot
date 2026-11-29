@@ -185,10 +185,17 @@
     [gl-targs (Vec Int)]      ; instance -> type arguments (list spine)
     [gl-insts (Vec Int)]      ; template -> instance list spine
     [gl-pvars (Vec Int)]      ; instance -> parameter var ids (list spine)
+    [gl-flags (Vec Int)]      ; `GLF-*` declaration flags (SH-6/SH-7)
+    [gl-links (Vec Int)]      ; `extern #:abi C` `#:link-name` node, -1 if none
+    [gl-units (Vec Int)]      ; leaf unit that declared the function (SH-7)
     ;; ADTs
     [ad-names (Vec Int)]
     [ad-tpnames (Vec Int)]    ; `#:forall` type parameter names (list spine)
     [ad-ctors (Vec Int)]      ; constructor id list spine
+    [ad-abi (Vec Int)]        ; 1 when declared `#:abi C` (SH-6)
+    [ad-units (Vec Int)]      ; leaf unit that declared the type (SH-7)
+    [ad-pubs (Vec Int)]       ; 1 when the type is `#:pub`
+    [ad-opaques (Vec Int)]    ; 1 when the type is `#:opaque`
     ;; constructors
     [ct-names (Vec Int)]
     [ct-owner (Vec Int)]
@@ -196,21 +203,51 @@
     [ct-first (Vec Int)]
     [ct-nfields (Vec Int)]
     [ct-next (Vec Int)]
+    [ct-privs (Vec Int)]      ; 1 when the variant is `#:priv` (SH-7)
     ;; constructor fields: name node + declared type AST node + resolved type
     [fd-names (Vec Int)]
     [fd-nodes (Vec Int)]
     [fd-tys (Vec Int)]
+    [fd-privs (Vec Int)]      ; 1 when the field is `#:priv` (SH-7)
     ;; signatures and their effect operations
     [sg-names (Vec Int)]
+    [sg-primals (Vec Int)]    ; primal state name nodes (index = primal state)
+    [sg-duals (Vec Int)]      ; dual state name nodes (index = dual state)
+    [sg-units (Vec Int)]      ; leaf unit that declared the signature (SH-7)
+    [sg-pubs (Vec Int)]       ; 1 when the signature is `#:pub`
+    [sg-mps (Vec Int)]        ; 1 when `(define-sig #:manual-proof ...)`
     [ef-names (Vec Int)]
     [ef-owner (Vec Int)]
     [ef-nparams (Vec Int)]
     [ef-params (Vec Int)]     ; param AST node list spine
     [ef-ret (Vec Int)]        ; return AST node
+    [ef-tys (Vec Int)]        ; resolved parameter types, flat
+    [ef-rty (Vec Int)]        ; resolved return type
+    [ef-duals (Vec Int)]      ; protocol action: target dual state, -1 if none
+    [ef-hfty (Vec Int)]       ; handler closure function type
+    [ef-proto (Vec Int)]      ; 1 = a protocol action, 0 = a plain `#:effect`
+    [ef-state (Vec Int)]      ; source protocol state index, -1 if none
+    [ef-polar (Vec Int)]      ; source state polarity: 0 primal, 1 dual, -1 plain
     ;; algebras: handler Core node per effect operation
     [al-names (Vec Int)]
     [al-sig (Vec Int)]
     [al-hands (Vec Int)]      ; effect id -> handler Core node (list spine)
+    [al-tynames (Vec Int)]    ; `#:as-type`/`#:as-ty` singleton type name, -1 if none
+    [al-ids (Vec Int)]        ; `#:id` key name node, -1 if none
+    [al-partial (Vec Int)]    ; 1 for a `#:partial` functor template
+    [al-froms (Vec Int)]      ; `#:from` expression nodes (surface list spine)
+    [al-ambient (Vec Int)]    ; 1 when `#:ambient` (also fills the default slot)
+    [al-mode (Vec Int)]       ; execution mode (`MODE-*`, SH-5)
+    [al-units (Vec Int)]      ; leaf unit that declared the algebra (SH-7)
+    [al-pubs (Vec Int)]       ; 1 when the algebra is `#:pub`
+    ;; SH-8: passive signature methods and the type arguments of an algebra
+    [al-targs (Vec Int)]      ; `(Sig Ty*)` type arguments (spine), -1 if none
+    [md-names (Vec Int)]      ; method name node
+    [md-sigs (Vec Int)]       ; owning signature id
+    [md-params (Vec Int)]     ; `(m [p T] ...)` surface node
+    [md-ret (Vec Int)]        ; declared result type node
+    [md-mps (Vec Int)]        ; 1 when `[#:manual-proof (m ...) Ret]`
+    [sg-tpnames (Vec Int)]    ; signature -> `#:forall` name spine
     ;; top-level name resolution
     [gv-names (Vec Int)]
     [gv-kinds (Vec Int)]      ; 0 global, 1 constructor, 2 algebra
@@ -218,13 +255,16 @@
 
 (define (new-globals) Globals
   (Globals
-    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new)))
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Diagnostics (`Diag` of `docs/compiler.md` §3, pruned: no severity levels)
@@ -261,7 +301,49 @@
     [p-decls (Vec Int)]
     [p-loop-names (Vec Int)]
     [p-loop-ids (Vec Int)]
-    [p-sp (Vec Int)]))       ; elaborated top-level bodies, in source order
+    [p-sp (Vec Int)]         ; elaborated top-level bodies, in source order
+    [p-dispatch (Vec Int)]   ; (loop id, dispatch k var, signature) triples
+    [p-hctx (Vec Int)]       ; polarity of the innermost handler clause
+    ;; SH-3 substructural bookkeeping
+    [v-mods (Vec Int)]       ; var id -> modality code (`MOD-*`)
+    [v-regs (Vec Int)]       ; var id -> lexical region id, -1 if unbound
+    [v-flags (Vec Int)]      ; var id -> `VF-*` flags
+    [p-reg-parent (Vec Int)] ; region id -> enclosing region id (-1 = root)
+    [p-reg-stack (Vec Int)]  ; active region stack (`reg-cur` is its top)
+    [p-reg-n (Vec Int)]      ; next fresh region id (region 0 = static)
+    [p-proto (Vec Int)]      ; protocol facts: (tag, node, a, b) groups
+    ;; SH-4: downward `#:return` frames and the `rel` (l1) bindings in scope
+    [p-ret-stack (Vec Int)]  ; (ret name node, join node, result type) triples
+    [p-rel-stack (Vec Int)]  ; live `rel` binding stack (-1 = scope boundary)
+    [p-rel-sp (Vec Int)]     ; live top of `p-rel-stack` (single slot)
+    ;; SH-5: `#:mode #:flat` sessions and the handler bodies they inline
+    [p-flat (Vec Int)]       ; (algebra id, `#:id` node, mode) triples, -1 popped
+    [p-flat-k (Vec Int)]     ; (k var, answer type, effect id) inline frames
+    ;; SH-6 `manual-proof` boundary: the facts `pass-manual-proof-check` reads
+    [p-manual-proof (Vec Int)] ; (core node, surface node, depth) triples
+    [p-manual-proof-d (Vec Int)] ; single slot: the current `manual-proof` depth
+    ;; SH-7 modules: units, their imports and the visibility facts
+    [p-cur (Vec Int)]        ; single slot: the unit being elaborated
+    [p-ustricts (Vec Int)]   ; unit -> 1 when it declares `(module ...)`
+    [p-upaths (Vec Int)]     ; unit -> `(module path)` name node, -1 if none
+    [p-imports (Vec Int)]    ; 8-slot tuples, see `import-add`
+    [p-vis (Vec Int)]        ; (declaration node, reason, detail node) triples
+    [p-sig-cur (Vec Int)]    ; single slot: the signature being registered, -1
+    [p-sig-tps (Vec Int)]    ; (signature, parameter name node, type) triples
+    [p-filt (Vec Int)]       ; single slot: 1 when some import has modifiers
+                             ; or some unit declares `(module ...)` (SH-7)
+    ;; SH-8: place elaboration, the capability `Row`, the root dictionary (the
+    ;; passive methods of concrete algebras) and the `std:Drop` facts.
+    [p-place-names (Vec Int)] ; `PlaceElab` registry: place head name node
+    [p-place-kinds (Vec Int)] ; `PlaceElab` registry: `PLACE-*` kind
+    [p-row (Vec Int)]        ; (sig, type, algebra, clause) capability entries
+    [p-mimpl (Vec Int)]      ; (clause node, template gid) passive-method impls
+    [p-drop-facts (Vec Int)] ; (node, type-label node) pairs lacking a `std:Drop`
+    [p-drop-once (Vec Int)]  ; single slot: 1 once the drop facts were reported
+    [v-drops (Vec Int)]      ; var id -> `std:Drop` impl template, -1 if none
+    ;; SH-6 `manual-proof` signature obligations: (algebra form node, signature)
+    [p-mp-sig (Vec Int)]
+    [p-mp-sig-once (Vec Int)])) ; single slot (len 1): the facts were reported
 
 (define (new-prog [arena Arena]) Prog
   (let (([v0 (Vec Int)] (vec-new))
@@ -270,11 +352,45 @@
         ([v3 (Vec Int)] (vec-new))
         ([v4 (Vec Int)] (vec-new))
         ([v5 (Vec Int)] (vec-new))
-        ([v6 (Vec Int)] (vec-new)))
+        ([v6 (Vec Int)] (vec-new))
+        ([regs (Vec Int)] (vec-new))
+        ([regn (Vec Int)] (vec-new))
+        ([relsp (Vec Int)] (vec-new))
+        ([manual-proof-d (Vec Int)] (vec-new))
+        ([cur (Vec Int)] (vec-new))
+        ([sigcur (Vec Int)] (vec-new))
+        ([filt (Vec Int)] (vec-new)))
     (begin
       (vec-push! v6 0)
+      ;; region 0 is the static/global region: the root of every region chain
+      (vec-push! regs -1)
+      (vec-push! regn 1)
+      ;; the live `rel` binding count starts empty
+      (vec-push! relsp 0)
+      ;; no `(manual-proof ...)` block is open at the top level
+      (vec-push! manual-proof-d 0)
+      ;; the first unit of the compilation is the one being elaborated
+      (vec-push! cur 0)
+      ;; no signature is being registered yet
+      (vec-push! sigcur -1)
+      ;; no `import` carries `#:only`/`#:except`/`#:prefix`/`#:renaming` yet
+      (vec-push! filt 0)
       (Prog arena (new-core) (new-types) (new-globals) (new-diags)
-            v0 v1 v2 v3 v4 v5 v6))))
+            v0 v1 v2 v3 v4 v5 v6 (vec-new) (vec-new)
+            (vec-new) (vec-new) (vec-new) regs (vec-new) regn (vec-new)
+            (vec-new) (vec-new) relsp (vec-new) (vec-new)
+            (vec-new) manual-proof-d cur (vec-new) (vec-new) (vec-new) (vec-new)
+            sigcur (vec-new) filt
+            ;; SH-8 tables: the place registry and the capability dictionary
+            ;; stay empty until `elab` registers into them, and `p-drop-once`
+            ;; starts unset
+            (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+            (let (([once (Vec Int)] (vec-new)))
+              (begin (vec-push! once 0) once))
+            (vec-new)
+            ;; SH-6 `manual-proof` signature obligations stay empty until
+            ;; `register-alg` / `elab-alg-value` records one
+            (vec-new) (vec-new)))))
 
 (define (prog-mk [p Prog] [op Int] [a Int] [b Int] [c Int] [d Int] [ty Int]) Int
   (mk (. p core) op a b c d ty))
@@ -326,12 +442,53 @@
   (prog-mk p OP-PERFORM ef args kvar body ty))
 (define (c-recur [p Prog] [args Int] [loop Int] [ty Int]) Int
   (prog-mk p OP-RECUR args loop -1 -1 ty))
-(define (c-continue [p Prog] [k Int] [selector Int] [args Int] [ty Int]) Int
-  (prog-mk p OP-CONTINUE k selector args -1 ty))
+(define (c-continue [p Prog] [k Int] [code Int] [args Int] [proto Int] [ty Int]) Int
+  (prog-mk p OP-CONTINUE k code args proto ty))
 (define (c-refnew [p Prog] [init Int] [ty Int]) Int (prog-mk1 p OP-REFNEW init ty))
 (define (c-refget [p Prog] [cell Int] [ty Int]) Int (prog-mk1 p OP-REFGET cell ty))
 (define (c-refset [p Prog] [cell Int] [value Int] [ty Int]) Int
   (prog-mk p OP-REFSET cell value -1 -1 ty))
+
+;;; Closures, one-shot continuations and protocol cells.  `passes.irq`'s closure
+;;; conversion and protocol lowering produce these; `lower_cg` only translates
+;;; them into runtime plumbing.
+(define (c-closure [p Prog] [gid Int] [captures Int] [ty Int]) Int
+  (prog-mk p OP-CLOSURE gid captures -1 -1 ty))
+(define (c-envget [p Prog] [env Int] [slot Int] [ty Int]) Int
+  (prog-mk p OP-ENVGET env slot -1 -1 ty))
+(define (c-icall [p Prog] [fn Int] [args Int] [fty Int] [ty Int]) Int
+  (prog-mk p OP-ICALL fn args -1 fty ty))
+(define (c-box [p Prog] [v Int] [ty Int]) Int (prog-mk1 p OP-BOX v ty))
+(define (c-unbox [p Prog] [v Int] [ty Int]) Int (prog-mk1 p OP-UNBOX v ty))
+(define (c-cell [p Prog] [state Int] [v Int]) Int
+  (prog-mk p OP-CELL state v -1 -1 TY-HANDLE))
+(define (c-cell-state [p Prog] [cell Int]) Int (prog-mk1 p OP-CELL-STATE cell TY-INT))
+(define (c-cell-of [p Prog] [cell Int]) Int (prog-mk1 p OP-CELL-OF cell TY-HANDLE))
+(define (c-ctx-new [p Prog]) Int (prog-mk0 p OP-CTX-NEW TY-HANDLE))
+(define (c-setjmp [p Prog] [ctx Int]) Int (prog-mk1 p OP-SETJMP ctx TY-INT))
+(define (c-ctx-result [p Prog] [ctx Int]) Int (prog-mk1 p OP-CTX-RESULT ctx TY-HANDLE))
+(define (c-escape [p Prog] [box Int]) Int (prog-mk1 p OP-ESCAPE box TY-BOT))
+(define (c-resume [p Prog] [ctx Int] [box Int]) Int
+  (prog-mk p OP-RESUME ctx box -1 -1 TY-BOT))
+(define (c-handler [p Prog] [key Int] [closure Int]) Int
+  (prog-mk p OP-HANDLER key closure -1 -1 TY-UNIT))
+
+;;; A dynamic-dispatch handler marker: the `pass-dyn-lower` pass rewrites one
+;;; into a handler lambda that dispatches through `vtable[slot]`.
+(define (c-dyn [p Prog] [vtable Int] [slot Int] [ef Int]) Int
+  (prog-mk p OP-DYN vtable slot -1 ef TY-HANDLE))
+
+;;; Constructors for the substructural shapes of `passes.irq` (SH-3): an
+;;; explicit region cut and the `(drop/auto v)` cleanup marker.
+(define (c-endreg [p Prog] [region Int] [body Int] [at Int]) Int
+  (prog-mk p OP-ENDREG region body -1 at (p-ty (. p core) body)))
+(define (c-drop [p Prog] [value Int] [mod Int]) Int
+  (prog-mk p OP-DROP value -1 -1 mod TY-UNIT))
+
+;;; `(drop/auto v)` with the `std:Drop` implementation `gid` already resolved by
+;;; `elab` (`-1` = none): `pass-drop-insert` only has to emit the transfer.
+(define (c-drop-to [p Prog] [value Int] [mod Int] [gid Int]) Int
+  (prog-mk p OP-DROP value -1 gid mod TY-UNIT))
 
 ;; helper nodes
 (define (c-binding [p Prog] [var Int] [init Int]) Int
@@ -357,16 +514,167 @@
   (begin
     (vec-push! (. p v-names) name)
     (vec-push! (. p v-tys) ty)
+    (vec-push! (. p v-mods) MOD-ANY)
+    (vec-push! (. p v-regs) -1)
+    (vec-push! (. p v-flags) 0)
+    (vec-push! (. p v-drops) -1)
     (- (vec-len (. p v-names)) 1)))
 
+;;; A missing variable reads as "no such name" instead of indexing the table out
+;;; of bounds: name resolution then reports a diagnostic instead of aborting.
 (define (var-name [p Prog] [v Int]) Int
   (if (or (< v 0) (>= v (vec-len (. p v-names))))
-    (begin
-      (println (str-concat "BAD VAR " (int->str v)))
-      (flush)
-      -1)
+    -1
     (vec-at (. p v-names) v)))
 (define (var-ty [p Prog] [v Int]) Int (vec-at (. p v-tys) v))
+
+;;; Substructural annotations of a local (SH-3): the modality `#:mod` gave it,
+;;; the lexical region it was allocated in, and its `VF-*` flags.
+(define (var-mod [p Prog] [v Int]) Int
+  (if (or (< v 0) (>= v (vec-len (. p v-mods)))) MOD-ANY (vec-at (. p v-mods) v)))
+(define (var-reg [p Prog] [v Int]) Int
+  (if (or (< v 0) (>= v (vec-len (. p v-regs)))) -1 (vec-at (. p v-regs) v)))
+(define (var-flags [p Prog] [v Int]) Int
+  (if (or (< v 0) (>= v (vec-len (. p v-flags)))) 0 (vec-at (. p v-flags) v)))
+(define (var-set-mod [p Prog] [v Int] [m Int]) Int
+  (begin (vec-set! (. p v-mods) v m) 0))
+(define (var-set-reg [p Prog] [v Int] [r Int]) Int
+  (begin (vec-set! (. p v-regs) v r) 0))
+;;; The `std:Drop` implementation of a `rel` binding (SH-8): the template global
+;;; `elab` resolved at binding time, `-1` when the type has no instance.
+(define (var-drop [p Prog] [v Int]) Int
+  (if (or (< v 0) (>= v (vec-len (. p v-drops)))) -1 (vec-at (. p v-drops) v)))
+(define (var-set-drop [p Prog] [v Int] [gid Int]) Int
+  (begin (vec-set! (. p v-drops) v gid) 0))
+;;; Set one `VF-*` bit: the flag word is a small bit set and the bootstrap has no
+;;; bitwise or, so the bit is added only when `(/ word bit)` still has it clear.
+(define (var-or-flags [p Prog] [v Int] [bit Int]) Int
+  (let (([cur Int] (if (>= v (vec-len (. p v-flags))) 0 (vec-at (. p v-flags) v))))
+    (begin
+      (vec-set! (. p v-flags) v
+        (if (= (rem (/ cur bit) 2) 1) cur (+ cur bit)))
+      0)))
+
+;;; --- lexical regions -------------------------------------------------------
+;;;
+;;; Region 0 is the static region every chain ends in.  `let` frames and
+;;; `lambda` bodies push a fresh child region, so `(min-reg)` is the top of
+;;; `p-reg-stack` and `(end-reg r ...)` can name any enclosing one.
+
+(define (reg-new [p Prog] [parent Int]) Int
+  (let (([n Int] (vec-at (. p p-reg-n) 0)))
+    (begin
+      (vec-push! (. p p-reg-parent) parent)
+      (vec-set! (. p p-reg-n) 0 (+ n 1))
+      n)))
+
+(define (reg-push [p Prog] [r Int]) Int (begin (vec-push! (. p p-reg-stack) r) 0))
+
+(define (reg-pop [p Prog]) Int
+  (let (([n Int] (vec-len (. p p-reg-stack))))
+    (if (> n 0) (begin (vec-set! (. p p-reg-stack) (- n 1) -9) 0) 0)))
+
+(define (reg-cur [p Prog]) Int
+  (let (([n Int] (vec-len (. p p-reg-stack))))
+    (if (> n 0)
+      (let (([r Int] (vec-at (. p p-reg-stack) (- n 1)))) (if (< r 0) 0 r))
+      0)))
+
+;;; --- `#:return` frames ------------------------------------------------------
+;;;
+;;; `(define #:return ret ...)` and `(begin #:return ret ...)` bind a strictly
+;;; downward, non-escaping return continuation.  It is lowered to a plain join
+;;; point: the frame's body is the join's continuation and `(ret v)` is a jump to
+;;; it, so no closure, no escape and no runtime cost is involved (`OP-JOIN` /
+;;; `OP-JUMP`, types `Bot`).
+
+(define (ret-push [p Prog] [name Int] [join Int] [rty Int]) Int
+  (begin
+    (vec-push! (. p p-ret-stack) name)
+    (vec-push! (. p p-ret-stack) join)
+    (vec-push! (. p p-ret-stack) rty)
+    0))
+
+(define (ret-pop [p Prog]) Int
+  (let (([n Int] (vec-len (. p p-ret-stack))))
+    (if (>= n 3)
+      (begin
+        (vec-set! (. p p-ret-stack) (- n 1) -1)
+        (vec-set! (. p p-ret-stack) (- n 2) -1)
+        (vec-set! (. p p-ret-stack) (- n 3) -1)
+        0)
+      0)))
+
+;;; The join point (or -1) and result type of the innermost frame called `name`.
+(define (ret-slot [p Prog] [name Int] [field Int]) Int
+  (let (([a Arena] (. p arena))
+      ([v (Vec Int)] (. p p-ret-stack)))
+    (let (([text String] (if (< name 0) "" (node-text a name))))
+      (let loop (([i Int] (- (vec-len v) 3)))
+        (if (< i 0)
+          -1
+          (let (([nm Int] (vec-at v i)))
+            (if (and (>= nm 0) (str= (node-text a nm) text))
+              (vec-at v (+ i field))
+              (loop (- i 3)))))))))
+
+(define (ret-join [p Prog] [name Int]) Int (ret-slot p name 1))
+(define (ret-ty [p Prog] [name Int]) Int (ret-slot p name 2))
+
+;;; --- live `rel` bindings ----------------------------------------------------
+;;;
+;;; A `rel` (l1) binding is transferred to `std:Drop` when its scope exits.  A
+;;; `(ret v)` leaves every enclosing scope at once, so it has to emit those
+;;; transfers itself -- otherwise the jump would skip the cleanup.
+
+(define (rel-scope [p Prog]) Int
+  (begin
+    (vec-push! (. p p-rel-stack) -1)
+    (vec-set! (. p p-rel-sp) 0 (vec-len (. p p-rel-stack)))
+    0))
+
+(define (rel-push [p Prog] [v Int]) Int
+  (begin
+    (vec-push! (. p p-rel-stack) v)
+    (vec-set! (. p p-rel-sp) 0 (vec-len (. p p-rel-stack)))
+    0))
+
+;;; Close the innermost scope: everything above its boundary leaves the live
+;;; region (the entries stay in the vector, exactly like `v-scopes`).
+(define (rel-pop [p Prog]) Int
+  (let (([n Int] (vec-at (. p p-rel-sp) 0)))
+    (let loop (([i Int] (- n 1)))
+      (if (< i 0)
+        (begin (vec-set! (. p p-rel-sp) 0 0) 0)
+        (let (([entry Int] (vec-at (. p p-rel-stack) i)))
+          (begin
+            (vec-set! (. p p-rel-stack) i -2)
+            (if (= entry -1)
+              (begin (vec-set! (. p p-rel-sp) 0 i) 0)
+              (loop (- i 1)))))))))
+
+;;; Append one `(drop/auto v)` marker per live `rel` binding, innermost first.
+;;; Each marker carries the `std:Drop` implementation `elab` resolved for that
+;;; binding's *type* (SH-8), so `pass-drop-insert` is a pure rewriter.
+(define (rel-drops [p Prog] [out (Vec Int)]) Int
+  (let (([n Int] (vec-at (. p p-rel-sp) 0)))
+    (let loop (([i Int] (- n 1)))
+      (if (< i 0)
+        0
+        (let (([v Int] (vec-at (. p p-rel-stack) i)))
+          (begin
+            (if (>= v 0)
+              (begin
+                (vec-push! out
+                  (c-drop-to p (c-local p v (var-ty p v)) MOD-REL (var-drop p v)))
+                0)
+              0)
+            (loop (- i 1))))))))
+
+(define (reg-parent-of [p Prog] [r Int]) Int
+  (if (or (< r 0) (>= r (vec-len (. p p-reg-parent))))
+    -1
+    (vec-at (. p p-reg-parent) r)))
 
 ;;; Scopes: `v-scopes` is an append-only stack of entries (`>= 0` var id,
 ;;; `-1` scope boundary, `-2` closed, `<= -3` named-loop index).  `p-sp` is the
@@ -446,3 +754,45 @@
                   (vec-at (. p p-loop-ids) idx)
                   (loop (- i 1))))
               (loop (- i 1)))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Join-point vocabulary of the nanopass pipeline (`passes.irq`/`lower_cg.irq`)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; The join points are the local-control normal form: every `if`/`elim`/loop is
+;;; pushed into a `join` and every local transfer is a `jump`, so they are not
+;;; surface forms and live here rather than in `consts.irq`:
+;;;
+;;;   26  join            a = params, b = body, c = continuation
+;;;   27  joinrec         a = clauses, b = continuation
+;;;   28  jump            a = target (a join or joinrec clause), b = arguments
+;;;   44  joinrec clause  a = params, b = body
+
+(define (list-length [c Core] [head Int]) Int
+  (let loop (([cur Int] head) ([n Int] 0))
+    (if (< cur 0) n (loop (p-b c cur) (+ n 1)))))
+
+(define (c-join [p Prog] [params Int] [body Int] [cont Int]) Int
+  (prog-mk p 26 params body cont -1 (p-ty (. p core) cont)))
+;;; The join point of a `#:return` frame (`docs/syntax.md`): `(join (v) v body)`,
+;;; typed like `v`, so the frame's result is exactly the returned value and the
+;;; frame body is the join's continuation.
+(define (c-ret-join [p Prog] [v Int] [ty Int]) Int
+  (prog-mk p 26 (c-list p v -1) (c-local p v ty) -1 -1 ty))
+
+(define (c-joinrec [p Prog] [clauses Int] [cont Int]) Int
+  (prog-mk p 27 clauses cont -1 -1 (p-ty (. p core) cont)))
+(define (c-jump [p Prog] [target Int] [args Int]) Int
+  (prog-mk p 28 target args -1 -1 TY-BOT))
+(define (c-joinrec-clause [p Prog] [params Int] [body Int]) Int
+  (prog-mk p 44 params body -1 -1 0))
+
+;;; May `node` transfer control (and therefore only appear in tail position)?
+(define (c-control? [c Core] [node Int]) Int
+  (if (< node 0)
+    0
+    (let (([op Int] (p-op c node)))
+      (if (or (= op OP-IF) (= op OP-ELIM) (= op 26) (= op 27) (= op 28)
+              (= op OP-ESCAPE) (= op OP-RESUME))
+        1
+        0))))

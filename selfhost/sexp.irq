@@ -9,6 +9,11 @@
 ;;;   heads  first child of a list node, or -1
 ;;;   nexts  next sibling, or -1
 ;;;   roots  the top-level forms, in order
+;;;
+;;; Two tables give the top level its *module* structure (SH-7): `ar-unit` is
+;;; parallel to `ar-roots` and says which leaf unit (one source file) a root was
+;;; parsed from, and `ar-unames` holds the unit's own name (its file base name)
+;;; so an `(import name)` can be matched against the unit it names.
 
 (import lex)
 
@@ -19,12 +24,18 @@
     [values (Vec Int)]
     [heads (Vec Int)]
     [nexts (Vec Int)]
-    [roots (Vec Int)]))
+    [roots (Vec Int)]
+    [units (Vec Int)]
+    [unames (Vec Int)]))
 
 (define-type Int2 (Int2 [fst Int] [snd Int]))
 
 (define (new-arena) Arena
-  (Arena (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
+  (Arena (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+         (vec-new) (vec-new)))
+
+(define (ar-units [a Arena]) (Vec Int) (. a units))
+(define (ar-unames [a Arena]) (Vec Int) (. a unames))
 
 (define (ar-kinds [a Arena]) (Vec Int) (. a kinds))
 (define (ar-texts [a Arena]) (Vec String) (. a texts))

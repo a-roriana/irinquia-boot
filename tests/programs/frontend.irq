@@ -36,9 +36,9 @@
     ;; Answer `begin-parse` in place with the source length, or fail out of the
     ;; whole `with-alg` when the input is too short.
     ((begin-parse [src String] #:cont k)
-      (if (< (strlen src) 2)
+      (if (< (manual-proof (strlen src)) 2)
           (fail 0)
-          (continue k #:resume (strlen src)))))
+          (continue k #:resume (manual-proof (strlen src))))))
   (node finished
     ((wrap [size Int] #:cont k) (continue k #:fin (Ok size))))
   (define #:effect (fail [at Int] #:cont k)
@@ -74,5 +74,5 @@
     (let (((Pair l r) (Pair 20 22)))
       (println (str-concat "pair " (int->str (+ l r)))))
     (println (str-concat "or-else " (int->str (or-else (None) 99))))
-    (println (str-concat "len " (int->str (strlen "abcd"))))
+    (println (str-concat "len " (int->str (manual-proof (strlen "abcd")))))
     (exit 0)))

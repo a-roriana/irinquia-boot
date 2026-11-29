@@ -287,6 +287,27 @@ int64_t irq_record_new(int64_t slots) {
   return (int64_t)(intptr_t)record;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Raw pointer primitives (`std:raw`, SH-8)                                   */
+/* ------------------------------------------------------------------------- */
+/* The unprivileged raw layer of `std/raw.irq` reads and writes 64-bit words
+ * next to a `malloc`ed block and offsets a pointer by *bytes*; the language
+ * side wraps every one of them in `#:manual-proof`. */
+
+int64_t irq_ptr_read_i64(void* p) {
+  if (!p) irq_abort("ptr-read-i64 on a null pointer");
+  return *(int64_t*)p;
+}
+
+void irq_ptr_write_i64(void* p, int64_t value) {
+  if (!p) irq_abort("ptr-write-i64 on a null pointer");
+  *(int64_t*)p = value;
+}
+
+void* irq_ptr_offset(void* p, int64_t bytes) {
+  return (void*)((char*)p + bytes);
+}
+
 int64_t irq_record_get(int64_t handle, int64_t index) {
   int64_t* record = (int64_t*)(intptr_t)handle;
   if (!record) irq_abort("record-get on a null record");

@@ -85,6 +85,41 @@
 (define OP-REFSET 23)     ; ref write                   a = cell, b = value
 (define OP-LOOP 24)       ; named-`let` loop            a = params, b = inits, c = body
 (define OP-RECUR 25)      ; loop back-edge              a = args, b = loop id
+(define OP-JOIN 26)       ; join point                  a = params, b = body, c = continuation
+(define OP-JOINREC 27)    ; mutually recursive join     a = clauses, b = continuation
+(define OP-JUMP 28)       ; local tail jump             a = target, b = args
+
+;;; Closures, one-shot continuations and protocol cells (SH-2b2).  These are the
+;;; *low-level* forms the fine-grained passes of `passes.irq` rewrite the
+;;; surface-independent `lambda`/`with-alg`/`call/alg`/`continue`/`Ref` nodes
+;;; into, so `lower_cg` only ever sees runtime plumbing.
+(define OP-CLOSURE 29)    ; closure value          a = fn global id, b = captures
+(define OP-ENVGET 31)     ; captured variable      a = env, b = slot index
+(define OP-ICALL 32)      ; indirect call          a = fn value, b = args, d = fty
+(define OP-BOX 33)        ; box a value            a = value
+(define OP-UNBOX 34)      ; unbox                  a = box
+(define OP-CELL 35)       ; protocol resume cell   a = state code, b = value
+(define OP-CELL-STATE 36) ; cell state word        a = cell
+(define OP-CELL-OF 37)    ; cell payload           a = cell
+(define OP-CTX-NEW 38)    ; continuation context   (no operands)
+(define OP-SETJMP 39)     ; save the context       a = ctx, result is 0/1
+(define OP-CTX-RESULT 45) ; resumed box            a = ctx
+(define OP-ESCAPE 46)     ; leave the with-alg     a = boxed value
+(define OP-RESUME 47)     ; resume a perform site  a = ctx, b = box
+
+;;; Substructural annotations (SH-3).  `OP-ENDREG` is an explicit region cut
+;;; `(end-reg r body)`: `a` is the cut region, `b` the body, `d` the region the
+;;; cut happens in.  `OP-DROP` is the cleanup marker of `(drop/auto v)`: `a` is
+;;; the value and `d` the modality that decides between a `std:Drop` call (l1)
+;;; and an `Unit` fold (l0); `pass-drop-insert` rewrites every one of them.
+(define OP-ENDREG 52)     ; explicit region cut   a = region, b = body, d = at-region
+(define OP-DROP 53)       ; cleanup marker        a = value, d = modality
+
+;;; Dynamic protocol objects (SH-5).  `(Ref r m (dyn Sig))` erases to a runtime
+;;; cell; `OP-DYN` is the *unlowered* virtual-dispatch marker `elab` puts in a
+;;; `with-alg` handler list (a = vtable expression, b = slot, d = effect id).
+;;; `pass-dyn-lower` turns one marker into one handler lambda.
+(define OP-DYN 54)        ; dyn handler marker    a = vtable, b = slot, d = effect
 
 ;;; Helper node kinds (never evaluated):
 (define OP-LIST 30)              ; list cell              a = item, b = next
@@ -92,6 +127,51 @@
 (define OP-LETREC-BINDING 41)    ; letrec binding         a = var, b = lambda
 (define OP-PARAM 42)             ; lambda parameter       a = var
 (define OP-CLAUSE 43)            ; elim clause            a = ctor, b = vars, c = body
+(define OP-JOINREC-CLAUSE 44)    ; joinrec clause         a = params, b = body
+(define OP-HANDLER 48)           ; with-alg handler       a = effect key, b = closure
+(define OP-BRANCH 50)            ; perform clause         a = k var, b = body, c = loop
+
+;;; ---------------------------------------------------------------------------
+;;; Modalities (`v-mods` of `core.irq`) and per-binding flags (`v-flags`)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; `zero`/`bor`/`aff`/`any`/`dep`/`deg`/`lin`/`rel` are the eight modality names
+;;; of `docs/syntax.md`; the bootstrap only needs their *lower bound* ($l_0$ vs
+;;; $l_1$) plus borrow deprivation (`dep`/`deg`):
+;;;
+;;;   0 `any`   l0, unrestricted        4 `dep`  borrowed, no move, no write
+;;;   1 `lin`   l1, consumed exactly 1   5 `deg`  borrowed, no move
+;;;   2 `aff`   l0, used at most once    6 `bor`  shared borrow
+;;;   3 `rel`   l1, dropped at exit      7 `zero` erased
+(define MOD-ANY 0)
+(define MOD-LIN 1)
+(define MOD-AFF 2)
+(define MOD-REL 3)
+(define MOD-DEP 4)
+(define MOD-DEG 5)
+(define MOD-BOR 6)
+(define MOD-ZERO 7)
+
+;;; Binding flags (`v-flags`).
+(define VF-CONT 1)        ; bound to a 1-shot `Cont`
+(define VF-ESCAPE 2)      ; `#:escape` closure / continuation
+(define VF-NO-DROP 4)     ; `#:no-drop` node: `k` must be used explicitly
+(define VF-HANDLE 8)      ; region-bound `Ref` / closure / `Cont` value
+(define VF-BOX 16)        ; mutable local slot: the variable holds a `Ref` cell
+                          ; because it is the place of a `set!` (SH-8)
+
+;;; ---------------------------------------------------------------------------
+;;; Place elaboration (`elab.irq`'s `PlaceElab` registry, SH-8)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; `(set! place value)` resolves `place` through a registry of *place kinds*,
+;;; keyed by the head of the place form.  The three built-in kinds cover the
+;;; forms of `docs/syntax.md` §7.1; `PLACE-REF` is the extension point a later
+;;; form (or a library-level lens) mounts by registering its own head.
+(define PLACE-PATH 0)     ; `(. base acc ...)`: static product / deref path
+(define PLACE-DEREF 1)    ; `(&* r)` / `(.* r)`: the reference is the place
+(define PLACE-REF 2)      ; a registered head whose value *is* a `(Ref r m T)`
+(define PLACE-LOCAL 3)    ; a bare local binding (a boxed mutable slot)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Top-level name resolution (`gv-kinds`)
@@ -102,6 +182,7 @@
 (define GV-ALG 2)         ; algebra
 (define GV-EFFECT 3)      ; effect operation
 (define GV-VALUE 4)       ; top-level constant (`define` value)
+(define GV-METHOD 5)      ; passive signature method (`define-sig` `[(m ..) R]`)
 
 ;;; ---------------------------------------------------------------------------
 ;;; Global declarations (`gl-kinds`)
@@ -112,6 +193,35 @@
 (define GL-INSTANCE 2)    ; monomorphic instance (has a Core body)
 (define GL-VALUE 3)       ; top-level constant (elaborated on demand)
 
+;;; Declaration flags of a global function (`gl-flags`, SH-6).  `GLF-ABI-C`
+;;; marks `(define #:abi C ...)` (a foreign-callable body), `GLF-MANUAL-PROOF`
+;;; marks `(define #:manual-proof ...)` (an unchecked body whose *callers* need
+;;; a `(manual-proof ...)` block; the body itself is **not** unlocked, exactly
+;;; like Rust 2024's `unsafe_op_in_unsafe_fn`), and `GLF-ROW` records a surface
+;;; `#:row` annotation (`pass-c-abi-check` rejects one on an `#:abi C` function).
+(define GLF-ABI-C 1)
+(define GLF-MANUAL-PROOF 2)
+(define GLF-ROW 4)
+
+;;; Module visibility (SH-7).  `GLF-PUB` marks an exported declaration, and the
+;;; two shadow bits implement the import-time collision law: a `#:shadow`
+;;; declaration wins over a conflicting import, and a `#:shadowable` one lets an
+;;; import (or local definition) take its place without a diagnostic.
+(define GLF-PUB 8)
+(define GLF-SHADOWABLE 16)
+(define GLF-SHADOW 32)
+
+;;; Why a reference crossed a module boundary it may not cross.  Recorded by the
+;;; elaborator next to the offending form and reported by `pass-vis-check`, so
+;;; the diagnostic comes from the read-only check and not from name resolution.
+(define VIS-PRIVATE 1)        ; non-`#:pub` declaration of a strict module
+(define VIS-OPAQUE-CTOR 2)    ; construction of a `#:opaque` type
+(define VIS-OPAQUE-FIELD 3)   ; field projection on a `#:opaque` type
+(define VIS-OPAQUE-ELIM 4)    ; `elim` over a `#:opaque` type
+(define VIS-PRIV-VARIANT 5)   ; `#:priv` variant
+(define VIS-PRIV-FIELD 6)     ; `#:priv` field
+(define VIS-AMBIGUOUS 7)      ; two imports reach the same name
+
 ;;; ---------------------------------------------------------------------------
 ;;; `Types` interning kinds (`ty-new` / `ty-kind`)
 ;;; ---------------------------------------------------------------------------
@@ -120,10 +230,17 @@
 (define TYKIND-FN 1)      ; function type
 (define TYKIND-VEC 2)     ; `Vec`
 (define TYKIND-REF 3)     ; `Ref` / `Box`
+(define TYKIND-DYN 4)     ; `(dyn Sig)`: head = signature id, erased layout
 
 ;;; ---------------------------------------------------------------------------
 ;;; Host primitive ids (`prim.irq`)
 ;;; ---------------------------------------------------------------------------
+
+;;; raw pointers (`std/raw.irq`, SH-8).  `ptr-offset` is a *byte* offset; a
+;;; caller that wants element addressing multiplies by the element size.
+(define PRIM-PTR-READ 90)   ; (ptr) -> Int            irq_ptr_read_i64
+(define PRIM-PTR-WRITE 91)  ; (ptr, Int) -> Unit      irq_ptr_write_i64
+(define PRIM-PTR-OFFSET 92) ; (ptr, Int) -> ptr       irq_ptr_offset
 
 ;;; arithmetic
 (define PRIM-ADD 0)
@@ -178,6 +295,39 @@
 (define PRIM-WRITE-FILE 65)
 (define PRIM-SYSTEM 66)
 (define PRIM-GETENV 67)
+
+;;; ---------------------------------------------------------------------------
+;;; Effect-runtime primitives (`passes.irq`'s protocol lowering, `lower_cg`)
+;;; ---------------------------------------------------------------------------
+(define PRIM-HANDLE-MARK 70)     ; () -> handle            irq_handle_mark
+(define PRIM-HANDLE-ADD 71)      ; (ef, fn, env) -> Unit   irq_handle_add
+(define PRIM-HANDLE-RESTORE 72)  ; (mark) -> Unit          irq_handle_restore
+(define PRIM-ESCAPE-FRAME 73)    ; (ctx) -> Int            irq_escape_frame
+(define PRIM-ESCAPE-POP 74)      ; () -> Unit              irq_escape_pop
+(define PRIM-HANDLER 75)         ; (ef) -> handle          irq_handler
+(define PRIM-REC-NEW 76)         ; (slots) -> handle       irq_record_new
+(define PRIM-REC-GET 77)         ; (handle, index) -> slot irq_record_get
+(define PRIM-REC-SET 78)         ; (handle, index, v)      irq_record_set
+(define PRIM-RESUME 79)          ; (ctx, box) -> Bot       irq_resume (noreturn)
+(define PRIM-ESCAPE 80)          ; (box) -> Bot            irq_escape (noreturn)
+
+;;; ---------------------------------------------------------------------------
+;;; Protocol state codes (`continue` selectors)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; A primal state is addressed by its index (0, 1, ...); the two transfers that
+;;; are not a primal state use codes far above any real index.
+(define ST-RESUME 1000)          ; resume the perform site in place
+(define ST-FIN 1001)             ; finish the whole `call/alg`
+(define ST-DROP 1002)            ; `(continue k #:drop)`: teardown bridge
+
+;;; ---------------------------------------------------------------------------
+;;; Protocol execution modes (`#:mode`, SH-5)
+;;; ---------------------------------------------------------------------------
+(define MODE-HYBRID 0)    ; default: bounded/recursive nesting
+(define MODE-FLAT 1)      ; stackless: handler bodies are inlined
+(define MODE-STACKLET 2)  ; unbounded nesting across suspension points
+(define MODE-PASSIVE 3)   ; prompt-free direct calls
 
 ;;; ---------------------------------------------------------------------------
 ;;; Primitive emission kinds (`prim.irq`: how `codegen_core.irq` lowers a prim)
