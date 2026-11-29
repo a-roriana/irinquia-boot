@@ -163,7 +163,7 @@ $
 "tyMod"("algPass"_r^m (Sigma, "id")) &= "tyMod"("algAct"_r^m (G, B_"ret", "id")) = m \
 "tyMod"("ref"_r^m thin A) &= "tyMod"("cont"_r^m (G, q_P)) = "tyMod"("cont"_r^m (G, q_D, B_"ret")) = m
 $
-Surface function pointers `(fn ...)` ($r = "topReg"$, $m = "Any"$, empty captures) and elaborated closures/built-in `Fn` signatures lower uniformly into Core arrows $A ->_r^m B$ and passive nominal algebras `"algPass"_r^m` (keeping Core calculus free of `Fn`-specific primitives). Nominal `define-type #:mod m` declarations may restrict `tyMod` ($m sqsubseteq "tyMod"_"struct"$ on transparent ADTs, or override `tyMod` directly on `#:opaque` ADTs inside `unsafe` boundaries such as `Vec` or `Uninit`).
+Surface function pointers `(fn ...)` ($r = "topReg"$, $m = "Any"$, empty captures) and elaborated closures/built-in `Fn` signatures lower uniformly into Core arrows $A ->_r^m B$ and passive nominal algebras `"algPass"_r^m` (keeping Core calculus free of `Fn`-specific primitives). Nominal `define-type #:mod m` declarations may restrict `tyMod` ($m sqsubseteq "tyMod"_"struct"$ on transparent ADTs, or override `tyMod` directly on `#:opaque` ADTs inside `manual-proof` boundaries such as `Vec` or `Uninit`).
 
 == Inductive Type Strengthening ($"StrengthenTy"$)
 

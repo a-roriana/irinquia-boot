@@ -42,7 +42,7 @@ Identifiers are sequences of Unicode alphanumeric characters and punctuation sym
 
 ### Keywords and Tags
 
-Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:unsafe`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 8 modality names (`zero`, `bor`, `aff`, `any`, `dep`, `deg`, `lin`, `rel`) use lowercase.
+Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:manual-proof`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 8 modality names (`zero`, `bor`, `aff`, `any`, `dep`, `deg`, `lin`, `rel`) use lowercase.
 
 ### Literals
 
@@ -145,10 +145,10 @@ All custom concrete types are Sum-of-Products (SOP) algebraic data types:
 - **ABI Layout (`#:abi C`) & Recursive ADTs**: `#:abi C` specifies standard platform C struct layout, alignment, and padding, requiring all constituent fields to be C-compatible (primitive scalar, fixed-size `(Array T N)`, C-ABI product, capture-free `(fn #:abi C ...)`, or empty coproduct). Every `define-type` in the **native backend** has kind `Type` (statically known finite size): recursive or mutually recursive ADTs pass through at least one fixed-size indirection (`(Box T)`, `Vec`, `Ref`, `RawPtr`, etc.) to keep the type finite-sized (the GC image world also permits direct recursion for non-native types).
 - **Declared Intrinsic Modality (`#:mod`)**: By default, a concrete ADT's intrinsic modality `tyMod` is the contract meet ($\sqcap$) of all its variant fields (`any` for fieldless enumerations). Attaching `#:mod m` explicitly overrides or restricts `tyMod`:
   - On transparent ADTs, `m` must be **at least as strict** as the structural field meet ($m \sqsubseteq \text{tyMod}_{\text{struct}}$), e.g., restricting a raw handle wrapper to `aff` or `lin` while forbidding weakening of inner `lin` obligations.
-  - On `#:opaque` ADTs (whose invariants and cleanup boundaries are governed by the defining module's `unsafe` / `std:raw` code), `#:mod m` sets `tyMod` directly—for example, `#:mod lin` on `(Vec T)` despite `RawPtr` fields, or `#:mod aff` on `(std:raw:Uninit T)` even when `T` is `lin`.
+  - On `#:opaque` ADTs (whose invariants and cleanup boundaries are governed by the defining module's `manual-proof` / `std:raw` code), `#:mod m` sets `tyMod` directly—for example, `#:mod lin` on `(Vec T)` despite `RawPtr` fields, or `#:mod aff` on `(std:raw:Uninit T)` even when `T` is `lin`.
 - **Visibility (Default Private, Explicit `#:pub`, `#:opaque`, Member `#:priv`)**: All top-level declarations (`define`, `define-type`, `define-sig`, `define-alg`) are **private by default** to their defining leaf module (sibling or child modules do not inherit private access) and are exported explicitly with **`#:pub`**:
   - On a `#:pub` `define-type`, constructors, `elim` patterns, and fields are exported with the type unless restricted by `#:opaque` or member-level `#:priv`.
-  - `#:opaque` exports only the abstract type name externally; raw constructors, `elim`, and direct `.` field access remain private to the defining module (preserving `unsafe` memory boundaries like `Vec`/`Box` and ADT invariants/thin-wrapper capabilities like `Set`; accessors remain ordinary `#:pub` functions invoked directly or via `->`, e.g. `(vec:len v)` or `(-> v (vec:len))`).
+  - `#:opaque` exports only the abstract type name externally; raw constructors, `elim`, and direct `.` field access remain private to the defining module (preserving `manual-proof` memory boundaries like `Vec`/`Box` and ADT invariants/thin-wrapper capabilities like `Set`; accessors remain ordinary `#:pub` functions invoked directly or via `->`, e.g. `(vec:len v)` or `(-> v (vec:len))`).
   - Member-level `#:priv` hides an individual field or coproduct variant on a `#:pub` ADT (disallowing outside construction and direct `.` projection/borrowing of internal wrapper handles), while keeping remaining public fields directly readable.
 - **Singleton Algebra Types & Compile-Time Eraseability (`#:as`, `#:as-ty` / `#:as-type`, `#:erasable`, `(opaque ...)`)**: Each algebra carries its own concrete singleton type, keeping value-world (`kebab-case`) and type-world (`UpperCamelCase`) names strictly distinct:
   1. **`#:erasable` Algebras & Parameterized Functors via `define` + `(alg ...)`**: A 0-arity `define-alg` binds its static value via `#:as` (e.g. `asc-ord`) and its singleton type via `#:as-ty` / `#:as-type` (e.g. `AscOrd`). Parameterized and runtime-capturing algebras are ordinary `define` functions returning `(alg ...)`: writing `(define #:erasable #:forall (T) [(list-ord [#:elem #:row (Ord T)]) (opaque (Ord (List T)))] (alg ...))` reuses `[#:kw #:row ...]` for automatic or overridden witness passing and assigns one deterministic applicative return type determined by the functor and its concrete arguments (identical across calls with identical concrete element witnesses and distinct otherwise). Inline `with-alg` blocks or runtime-capturing `(alg ...)` values returned through `(opaque ...)` carry fresh identities bounded by `(min-reg)` over their captures.
@@ -428,7 +428,7 @@ Evaluates to `Bot` and terminates execution immediately (stopping the isolated m
 
 ---
 
-## 5. Core Reference Primitives & `unsafe` Boundaries
+## 5. Core Reference Primitives & `manual-proof` Boundaries
 
 ### 1. Borrowing Primitives (`.&`, `.&!`, `.*`, `&*`, `ref:proj`, `ref:dyn`)
 
@@ -442,13 +442,15 @@ Creating a reference from an existing binding or place path `(. target field ...
 - **Borrow Region, Tail-Call Cutoff & Early Region Cut (`end-reg`)**: `(.& val)` and `(.&! val)` create references (always lower bound $l_0$, leaving cleanup obligations on the host value) scoped at the type level to `(min-reg)`—the innermost enclosing `let` or local borrow frame—unless a wider enclosing region is supplied explicitly via `#:reg r`. For **tail calls**, argument-evaluation and local borrow regions terminate *after evaluating the call's arguments and before performing the tail jump*, freeing those local frames early and rejecting any escape into the evaluated arguments. Borrow restoration obeys one uniform lexical mechanism across both shared (`any`/`bor`) and exclusive (`aff`) borrows:
   1. **Natural `let`-Region Exit**: Borrows scoped to `(min-reg)` restore their host binding automatically upon exiting the enclosing `let` or local borrow region. Explicit outer `#:reg r` borrows additionally require $r \le_F \text{reg\_def}(x)$ (ensuring the borrowed binding outlives `r`) and keep $x$ suspended for the remainder of target region `r`.
   2. **Explicit Early Region Cut (`(end-reg r expr+)`)**: Wrapping the remainder of a scope in `(end-reg r expr+)` terminates all local regions $\le_F r$ (such as `(min-reg)` or `(reg-of anchor)`) uniformly across both shared (`any`/`bor`) and exclusive (`aff`) loans: inside `expr+`, outer host bindings restore their permissions immediately while all aliases, packed ADTs, closures, tags, and continuations referencing any cut region are statically disabled. After a non-divergent `end-reg` branch reaches a merge point, any subsequent use of bindings whose types still mention the severed region(s) is statically rejected.
-  3. **Immobility & Suspended Protocol Frames**: While a binding is deprived ($\text{upper}(m) \le_U u_\varepsilon$), by-value `lin` moves are statically rejected. Protocol frames suspended across `call/alg` / `#:effect` points likewise deprive internal places ($u = 0$), while explicit self-referential structures are isolated via `unsafe` constructors and safe `lease` scopes.
+  3. **Immobility & Suspended Protocol Frames**: While a binding is deprived ($\text{upper}(m) \le_U u_\varepsilon$), by-value `lin` moves are statically rejected. Protocol frames suspended across `call/alg` / `#:effect` points likewise deprive internal places ($u = 0$), while explicit self-referential structures are isolated via `manual-proof` constructors and safe `lease` scopes.
 
-### 2. Core Reference Operations (`get`, `replace`) & `unsafe`
+### 2. Core Reference Operations (`get`, `replace`) & `manual-proof`
 
 - `(get ref)` or `(.* ref)`: Privileged dereference. Strictly requires the referent type to be copyable ($u_\omega \le_U \text{upper}(\text{tyMod}(A))$).
 - `(replace ref new-val)`: Universal $1$-in-$1$-out state replacement ($S \times A \to S \times A$). Conserves resources without duplication or destruction. Valid for arbitrary modalities (including strict linear resources).
-- `(unsafe Expr+)` and `#:unsafe`: Explicit lexical boundary isolating unchecked low-level operations (such as `std:raw` primitives in Section 8.4).
+- `#:manual-proof` and `(manual-proof [StringLit] BlockBody)`: Explicit boundary separating **external proof obligations** from **internal discharge**:
+  - **External obligation (`#:manual-proof`)**: `(define #:manual-proof ...)`, `[#:manual-proof (m ...) Ret]`, `(define-sig #:manual-proof ...)`, and `extern #:abi C` declare an invariant the compiler cannot check automatically. Marking a function `#:manual-proof` does **not** unlock its own body; unchecked calls inside its body still require an explicit `(manual-proof ...)` block.
+  - **Internal discharge**: `(manual-proof [StringLit] BlockBody)` (with an optional leading rationale string) unlocks `#:manual-proof` calls, `extern #:abi C`, and `std:raw` primitives within its lexical scope; `(define-alg #:manual-proof ...)` / `(alg #:manual-proof ...)` discharges a signature-level `#:manual-proof` obligation. Neither ever disables modality, region, borrow, or protocol checking.
 
 *(Surface place sugars `.` and `set!` live in `std:prelude`, Section 7; `lease`/`transit!`, `std:Drop`, `std:raw`, and container APIs live in Section 8.)*
 
@@ -696,11 +698,11 @@ Simultaneous disjoint multi-element borrows split `(Slice r m T)` via `slice:spl
   3. When neither `std:Drop` nor `dispose` is supplied for a `lin` payload `T`, the container stays `lin` without `std:Drop`, forcing explicit resolution via `(dyn:finish! box)` (returning `(Option T)`).
 - **Shared Heap & Sync Primitives (`Rc`, `Arc`, `Mutex`, `std:Send`, `std:Share`, `spawn`)**: Shared containers expose fallible borrow / `lease` interfaces yielding `(Option (Ref r aff T))` based on runtime refcount or lock checks. Passive marker signatures (`std:Send` / `std:Share`) separate thread-safe containers (`Arc`, `Mutex`) from single-thread `Rc`, while OS thread entry closures (e.g. `spawn`) require capture-free `(fn () ...)` (or `(spawn-with arg f)` / `(Box (dyn Task))` / outer scoped region bound for joined threads) and `std:Send` captures, keeping local-region `with-alg` continuations confined to their originating thread.
 
-### 4. Raw Unsafe Primitives (`std:raw`)
+### 4. Raw `manual-proof` Primitives (`std:raw`)
 
-Low-level libraries isolate unchecked operations inside `(unsafe Expr+)` / `#:unsafe` using `std:raw`:
+Low-level libraries isolate unchecked operations inside `(manual-proof ["reason"] Expr+)` / `#:manual-proof` using `std:raw`:
 - `(std:raw:Uninit T)`: Uninitialized/conditionally moved storage slot with static modality `aff` ($l_0$) even when `T` is `lin`.
-- `(std:raw:transmute [TargetType] expr)` (and inferred 1-arg `(std:raw:transmute expr)`): Type, modality, or region reinterpretation inside `unsafe`.
+- `(std:raw:transmute [TargetType] expr)` (and inferred 1-arg `(std:raw:transmute expr)`): Type, modality, or region reinterpretation inside `manual-proof`.
 - Raw memory/pointer operations: `std:raw:alloc`, `std:raw:dealloc`, `std:raw:ptr-read`, `std:raw:ptr-write`, and `std:raw:ptr-offset`.
 
 ### 5. Compiler-Hooked Standard Signatures (`std:Drop`, `AutoDrop`, `StackletAllocator`)
@@ -752,7 +754,7 @@ ExportDecl      ::= "(" "export" ImportItem+ ")"
 DefVal          ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? BindingTarget Expr ")"
 BindingTarget   ::= BindingId | "[" BindingId TypeExpr "]"
 
-DefFn           ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? ("#:unsafe")? ("#:erasable")? ("#:abi" AbiTag)? ("#:return" ReturnId)? Quantifiers? ("#:row" RowExpr)? FnHeader BlockBody ")"
+DefFn           ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? ("#:manual-proof")? ("#:erasable")? ("#:abi" AbiTag)? ("#:return" ReturnId)? Quantifiers? ("#:row" RowExpr)? FnHeader BlockBody ")"
 ExternDecl      ::= "(" "extern" "#:abi" AbiTag ExternFn+ ")"
 ExternFn        ::= "[" "(" FnName ExternParam* ")" TypeExpr ("#:link-name" StringLit)? "]"
 ExternParam     ::= TypeExpr | "[" BindingId TypeExpr "]"
@@ -807,20 +809,20 @@ TypeBody        ::= "(" ("#:priv")? VariantName FieldDecl* ")"
 FieldDecl       ::= "[" ("#:priv")? FieldName TypeExpr "]" | "[" ("#:priv")? TypeExpr "]"
 
 ;; Signatures & Algebras
-DefSig          ::= "(" "define-sig" ("#:pub")? Quantifiers? SigName SigOpt* SigItem* ")"
+DefSig          ::= "(" "define-sig" ("#:pub")? ("#:manual-proof")? Quantifiers? SigName SigOpt* SigItem* ")"
 SigOpt          ::= "#:cont" TagName
 SigItem         ::= SigTypeDecl
                   | SigMethodDecl
                   | SigEffectDecl
                   | ProtoNode
 SigTypeDecl     ::= "(" "#:type" AssociatedType KindExpr? ")"
-SigMethodDecl   ::= "[" ("#:unsafe")? Quantifiers? "(" MethodName SigParamSpec* ")" TypeExpr "]"
+SigMethodDecl   ::= "[" ("#:manual-proof")? Quantifiers? "(" MethodName SigParamSpec* ")" TypeExpr "]"
 SigEffectDecl   ::= "[" "#:effect" "(" EffectName SigParamSpec* ")" TypeExpr "]"
 
 SigHead         ::= SigExpr
 SamBody         ::= "(" FnParam* ")" BlockBody
                   | "#:fn" Expr
-DefAlg          ::= "(" "define-alg" ("#:pub")? ("#:partial")? Quantifiers? ("#:row" RowExpr)? SigHead DefAlgOpt* (SamBody | AlgItem*) ")"
+DefAlg          ::= "(" "define-alg" ("#:pub")? ("#:manual-proof")? ("#:partial")? Quantifiers? ("#:row" RowExpr)? SigHead DefAlgOpt* (SamBody | AlgItem*) ")"
 DefAlgOpt       ::= "#:mode" ModeTag
                   | "#:as" AlgName
                   | ("#:as-ty" | "#:as-type") TypeName
@@ -853,7 +855,7 @@ ProtoTarget     ::= StateId | "#:fin" | "#:ret" TypeExpr
 BlockBody       ::= BlockItem* Expr
 BlockItem       ::= InternalDef | Expr
 InternalDef     ::= "(" "define" BindingPattern Expr ")"
-                  | "(" "define" ("#:unsafe")? ("#:return" ReturnId)? Quantifiers? ("#:row" RowExpr)? FnHeader BlockBody ")"
+                  | "(" "define" ("#:manual-proof")? ("#:return" ReturnId)? Quantifiers? ("#:row" RowExpr)? FnHeader BlockBody ")"
 
 Expr            ::= Literal
                   | BindingId
@@ -865,7 +867,7 @@ Expr            ::= Literal
                   | LetExpr
                   | BeginExpr
                   | EndRegExpr
-                  | UnsafeExpr
+                  | ManualProofExpr
                   | SetExpr
                   | AbortExpr
                   | ElimExpr
@@ -892,7 +894,7 @@ LetExpr         ::= "(" "let" ("(" BindingDecl* ")" | LoopId "(" BindingDecl* ")
 LetRecDecl      ::= "(" Quantifiers? FnHeader BlockBody ")"
 BeginExpr       ::= "(" "begin" ("#:return" ReturnId)? BlockBody ")"
 EndRegExpr      ::= "(" "end-reg" RegionExpr BlockBody ")"
-UnsafeExpr      ::= "(" "unsafe" BlockBody ")"
+ManualProofExpr ::= "(" "manual-proof" StringLit? BlockBody ")"
 SetExpr         ::= "(" "set!" Expr Expr ")"
 AbortExpr       ::= "(" "abort-process" Expr ")"
 BindingDecl     ::= "(" BindingPattern Expr ")"

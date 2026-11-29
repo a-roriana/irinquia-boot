@@ -135,8 +135,6 @@ Formally all signatures are bipartite protocols, but since the case of collectio
 
 `#:as` can be used in `define-alg`/`with-alg` to assign a name/id to the algebra, to reference the algebra explicitly. Defaultly, when given a name, the algebras are not added into the row. The algebras can be added back to the row by using `#:ambient`.
 
-`#:partial` tag can be used in named algebra definitions, to allow only some of the elements in the signature to be defined, for the convenience of the later definitions. As this feature is provided, irinquia doesn't have default method/handler definitions: just use a suitable partial algebra.
-
 ## Details
 
 ### Modality and region
@@ -182,6 +180,10 @@ Signatures can be used as types in two ways: `(opaque Sig)` or `(dyn Sig)`. Opaq
 
 Signatures in its use site can be refined with `#:with ((AssocTy RefineTy)...)` kwarg. This refines the original signature kind to equate the associated type as the specified type. The types used in the refinements should be determined at the point, either defined in the region, or appears earlier in the with clause.
 
+`#:partial` tag can be used in named algebra definitions, to allow only some of the elements in the signature to be defined, for the convenience of the later definitions. As this feature is provided, irinquia doesn't have default method/handler definitions: just use a suitable partial algebra. The definition actually yields a functor, which accepts an algebra definition with the missing fields, returning the complete algebra.
+
+`#:from alg-term` can be used in algebra implementations to apply a functor in the shape of `#:partial` to the rest of the definition.
+
 ### Rows
 
 To avoid extra complexity on the type system, irinquia has no ad-hoc polymorphism. Instead, an ML-like signature–algebra system is used: functions declare the explicit requirements in the row (or infer them locally), algebras are installed into the row via `with-alg`, and calls query the algebras from the active row. Conceptually an implicit dictionary / handler tag is passed for each row entry, though native backends monomorphize or inline them away.
@@ -206,7 +208,11 @@ An active handler may have affine usage like closures, reflected on its tag (una
 
 Note that for gc/image world, the C is really FFI; but for the native world, C functions are just functions with a different ABI.
 
-Box/arena/Rc/etc. are designed to be normal stdlib elements, without any priviledges/intrinsics. Thus unsafe `(std:raw:alloc)`/`(std:raw:dealloc)` is used.
+Box/arena/Rc/etc. are designed to be normal stdlib elements, without any priviledges/intrinsics. Thus manually proved `(std:raw:alloc)`/`(std:raw:dealloc)` is used.
+
+Low-level invariants that the compiler cannot verify automatically are marked with `#:manual-proof` and discharged with `(manual-proof ["reason"] body...)`:
+- **External contract (`#:manual-proof`)**: `(define #:manual-proof ...)`, `[#:manual-proof (m ...) Ret]`, `(define-sig #:manual-proof ...)`, and `extern #:abi C` declare that callers (or algebra implementors, for signature-level `#:manual-proof`) must uphold a manually proved precondition. Notably, marking a function `#:manual-proof` does **not** automatically unlock its body—any unchecked operation inside the body must still be wrapped in an explicit `(manual-proof ...)` block so audit boundaries stay minimal.
+- **Internal discharge (`(manual-proof ...)`)**: A `(manual-proof ["reason"] body...)` block (optionally taking a leading rationale string) or `(define-alg #:manual-proof ...)` vouches that the invariant holds and unlocks `#:manual-proof` calls, `extern #:abi C`, and `std:raw` primitives. It **never** disables modality, region, borrow, or protocol checking.
 
 ### Other syntax details
 
@@ -253,4 +259,6 @@ The pattern `(lease ref)` can be used in `let` to create a lense to a value. The
 
 Note that lenses require the support from the function: the function should invoke the effect to push the values, and should work like normal transit effect. The form `(transit! ref val)` is used to commit the modified value and dispose the reference. The reference in the lense is mutable.
 
+A continuation can be bound with `#:return name` to exit the function at the header of the function definition, which is as efficient as returns in other languages. This is strictly non-escaping [^ret-non-esc], and can be passed to other functions to allow long-distance returning. `begin` blocks can have their breaks with `#:return` too.
 
+[^ret-non-esc]: implemented with its syntax :)
