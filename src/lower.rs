@@ -714,8 +714,11 @@ impl<'s> Lowerer<'s> {
         self.mk(span, Elem::Lit(Lit::Bool(value)))
     }
 
-    fn mk_unit(&self, span: Span) -> Ast {
-        self.mk_list(span, Vec::new())
+    fn mk_unit(&mut self, span: Span) -> Ast {
+        // Bare `()` is not an expression literal; the unit value is the
+        // prelude's `(Unit)` constructor.
+        let unit = self.mk_ident(span, "Unit");
+        self.mk_list(span, vec![unit])
     }
 
     /// One body expression: a single form stays as is, several are wrapped in
@@ -1036,7 +1039,7 @@ impl<'s> Lowerer<'s> {
                     // A `#:forall` function is a template; it is lowered once
                     // per concrete instantiation.
                     if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing) {
-                        let body = self.body_after_ret(trailing).to_vec();
+                        let body = self.body_after_ret(&target, trailing).to_vec();
                         let raw_params: Vec<Ast> = match &target.elem {
                             Elem::List(items) => items[1..].to_vec(),
                             Elem::Bracket(items) => items
@@ -1486,7 +1489,12 @@ impl<'s> Lowerer<'s> {
         }
     }
 
-    fn body_after_ret<'a>(&mut self, trailing: &'a [Ast]) -> &'a [Ast] {
+    fn body_after_ret<'a>(&mut self, target: &Ast, trailing: &'a [Ast]) -> &'a [Ast] {
+        // A bracketed header `[(f params...) Ret]` carries its return type
+        // inline, so every following form is body.
+        if matches!(target.elem, Elem::Bracket(_)) {
+            return trailing;
+        }
         if self.trailing_ret(trailing).is_some() { &trailing[1..] } else { trailing }
     }
 
@@ -1533,7 +1541,7 @@ impl<'s> Lowerer<'s> {
         let (index, target, _) = self.define_parts(form)?;
         let trailing = &self.parts(form)[index..];
         if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing) {
-            let body = self.body_after_ret(trailing);
+            let body = self.body_after_ret(&target, trailing);
             if body.is_empty() {
                 return Err(LowerError::at(form, "a function definition needs a body"));
             }
@@ -1901,13 +1909,12 @@ impl<'s> Lowerer<'s> {
     /// Park `val` in a fresh variable without binding a name for it.
     ///
     /// A [`ValueId`] is block-local: it names an instruction or an argument of
-    /// the block that is current when it is produced.  `let` evaluates all
-    /// initializers before binding any name, so a later initializer that opens
-    /// blocks (`if`, `cond`, ...) enters a join block whose signature only
-    /// carries the variables live at that point — dropping every value that was
-    /// not parked.  Parking puts the value in `slots`, so `visible_vars`
-    /// forwards it into the join signature and `enter` re-binds it to a fresh
-    /// `ValueId::Arg` valid in the new block.
+    /// the block that is current when it is produced.  A later binding or body
+    /// expression that opens blocks (`if`, `cond`, ...) enters a join block
+    /// whose signature only carries the variables live at that point —
+    /// dropping every value that was not parked.  Parking puts the value in
+    /// `slots`, so `visible_vars` forwards it into the join signature and
+    /// `enter` re-binds it to a fresh `ValueId::Arg` valid in the new block.
     fn park(&mut self, val: Val) -> VarId {
         let ty = val.ty.clone();
         let id = val.id;
@@ -2188,8 +2195,10 @@ impl<'s> Lowerer<'s> {
     fn lower_list(&mut self, ast: &Ast, expected: Option<&Ty>) -> LowerResult<Flow> {
         let items = self.parts(ast);
         if items.is_empty() {
-            let id = self.emit_unit();
-            return Ok(Flow::Value(Val { id, ty: Ty::Unit }));
+            return Err(LowerError::at(
+                ast,
+                "bare () is not an expression literal; write (Unit) for the unit value",
+            ));
         }
         let Some(head) = items.first().and_then(|item| item.as_ident()) else {
             return self.lower_app(ast, expected);
@@ -2396,13 +2405,11 @@ impl<'s> Lowerer<'s> {
         if body.is_empty() {
             return Err(LowerError::at(ast, "let needs a body"));
         }
-        let decls = self.lower_bindings(bindings)?;
-
         let Some(loop_name) = named else {
+            // `let` is sequential (`let*`): each binding is in scope for every
+            // later initializer and for the body.
             self.push_scope();
-            for (symbol, var) in decls {
-                self.bind(symbol, Binding::Var(var));
-            }
+            self.lower_bindings(bindings)?;
             let flow = self.lower_body(body, expected);
             self.pop_scope();
             return flow;
@@ -2410,7 +2417,11 @@ impl<'s> Lowerer<'s> {
 
         // Named let: the loop parameters live in heap boxes, so a recursive
         // call never has to forward argument values across blocks (a nested
-        // block inside an argument would otherwise invalidate them).
+        // block inside an argument would otherwise invalidate them).  The
+        // initializers are still sequential, so they are lowered in a
+        // temporary scope that is closed before the loop body.
+        self.push_scope();
+        let decls = self.lower_bindings(bindings)?;
         let forward = self.visible_vars();
         let mut boxes: Vec<(Symbol, Ty, VarId)> = Vec::with_capacity(decls.len());
         for (symbol, var) in &decls {
@@ -2428,6 +2439,7 @@ impl<'s> Lowerer<'s> {
             };
             boxes.push((*symbol, val.ty.clone(), var));
         }
+        self.pop_scope();
 
         let loop_block = self.new_block();
         let mut loop_sig = forward.clone();
@@ -2502,8 +2514,23 @@ impl<'s> Lowerer<'s> {
             let Some(parts) = decl.as_list() else {
                 return Err(LowerError::at(decl, "malformed letrec declaration"));
             };
-            let Some(header) = parts.first().and_then(|item| item.as_list()) else {
-                return Err(LowerError::at(decl, "malformed letrec header"));
+            // `[(f params...) Ret] body...` carries the return type inline;
+            // the bare `(f params...) Ret? body...` header may spell it as the
+            // first form after the header.
+            let (header, inline_ret, body_start) = match parts.first() {
+                Some(Ast { elem: Elem::Bracket(bracket), .. }) => {
+                    let Some(header) = bracket.first().and_then(|item| item.as_list()) else {
+                        return Err(LowerError::at(decl, "malformed letrec header"));
+                    };
+                    (header, bracket.get(1).map(|item| self.ty_from_ast(item)), 1)
+                }
+                Some(target) => {
+                    let Some(header) = target.as_list() else {
+                        return Err(LowerError::at(decl, "malformed letrec header"));
+                    };
+                    (header, None, 1)
+                }
+                None => return Err(LowerError::at(decl, "malformed letrec header")),
             };
             let Some(name) = header.first().and_then(|item| item.as_ident()) else {
                 return Err(LowerError::at(decl, "malformed letrec header"));
@@ -2515,8 +2542,10 @@ impl<'s> Lowerer<'s> {
                 };
                 params.push(param);
             }
-            let mut body = &parts[1..];
-            let ret = if body.len() >= 2 && self.looks_like_type(&body[0]) {
+            let mut body = &parts[body_start..];
+            let ret = if let Some(ret) = inline_ret {
+                Some(ret)
+            } else if body.len() >= 2 && self.looks_like_type(&body[0]) {
                 let ty = self.ty_from_ast(&body[0]);
                 body = &body[1..];
                 Some(ty)
@@ -2596,11 +2625,10 @@ impl<'s> Lowerer<'s> {
                     ));
                 }
                 let value = self.require_value(&parts[1], None)?;
-                // Bind the whole value, then project each pattern name.
-                let whole = self.fresh_symbol(&format!("#:destructure{}", self.fresh));
-                self.bind_name(whole, value.ty.clone(), value.id);
-                let mut bindings = Vec::new();
-                let base = self.require_value(&self.mk(pattern[0].span, Elem::Ident(whole)), None)?;
+                // Park the whole value, then project and bind each pattern name
+                // at once, so later initializers and the body can see it.
+                let whole = self.park(value);
+                let base = self.reload(whole)?;
                 for (offset, binding) in pattern.iter().skip(1).enumerate() {
                     let Some(binding) = binding.as_ident() else {
                         return Err(LowerError::at(binding, "unsupported destructuring pattern"));
@@ -2628,12 +2656,8 @@ impl<'s> Lowerer<'s> {
                         args: vec![base.id],
                         tys: vec![kind],
                     });
-                    bindings.push((binding, Val { id, ty }));
-                }
-                // Park each projection: a later binding may open blocks and
-                // invalidate these block-local ids.
-                for (binding, val) in bindings {
-                    let var = self.park(val);
+                    let var = self.park(Val { id, ty });
+                    self.bind(binding, Binding::Var(var));
                     decls.push((binding, var));
                 }
                 continue;
@@ -2664,7 +2688,9 @@ impl<'s> Lowerer<'s> {
                 val = self.adjust(&parts[1], val, &expected.clone())?;
             }
             let ty = if declared.is_unknown() { val.ty } else { declared };
-            decls.push((name, self.park(Val { id: val.id, ty })));
+            let var = self.park(Val { id: val.id, ty });
+            self.bind(name, Binding::Var(var));
+            decls.push((name, var));
         }
         Ok(decls)
     }
@@ -4062,8 +4088,24 @@ impl<'s> Lowerer<'s> {
                         is_effect = true;
                         inner += 1;
                     }
-                    let Some(header) = parts.get(inner).and_then(|item| item.as_list()) else {
-                        return Err(LowerError::at(item, "malformed algebra item"));
+                    // `[(m params...) Ret]` carries the return type inline;
+                    // the bare `(m params...) Ret?` header may spell it as the
+                    // next form.  The `define-sig` already fixes the method's
+                    // type, so the return annotation is only documentation here.
+                    let (header, inline_ret, mut body_start) = match parts.get(inner) {
+                        Some(Ast { elem: Elem::Bracket(bracket), .. }) => {
+                            let Some(header) = bracket.first().and_then(|item| item.as_list()) else {
+                                return Err(LowerError::at(item, "malformed algebra item"));
+                            };
+                            (header, bracket.get(1).is_some(), inner + 1)
+                        }
+                        Some(target) => {
+                            let Some(header) = target.as_list() else {
+                                return Err(LowerError::at(item, "malformed algebra item"));
+                            };
+                            (header, false, inner + 1)
+                        }
+                        None => return Err(LowerError::at(item, "malformed algebra item")),
                     };
                     let Some(name) = header.first().and_then(|item| item.as_ident()) else {
                         return Err(LowerError::at(item, "malformed algebra item"));
@@ -4083,7 +4125,16 @@ impl<'s> Lowerer<'s> {
                         params.push(param);
                         cursor += 1;
                     }
-                    let body = parts[inner + 1..].to_vec();
+                    // A bare header with an explicit return type: skip it so
+                    // the body starts at the first expression.
+                    if !is_effect
+                        && !inline_ret
+                        && parts.len() > body_start + 1
+                        && self.looks_like_type(&parts[body_start])
+                    {
+                        body_start += 1;
+                    }
+                    let body = parts[body_start..].to_vec();
                     if is_effect {
                         let cont = cont.unwrap_or_else(|| self.symbol_for("k"));
                         effects.push((name, params, cont, body));

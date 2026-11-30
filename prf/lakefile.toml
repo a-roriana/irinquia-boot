@@ -29,6 +29,7 @@ roots = [
   "Proofs.Usage",
   "Proofs.Protocol",
   "Proofs.Metatheory",
+  "Proofs.TypingMeta",
   # Layer 1 — dynamic CEK machine and its safety
   "Semantics",
   "Proofs.Runtime",
@@ -43,9 +44,11 @@ roots = [
   "Proofs.Soundness",
   "Proofs.ContLinear",
   "Proofs.MainSoundness",
+  "Proofs.ProtocolSim",
   # Layer 2 → Layer 1 — the single unified erasure bridge
   "BridgeSpec",
   "Proofs.Bridge",
+  "Proofs.FaithfulBridge",
   # Witnesses and the theorem catalogue
   "WitnessSpec",
   "Proofs.Witnesses",

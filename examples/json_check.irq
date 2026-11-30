@@ -55,14 +55,14 @@
 (define [(stat-bump! [st IntVec] [i Int]) Unit]
   (let (([n Int] (stat-get st i)))
     (let (([updated Bool] (intvec-lease-set! st i (+ n 1))))
-      ())))
+      (Unit))))
 
 (define [(stat-max! [st IntVec] [depth Int]) Unit]
   (let (([n Int] (stat-get st STAT-DEPTH)))
     (if (> depth n)
         (let (([updated Bool] (intvec-lease-set! st STAT-DEPTH depth)))
-          ())
-        ())))
+          (Unit))
+        (Unit))))
 
 ;;; --- errors -------------------------------------------------------------
 

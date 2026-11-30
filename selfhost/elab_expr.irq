@@ -142,7 +142,16 @@
 (define [(elab-list [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
   (let (([head Int] (head-of p node)))
     (if (< head 0)
-      (coerce-to p node (c-unit p) expected)
+      (begin
+        (diag p node
+          "bare () is not an expression literal; write (Unit) for the unit value")
+        (coerce-to p node (c-unit p) expected))
+      ;; `(Unit)` is the prelude's unit constructor; bare `()` is diagnosed
+      ;; above instead of silently standing for the unit value.
+      (if (and (= (kind-of p head) KIND-SYM)
+               (str= (name-of p head) "Unit")
+               (< (next-of p head) 0))
+        (coerce-to p node (c-unit p) expected)
       (if (not (= (kind-of p head) KIND-SYM))
         (elab-app-expr p node expected tenv ret)
         (if (= (is-return-call p head) 1)
@@ -154,7 +163,7 @@
             ;; `(method k edge args...)` is sugar for `(continue k edge args...)`
             (if (and (str= (name-of p head) "method") (< (scope-lookup p head) 0))
               (elab-method p node expected tenv ret)
-              (elab-form p node (name-of p head) expected tenv ret))))))))
+              (elab-form p node (name-of p head) expected tenv ret)))))))))
 
 ;;; Is `n` the explicit namespaced call form `(#:id my-id op args...)`?
 (define [(is-ns-form [p Prog] [n Int]) Int]
@@ -502,17 +511,17 @@
     (begin
       (reg-push p region)
       (rel-scope p)
-      ;; (1) Initialisers are elaborated (and checked) before any name is bound:
-      ;;     `let` is parallel (`docs/syntax.md`).  A destructuring pattern
-      ;;     appends the temporary that holds the value plus one projection per
-      ;;     field, in source order.
+      ;; `let` is sequential (`let*`): each initializer is elaborated with the
+      ;; earlier bindings already in scope, and every binder is bound before
+      ;; the next one is elaborated.  A destructuring pattern appends the
+      ;; temporary that holds the value plus one projection per field, in
+      ;; source order.
+      (scope-push p)
       (elab-let-binders p (if (< bindings 0) -1 (node-head i bindings))
         (next-of p bindings) vars inits tenv ret)
-      ;; (2) Bind every name, then elaborate the body.
+      ;; The body is elaborated with every binding in scope.
       (let (([body Int] (next-of p bindings)))
         (begin
-          (scope-push p)
-          (bind-vars p vars)
           (let (([b Int] (elab-body p body expected tenv ret)))
             (begin
               (scope-pop p)
@@ -532,9 +541,16 @@
 (define [(elab-let-binders [p Prog] [b Int] [body Int] [vars (Vec Int)] [inits (Vec Int)] [tenv (Vec Int)] [ret Int]) Int]
   (if (< b 0)
     0
-    (begin
-      (elab-let-binder p b body vars inits tenv ret)
-      (elab-let-binders p (next-of p b) body vars inits tenv ret))))
+    (let (([before Int] (vec-len vars)))
+      (begin
+        (elab-let-binder p b body vars inits tenv ret)
+        ;; Bind every variable this binder introduced before elaborating the
+        ;; next initializer: that is what makes `let` sequential (`let*`).
+        (let loop (([k Int] before))
+          (if (>= k (vec-len vars))
+            0
+            (begin (scope-bind p (vec-at vars k)) (loop (+ k 1)))))
+        (elab-let-binders p (next-of p b) body vars inits tenv ret)))))
 
 (define [(elab-let-binder [p Prog] [b Int] [body Int] [vars (Vec Int)] [inits (Vec Int)] [tenv (Vec Int)] [ret Int]) Int]
   (let (([h Int] (head-of p b)))
@@ -820,8 +836,14 @@
 ;;; result type from the declaration's optional return type (or a fresh
 ;;; metavariable when it is omitted).  A malformed declaration still pushes a
 ;;; placeholder so the spine stays aligned with `elab-letrec`'s assembly loop.
+(define [(letrec-header-node [p Prog] [decl Int]) Int]
+  (let (([target Int] (child p decl 0)))
+    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+      (head-of p target)
+      target)))
+
 (define [(letrec-decl-type [p Prog] [decl Int] [vars (Vec Int)] [rets (Vec Int)] [tenv (Vec Int)]) Int]
-  (let (([header Int] (child p decl 0)))
+  (let (([header Int] (letrec-header-node p decl)))
     (let (([name-n Int] (if (< header 0) -1 (head-of p header))))
       (if (or (< name-n 0)
               (not (= (kind-of p header) KIND-LIST))
@@ -861,12 +883,15 @@
 ;;; 0's `looks_like_type` probe.
 (define [(letrec-ret-node [p Prog] [decl Int]) Int]
   (let (([i Arena] (. p arena))
+      ([target Int] (child p decl 0))
       ([form Int] (child p decl 1)))
-    (if (< form 0)
-      -1
-      (if (< (node-next i form) 0)
+    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+      (child p target 1)
+      (if (< form 0)
         -1
-        (if (= (type-node? p form) 1) form -1)))))
+        (if (< (node-next i form) 0)
+          -1
+          (if (= (type-node? p form) 1) form -1))))))
 
 ;;; Is surface node `n` a type?  The same rule as Stage 0's `looks_like_type`:
 ;;; a capitalized name, a lowercase type constructor, or a registered alias.
@@ -895,7 +920,8 @@
 ;;; `pass-letrec-to-joinrec` reads back as a `joinrec` clause.
 (define [(letrec-lambda [p Prog] [decl Int] [rty Int] [tenv (Vec Int)] [ret Int]) Int]
   (let (([i Arena] (. p arena))
-      ([header Int] (child p decl 0)))
+      ([target Int] (child p decl 0))
+      ([header Int] (letrec-header-node p decl)))
     (if (or (< header 0) (not (= (kind-of p header) KIND-LIST)))
       ;; Already diagnosed in `letrec-decl-type`; keep the Core shape valid.
       (let (([empty (Vec Int)] (vec-new)))
@@ -908,8 +934,10 @@
           (vec-push! kv -1)
           (vec-push! kv 0)
           (param-scan p (next-of p (head-of p header)) pv pt kv tenv)
-          (let (([body-first Int] (if (< ret-n 0) (child p decl 1)
-                                    (node-next i ret-n)))
+          (let (([body-first Int]
+                  (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+                    (child p decl 1)
+                    (if (< ret-n 0) (child p decl 1) (node-next i ret-n))))
               ;; the member's lexical region, as for an unmarked `lambda`
               ([lreg Int] (reg-new p (reg-cur p))))
             (begin
@@ -1808,21 +1836,58 @@
     (next-of p (next-of p node))
     node))
 
-;;; `(define (name [p T [default]] ...) Ret body ...)`
+;;; The `(name [p T [default]] ...)` header of a `define`, whether it is written
+;;; bare or inside the unified `[(f params...) Ret]` brackets.
+(define [(define-header-node [p Prog] [sig-n Int]) Int]
+  (if (and (>= sig-n 0) (= (kind-of p sig-n) KIND-BRACKET))
+    (head-of p sig-n)
+    sig-n))
+
+;;; The return-type node of a `define`, or `-1` when it is omitted.  A bracketed
+;;; header carries it inline; a bare header takes the next form when that is a
+;;; type and a body follows (the same rule as `letrec-ret-node`).
+(define [(define-ret-node [p Prog] [sig-n Int]) Int]
+  (if (< sig-n 0)
+    -1
+    (if (= (kind-of p sig-n) KIND-BRACKET)
+      (child p sig-n 1)
+      (let (([cand Int] (next-of p sig-n)))
+        (if (and (>= cand 0)
+                 (>= (next-of p cand) 0)
+                 (= (type-node? p cand) 1))
+          cand
+          -1)))))
+
+;;; The first body form of a `define` (the form after the bracketed header, or
+;;; after the optional return type of a bare header).
+(define [(define-body-node [p Prog] [sig-n Int]) Int]
+  (if (= (kind-of p sig-n) KIND-BRACKET)
+    (next-of p sig-n)
+    (let (([ret Int] (define-ret-node p sig-n)))
+      (next-of p (if (< ret 0) sig-n ret)))))
+
+;;; `[(name [p T [default]] ...) Ret] body ...` or the bare
+;;; `(name ...) Ret? body ...` header.
 (define [(parse-define [p Prog] [form Int]) Sig]
   (let (([after Int] (next-of p (head-of p form))))
     (let (([sig-n Int] (skip-decl-flags p after))
           ([tps Int] (scan-forall p after (skip-decl-flags p after))))
       (if (< sig-n 0)
         (begin (diag p form "malformed define") (new-sig))
-        (let (([name-n Int] (head-of p sig-n))
-              ([ret-n Int] (next-of p sig-n)))
-          (if (< ret-n 0)
-            (begin (diag p form "define needs a return type") (new-sig))
-            (parse-define-params p name-n tps
-              (Sig (vec-new) ret-n (next-of p ret-n) tps
-                   (ret-flag p after sig-n)
-                   (flag-value p after sig-n "#:row")))))))))
+        (let (([header Int] (define-header-node p sig-n)))
+          (if (or (< header 0) (not (= (kind-of p header) KIND-LIST)))
+            (begin (diag p form "malformed define header") (new-sig))
+            (let (([name-n Int] (head-of p header))
+                  ([ret-n Int] (define-ret-node p sig-n))
+                  ([body-n Int] (define-body-node p sig-n)))
+              (if (< name-n 0)
+                (begin (diag p form "malformed define header") (new-sig))
+                (if (< body-n 0)
+                  (begin (diag p form "define needs a body") (new-sig))
+                  (parse-define-params p name-n tps
+                    (Sig (vec-new) ret-n body-n tps
+                         (ret-flag p after sig-n)
+                         (flag-value p after sig-n "#:row"))))))))))))
 
 ;;; The value node of the `#:key value` flag `key` between `first` and `stop`.
 (define [(flag-value [p Prog] [first Int] [stop Int] [key String]) Int]
@@ -1920,7 +1985,9 @@
   (let (([v (Vec Int)] (vec-new)))
     (begin (vec-push! v x) (vec-push! v y) (vec-push! v z) v)))
 
-(define [(syn-empty [p Prog]) Int] (syn-list p (vec-new)))
+;;; A unit *expression* for generated surface forms: `(Unit)`, never bare `()`.
+(define [(syn-empty [p Prog]) Int]
+  (syn-list p (syn1 p (syn-sym p "Unit"))))
 
 ;;; `((tag payload...) body...)`: a `call/alg` clause whose body is the *existing*
 ;;; sibling chain starting at `body` (it already ends at -1, so it is relinked

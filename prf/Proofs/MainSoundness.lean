@@ -1782,49 +1782,49 @@ theorem rtyping_val_noConsumedLoc_l0 {ST : StoreTy} {bound : Nat} {n : Nat}
 theorem noConsumedLoc_renETerm {S : Store} :
     ∀ {n k : Nat} {s : TermSort} (t : ETerm s n) (ρ : Fin n → Fin k),
       NoConsumedLoc S t → NoConsumedLoc S (renETerm ρ t)
-  | n, k, _, .var x, ρ, h => trivial
-  | n, k, _, .unit, ρ, h => trivial
-  | n, k, _, .loc l, ρ, h => h
-  | n, k, _, .lam e, ρ, h => noConsumedLoc_renETerm e (liftRen ρ) h
-  | n, k, _, .recLam e, ρ, h => noConsumedLoc_renETerm e (liftRen ρ) h
-  | n, k, _, .pair v1 v2, ρ, h =>
+  | _n, _k, _, .var _x, _ρ, _h => trivial
+  | _n, _k, _, .unit, _ρ, _h => trivial
+  | _n, _k, _, .loc _l, _ρ, h => h
+  | _n, _k, _, .lam e, ρ, h => noConsumedLoc_renETerm e (liftRen ρ) h
+  | _n, _k, _, .recLam e, ρ, h => noConsumedLoc_renETerm e (liftRen ρ) h
+  | _n, _k, _, .pair v1 v2, ρ, h =>
       ⟨noConsumedLoc_renETerm v1 ρ h.1, noConsumedLoc_renETerm v2 ρ h.2⟩
-  | n, k, _, .inl v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .inr v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .roll v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .algPass, ρ, h => trivial
-  | n, k, _, .algAct, ρ, h => trivial
-  | n, k, _, .contP _, ρ, h => trivial
-  | n, k, _, .contD _, ρ, h => trivial
-  | n, k, _, .capture, ρ, h => trivial
-  | n, k, _, .val v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .app v1 v2, ρ, h =>
+  | _n, _k, _, .inl v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .inr v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .roll v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .algPass, _ρ, _h => trivial
+  | _n, _k, _, .algAct, _ρ, _h => trivial
+  | _n, _k, _, .contP _, _ρ, _h => trivial
+  | _n, _k, _, .contD _, _ρ, _h => trivial
+  | _n, _k, _, .capture, _ρ, _h => trivial
+  | _n, _k, _, .val v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .app v1 v2, ρ, h =>
       ⟨noConsumedLoc_renETerm v1 ρ h.1, noConsumedLoc_renETerm v2 ρ h.2⟩
-  | n, k, _, .letReg e1 e2, ρ, h =>
+  | _n, _k, _, .letReg e1 e2, ρ, h =>
       ⟨noConsumedLoc_renETerm e1 ρ h.1, noConsumedLoc_renETerm e2 (liftRen ρ) h.2⟩
-  | n, k, _, .split v e, ρ, h =>
+  | _n, _k, _, .split v e, ρ, h =>
       ⟨noConsumedLoc_renETerm v ρ h.1, noConsumedLoc_renETerm e (liftRen (liftRen ρ)) h.2⟩
-  | n, k, _, .case v e1 e2, ρ, h =>
+  | _n, _k, _, .case v e1 e2, ρ, h =>
       ⟨noConsumedLoc_renETerm v ρ h.1, noConsumedLoc_renETerm e1 (liftRen ρ) h.2.1,
         noConsumedLoc_renETerm e2 (liftRen ρ) h.2.2⟩
-  | n, k, _, .unroll v e, ρ, h =>
+  | _n, _k, _, .unroll v e, ρ, h =>
       ⟨noConsumedLoc_renETerm v ρ h.1, noConsumedLoc_renETerm e (liftRen ρ) h.2⟩
-  | n, k, _, .fix v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .absurd v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .borReg x e, ρ, h => noConsumedLoc_renETerm e (liftRen ρ) h
-  | n, k, _, .refNew r v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .get v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .replace v1 v2, ρ, h =>
+  | _n, _k, _, .fix v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .absurd v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .borReg _x e, ρ, h => noConsumedLoc_renETerm e (liftRen ρ) h
+  | _n, _k, _, .refNew _r v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .get v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .replace v1 v2, ρ, h =>
       ⟨noConsumedLoc_renETerm v1 ρ h.1, noConsumedLoc_renETerm v2 ρ h.2⟩
-  | n, k, _, .projRef _ v, ρ, h => noConsumedLoc_renETerm v ρ h
-  | n, k, _, .withAlgPass v e, ρ, h =>
+  | _n, _k, _, .projRef _ v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .withAlgPass v e, ρ, h =>
       ⟨noConsumedLoc_renETerm v ρ h.1, noConsumedLoc_renETerm e (liftRen ρ) h.2⟩
-  | n, k, _, .withAlgAct v e, ρ, h =>
+  | _n, _k, _, .withAlgAct v e, ρ, h =>
       ⟨noConsumedLoc_renETerm v ρ h.1, noConsumedLoc_renETerm e (liftRen ρ) h.2⟩
-  | n, k, _, .resume vK _ v, ρ, h =>
+  | _n, _k, _, .resume vK _ v, ρ, h =>
       ⟨noConsumedLoc_renETerm vK ρ h.1, noConsumedLoc_renETerm v ρ h.2⟩
-  | n, k, _, .allocLin _, ρ, h => trivial
-  | n, k, _, .consumeLin v, ρ, h => noConsumedLoc_renETerm v ρ h
+  | _n, _k, _, .allocLin _, _ρ, _h => trivial
+  | _n, _k, _, .consumeLin v, ρ, h => noConsumedLoc_renETerm v ρ h
 
 /-- Freshness of a substituted variable under one binder: `liftSub τ` maps `0` to a literal
     and every other index to a renaming of the substituted value. -/
@@ -1843,59 +1843,59 @@ theorem noConsumedLoc_subETerm {S : Store} :
       (∀ x, NoConsumedLoc S (τ x)) →
       ∀ {s : TermSort} (t : ETerm s n),
         NoConsumedLoc S t → NoConsumedLoc S (subETerm τ t)
-  | n, m, τ, h1, _, .var x, h => h1 x
-  | n, m, τ, h1, _, .unit, h => trivial
-  | n, m, τ, h1, _, .loc l, h => h
-  | n, m, τ, h1, _, .lam e, h =>
+  | _n, _m, _τ, h1, _, .var x, _h => h1 x
+  | _n, _m, _τ, _h1, _, .unit, _h => trivial
+  | _n, _m, _τ, _h1, _, .loc _l, h => h
+  | _n, _m, τ, h1, _, .lam e, h =>
       noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e h
-  | n, m, τ, h1, _, .recLam e, h =>
+  | _n, _m, τ, h1, _, .recLam e, h =>
       noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e h
-  | n, m, τ, h1, _, .pair v1 v2, h =>
+  | _n, _m, τ, h1, _, .pair v1 v2, h =>
       ⟨noConsumedLoc_subETerm τ h1 v1 h.1, noConsumedLoc_subETerm τ h1 v2 h.2⟩
-  | n, m, τ, h1, _, .inl v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .inr v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .roll v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .algPass, h => trivial
-  | n, m, τ, h1, _, .algAct, h => trivial
-  | n, m, τ, h1, _, .contP _, h => trivial
-  | n, m, τ, h1, _, .contD _, h => trivial
-  | n, m, τ, h1, _, .capture, h => trivial
-  | n, m, τ, h1, _, .val v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .app v1 v2, h =>
+  | _n, _m, τ, h1, _, .inl v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .inr v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .roll v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, _τ, _h1, _, .algPass, _h => trivial
+  | _n, _m, _τ, _h1, _, .algAct, _h => trivial
+  | _n, _m, _τ, _h1, _, .contP _, _h => trivial
+  | _n, _m, _τ, _h1, _, .contD _, _h => trivial
+  | _n, _m, _τ, _h1, _, .capture, _h => trivial
+  | _n, _m, τ, h1, _, .val v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .app v1 v2, h =>
       ⟨noConsumedLoc_subETerm τ h1 v1 h.1, noConsumedLoc_subETerm τ h1 v2 h.2⟩
-  | n, m, τ, h1, _, .letReg e1 e2, h =>
+  | _n, _m, τ, h1, _, .letReg e1 e2, h =>
       ⟨noConsumedLoc_subETerm τ h1 e1 h.1,
         noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e2 h.2⟩
-  | n, m, τ, h1, _, .split v e, h =>
+  | _n, _m, τ, h1, _, .split v e, h =>
       ⟨noConsumedLoc_subETerm τ h1 v h.1,
         noConsumedLoc_subETerm (liftSub (liftSub τ))
           (noConsumedLoc_liftSub (noConsumedLoc_liftSub h1)) e h.2⟩
-  | n, m, τ, h1, _, .case v e1 e2, h =>
+  | _n, _m, τ, h1, _, .case v e1 e2, h =>
       ⟨noConsumedLoc_subETerm τ h1 v h.1,
         noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e1 h.2.1,
         noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e2 h.2.2⟩
-  | n, m, τ, h1, _, .unroll v e, h =>
+  | _n, _m, τ, h1, _, .unroll v e, h =>
       ⟨noConsumedLoc_subETerm τ h1 v h.1,
         noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e h.2⟩
-  | n, m, τ, h1, _, .fix v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .absurd v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .borReg x e, h =>
+  | _n, _m, τ, h1, _, .fix v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .absurd v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .borReg x e, h =>
       ⟨h1 x, noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e h⟩
-  | n, m, τ, h1, _, .refNew r v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .get v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .replace v1 v2, h =>
+  | _n, _m, τ, h1, _, .refNew _r v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .get v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .replace v1 v2, h =>
       ⟨noConsumedLoc_subETerm τ h1 v1 h.1, noConsumedLoc_subETerm τ h1 v2 h.2⟩
-  | n, m, τ, h1, _, .projRef _ v, h => noConsumedLoc_subETerm τ h1 v h
-  | n, m, τ, h1, _, .withAlgPass v e, h =>
+  | _n, _m, τ, h1, _, .projRef _ v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, τ, h1, _, .withAlgPass v e, h =>
       ⟨noConsumedLoc_subETerm τ h1 v h.1,
         noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e h.2⟩
-  | n, m, τ, h1, _, .withAlgAct v e, h =>
+  | _n, _m, τ, h1, _, .withAlgAct v e, h =>
       ⟨noConsumedLoc_subETerm τ h1 v h.1,
         noConsumedLoc_subETerm (liftSub τ) (noConsumedLoc_liftSub h1) e h.2⟩
-  | n, m, τ, h1, _, .resume vK _ v, h =>
+  | _n, _m, τ, h1, _, .resume vK _ v, h =>
       ⟨noConsumedLoc_subETerm τ h1 vK h.1, noConsumedLoc_subETerm τ h1 v h.2⟩
-  | n, m, τ, h1, _, .allocLin _, h => trivial
-  | n, m, τ, h1, _, .consumeLin v, h => noConsumedLoc_subETerm τ h1 v h
+  | _n, _m, _τ, _h1, _, .allocLin _, _h => trivial
+  | _n, _m, τ, h1, _, .consumeLin v, h => noConsumedLoc_subETerm τ h1 v h
 
 /-- The `subst0 v e` head substitution preserves freshness when both parts do. -/
 theorem noConsumedLoc_subst0 {S : Store} {v : EVal 0} {e : EExpr 1}
@@ -2121,14 +2121,14 @@ theorem noConsumedLoc_map {S S' : Store} :
   | _, _, .resume vK _ v, hm, h =>
       ⟨noConsumedLoc_map vK hm h.1, noConsumedLoc_map v hm h.2⟩
   | _, _, .consumeLin v, hm, h => noConsumedLoc_map v hm h
-  | _, _, .var _, hm, h => trivial
-  | _, _, .unit, hm, h => trivial
-  | _, _, .algPass, hm, h => trivial
-  | _, _, .algAct, hm, h => trivial
-  | _, _, .contP _, hm, h => trivial
-  | _, _, .contD _, hm, h => trivial
-  | _, _, .capture, hm, h => trivial
-  | _, _, .allocLin _, hm, h => trivial
+  | _, _, .var _, _hm, _h => trivial
+  | _, _, .unit, _hm, _h => trivial
+  | _, _, .algPass, _hm, _h => trivial
+  | _, _, .algAct, _hm, _h => trivial
+  | _, _, .contP _, _hm, _h => trivial
+  | _, _, .contD _, _hm, _h => trivial
+  | _, _, .capture, _hm, _h => trivial
+  | _, _, .allocLin _, _hm, _h => trivial
 
 /-- Freshness is stable under adding a fresh empty region. -/
 theorem noConsumedLoc_storeAppend {S : Store} {n : Nat} {s : TermSort} {t : ETerm s n}
@@ -2146,6 +2146,14 @@ theorem noConsumedLoc_storeUpdate {S : Store} {l : Loc} {v : EVal 0} {n : Nat}
     {s : TermSort} {t : ETerm s n} (h : NoConsumedLoc S t) :
     NoConsumedLoc (storeUpdate S l v) t :=
   noConsumedLoc_map t (fun _ hl => locFresh_update hl) h
+
+/-- A fresh location literal satisfies `NoConsumedLoc` (its own clause is `LocFresh`). -/
+private theorem noConsumedLoc_loc {S : Store} {n : Nat} {l : Loc} (h : LocFresh S l) :
+    NoConsumedLoc S (n := n) (.loc l) := h
+
+/-- `NoConsumedLoc` of a value-wrapped fresh location literal. -/
+private theorem noConsumedLoc_val_loc {S : Store} {n : Nat} {l : Loc} (h : LocFresh S l) :
+    NoConsumedLoc S (n := n) (.val (.loc l)) := h
 
 /-- Freshness is stable under appending a fresh droppable reference cell. -/
 theorem noConsumedLoc_storeAllocRef {S : Store} {r : Nat} {v : EVal 0} {n : Nat}
@@ -2177,18 +2185,18 @@ theorem stackNoConsumedLoc_mono {S S' : Store} {F : List Frame}
 theorem stackNoConsumedLoc_append {S : Store} :
     ∀ {L F : List Frame}, StackNoConsumedLoc S L → StackNoConsumedLoc S F →
       StackNoConsumedLoc S (L ++ F)
-  | [], F, hL, hF => hF
-  | .letCont e2 :: L, F, hL, hF => ⟨hL.1, stackNoConsumedLoc_append (L := L) hL.2 hF⟩
-  | .letMark i :: L, F, hL, hF => stackNoConsumedLoc_append (L := L) hL hF
-  | .prompt p :: L, F, hL, hF => stackNoConsumedLoc_append (L := L) hL hF
+  | [], _F, _hL, hF => hF
+  | .letCont _e2 :: L, _F, hL, hF => ⟨hL.1, stackNoConsumedLoc_append (L := L) hL.2 hF⟩
+  | .letMark _i :: L, _F, hL, hF => stackNoConsumedLoc_append (L := L) hL hF
+  | .prompt _p :: L, _F, hL, hF => stackNoConsumedLoc_append (L := L) hL hF
 
 /-- The right summand of an append inherits the freshness field. -/
 theorem stackNoConsumedLoc_drop {S : Store} :
     ∀ {L F : List Frame}, StackNoConsumedLoc S (L ++ F) → StackNoConsumedLoc S F
-  | [], F, h => h
-  | .letCont e2 :: L, F, h => stackNoConsumedLoc_drop (L := L) h.2
-  | .letMark i :: L, F, h => stackNoConsumedLoc_drop (L := L) h
-  | .prompt p :: L, F, h => stackNoConsumedLoc_drop (L := L) h
+  | [], _F, h => h
+  | .letCont _e2 :: L, _F, h => stackNoConsumedLoc_drop (L := L) h.2
+  | .letMark _i :: L, _F, h => stackNoConsumedLoc_drop (L := L) h
+  | .prompt _p :: L, _F, h => stackNoConsumedLoc_drop (L := L) h
 
 /-- Consuming the cell at `l` preserves freshness of every *other* location: the region's
     cell list changes only at index `l.cellId`. -/
@@ -2204,21 +2212,21 @@ theorem locFresh_storeConsumeLinear_ne {S : Store} {l l' : Loc} (hne : l' ≠ l)
       | freed => rw [hsr] at hs0; exact h cells0 cell0 hs0 hc0 hlin0
       | active cells =>
         cases hc : cells[l.cellId]? with
-        | none => rw [hsr, hc] at hs0; exact h cells0 cell0 hs0 hc0 hlin0
+        | none => simp only [hsr, hc] at hs0; exact h cells0 cell0 hs0 hc0 hlin0
         | some c =>
             simp only [hsr, hc] at hs0
             rw [← hreg] at hs0
             have hlt : l.regId < S.length := list_getElem?_some_lt hsr
-            rw [List.getElem?_set, if_pos rfl, if_pos hlt] at hs0
+            rw [List.getElem?_set, ite_eq_left rfl, ite_eq_left hlt] at hs0
             simp only [Option.some.injEq, RegionState.active.injEq] at hs0
             subst hs0
             have hcellne : l'.cellId ≠ l.cellId := by
+              intro hce
+              apply hne
               cases l with | mk r1 c1 =>
               cases l' with | mk r2 c2 =>
-              intro hce
-              subst hreg
-              subst hce
-              exact hne rfl
+              simp only [Loc.mk.injEq] at hreg hce ⊢
+              exact ⟨hreg.symm, hce⟩
             rw [List.getElem?_set_ne (Ne.symm hcellne)] at hc0
             rw [hreg] at hsr
             exact h cells cell0 hsr hc0 hlin0
@@ -2233,101 +2241,162 @@ theorem noConsumedLoc_consume {S : Store} {l : Loc} :
       NoConsumedLoc S t →
       l ∉ termObligsσ S σ t →
       locLin S l = true →
+      RecLamNoLoc t →
       NoConsumedLoc (storeConsumeLinear S l) t
-  | _, _, .var x, σ, h, hne, hlin => trivial
-  | _, _, .unit, σ, h, hne, hlin => trivial
-  | _, _, .algPass, σ, h, hne, hlin => trivial
-  | _, _, .algAct, σ, h, hne, hlin => trivial
-  | _, _, .contP _, σ, h, hne, hlin => trivial
-  | _, _, .contD _, σ, h, hne, hlin => trivial
-  | _, _, .capture, σ, h, hne, hlin => trivial
-  | _, _, .allocLin _, σ, h, hne, hlin => trivial
-  | _, _, .recLam e, σ, h, hne, hlin => absurd (by simp [termObligsσ]) hne
-  | _, _, .loc l', σ, h, hne, hlin => by
+  | _, _, .var x, σ, h, hne, hlin, _ => trivial
+  | _, _, .unit, σ, h, hne, hlin, _ => trivial
+  | _, _, .algPass, σ, h, hne, hlin, _ => trivial
+  | _, _, .algAct, σ, h, hne, hlin, _ => trivial
+  | _, _, .contP _, σ, h, hne, hlin, _ => trivial
+  | _, _, .contD _, σ, h, hne, hlin, _ => trivial
+  | _, _, .capture, σ, h, hne, hlin, _ => trivial
+  | _, _, .allocLin _, σ, h, hne, hlin, _ => trivial
+  /- A recursive-closure *body* is typed at runtime bound `0` and therefore contains no
+     location literal at all, so it is fresh in *every* store — including the one in which
+     `l` has just been consumed.  This is the only term position where `NoConsumedLoc`
+     descends but `termObligsσ` does not, so it is the only place where `hne` is silent. -/
+  | _, _, .recLam e, σ, h, hne, hlin, hrec => noConsumedLoc_of_noLoc e hrec
+  | _, _, .loc l', σ, h, hne, hlin, _ => by
       by_cases hnl : l' = l
-      · rw [hnl] at hne ⊢
+      · rw [hnl] at hne
         have hm : l ∈ termObligsσ S σ (.loc l) := by simp [termObligsσ, locOblig, hlin]
         exact absurd hm hne
       · exact locFresh_storeConsumeLinear_ne hnl h
-  | _, _, .lam e, σ, h, hne, hlin =>
-      noConsumedLoc_consume e (liftOblig σ) h hne hlin
-  | _, _, .pair v1 v2, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v1 σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
-        noConsumedLoc_consume v2 σ h.2 (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .inl v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .inr v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .roll v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .val v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .app v1 v2, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v1 σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
-        noConsumedLoc_consume v2 σ h.2 (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .letReg e1 e2, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume e1 σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
+  | _, _, .lam e, σ, h, hne, hlin, hrec =>
+      noConsumedLoc_consume e (liftOblig σ) h hne hlin hrec
+  | _, _, .pair v1 v2, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.pair v1 v2) := hne
+      rw [show termObligsσ S σ (.pair v1 v2) =
+          termObligsσ S σ v1 ++ termObligsσ S σ v2 from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v1 σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
+        noConsumedLoc_consume v2 σ h.2
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .inl v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .inr v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .roll v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .val v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .app v1 v2, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.app v1 v2) := hne
+      rw [show termObligsσ S σ (.app v1 v2) =
+          termObligsσ S σ v1 ++ termObligsσ S σ v2 from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v1 σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
+        noConsumedLoc_consume v2 σ h.2
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .letReg e1 e2, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.letReg e1 e2) := hne
+      rw [show termObligsσ S σ (.letReg e1 e2) =
+          termObligsσ S σ e1 ++ termObligsσ S (liftOblig σ) e2 from rfl] at hne'
+      exact ⟨noConsumedLoc_consume e1 σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
         noConsumedLoc_consume e2 (liftOblig σ) h.2
-          (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .split v e, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .split v e, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.split v e) := hne
+      rw [show termObligsσ S σ (.split v e) =
+          termObligsσ S σ v ++ termObligsσ S (liftOblig (liftOblig σ)) e from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
         noConsumedLoc_consume e (liftOblig (liftOblig σ)) h.2
-          (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .case v e1 e2, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .case v e1 e2, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.case v e1 e2) := hne
+      rw [show termObligsσ S σ (.case v e1 e2) =
+          (termObligsσ S σ v ++ termObligsσ S (liftOblig σ) e1)
+            ++ termObligsσ S (liftOblig σ) e2 from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v σ h.1
+          (fun hm => hne' (List.mem_append_left _
+            (List.mem_append_left _ hm))) hlin hrec.1,
         noConsumedLoc_consume e1 (liftOblig σ) h.2.1
-          (fun hm => hne (List.mem_append_right (List.mem_append_left _ hm))) hlin,
+          (fun hm => hne' (List.mem_append_left _
+            (List.mem_append_right _ hm))) hlin hrec.2.1,
         noConsumedLoc_consume e2 (liftOblig σ) h.2.2
-          (fun hm => hne (List.mem_append_right (List.mem_append_right _ hm))) hlin⟩
-  | _, _, .unroll v e, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2.2⟩
+  | _, _, .unroll v e, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.unroll v e) := hne
+      rw [show termObligsσ S σ (.unroll v e) =
+          termObligsσ S σ v ++ termObligsσ S (liftOblig σ) e from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
         noConsumedLoc_consume e (liftOblig σ) h.2
-          (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .fix v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .absurd v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .borReg x e, σ, h, hne, hlin =>
-      noConsumedLoc_consume e (liftOblig σ) h (fun hm => hne (List.mem_append_right _ hm)) hlin
-  | _, _, .refNew _ v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .get v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .replace v1 v2, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v1 σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
-        noConsumedLoc_consume v2 σ h.2 (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .projRef _ v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
-  | _, _, .withAlgPass v e, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .fix v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .absurd v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .borReg x e, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.borReg x e) := hne
+      rw [show termObligsσ S σ (.borReg x e) =
+          σ x ++ termObligsσ S (liftOblig σ) e from rfl] at hne'
+      exact noConsumedLoc_consume e (liftOblig σ) h
+        (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec
+  | _, _, .refNew _ v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .get v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .replace v1 v2, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.replace v1 v2) := hne
+      rw [show termObligsσ S σ (.replace v1 v2) =
+          termObligsσ S σ v1 ++ termObligsσ S σ v2 from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v1 σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
+        noConsumedLoc_consume v2 σ h.2
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .projRef _ v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
+  | _, _, .withAlgPass v e, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.withAlgPass v e) := hne
+      rw [show termObligsσ S σ (.withAlgPass v e) =
+          termObligsσ S σ v ++ termObligsσ S (liftOblig σ) e from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
         noConsumedLoc_consume e (liftOblig σ) h.2
-          (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .withAlgAct v e, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume v σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .withAlgAct v e, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.withAlgAct v e) := hne
+      rw [show termObligsσ S σ (.withAlgAct v e) =
+          termObligsσ S σ v ++ termObligsσ S (liftOblig σ) e from rfl] at hne'
+      exact ⟨noConsumedLoc_consume v σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
         noConsumedLoc_consume e (liftOblig σ) h.2
-          (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .resume vK _ v, σ, h, hne, hlin =>
-      ⟨noConsumedLoc_consume vK σ h.1 (fun hm => hne (List.mem_append_left _ hm)) hlin,
-        noConsumedLoc_consume v σ h.2 (fun hm => hne (List.mem_append_right _ hm)) hlin⟩
-  | _, _, .consumeLin v, σ, h, hne, hlin => noConsumedLoc_consume v σ h hne hlin
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .resume vK _ v, σ, h, hne, hlin, hrec => by
+      have hne' : l ∉ termObligsσ S σ (.resume vK _ v) := hne
+      rw [show termObligsσ S σ (.resume vK _ v) =
+          termObligsσ S σ vK ++ termObligsσ S σ v from rfl] at hne'
+      exact ⟨noConsumedLoc_consume vK σ h.1
+          (fun hm => hne' (List.mem_append_left _ hm)) hlin hrec.1,
+        noConsumedLoc_consume v σ h.2
+          (fun hm => hne' (List.mem_append_right _ hm)) hlin hrec.2⟩
+  | _, _, .consumeLin v, σ, h, hne, hlin, hrec => noConsumedLoc_consume v σ h hne hlin hrec
 
 /-- The full stack freshness under `storeConsumeLinear`, given that the consumed location is
     linear and accounted for exactly once in the control expression (so `Nodup` forbids it
-    from occurring in any suspended frame body). -/
+    from occurring in any suspended frame body).  The `StackRecLamNoLoc` premise supplies the
+    one fact the obligation lists cannot: recursive-closure bodies contain no location at all
+    (`Proofs.StackRecLamNoLoc_of_stackTyping`). -/
 theorem stackNoConsumedLoc_storeConsumeLinear {S : Store} {l : Loc} :
     ∀ (F : List Frame),
       StackNoConsumedLoc S F →
       List.Nodup (exprObligs S (n := 0) (.consumeLin (.loc l)) ++ stackObligs S F) →
       l ∈ exprObligs S (n := 0) (.consumeLin (.loc l)) →
       locLin S l = true →
+      StackRecLamNoLoc F →
       StackNoConsumedLoc (storeConsumeLinear S l) F
-  | [], hns, hnd, hm, hl => trivial
-  | .letCont e2 :: F, hns, hnd, hm, hl => by
-      have hE : l ∉ exprObligs S e2 := fun h =>
-        (List.nodup_append.mp hnd).2.2 l hm (List.mem_append_left _ h)
+  | [], hns, hnd, hm, hl, _ => trivial
+  | .letCont e2 :: F, hns, hnd, hm, hl, hrec => by
+      have hE : l ∉ exprObligs S e2 := by
+        intro hmem
+        exact (List.nodup_append.mp hnd).2.2 l hm l
+          (List.mem_append_left _ hmem) rfl
       have hnd' :
           List.Nodup (exprObligs S (n := 0) (.consumeLin (.loc l)) ++ stackObligs S F) := by
-        obtain ⟨ha, hb, hc⟩ := List.nodup_append.mp hnd
-        obtain ⟨_, hnf, _⟩ := List.nodup_append.mp hb
+        obtain ⟨h1, h2, h3⟩ := List.nodup_append.mp hnd
+        obtain ⟨_, h2c, _⟩ := List.nodup_append.mp h2
         exact List.nodup_append.mpr
-          ⟨ha, hnf, fun a hin htail => hc a hin (List.mem_append_right _ htail)⟩
-      exact ⟨noConsumedLoc_consume e2 (fun _ => []) hns.1 hE hl,
-        stackNoConsumedLoc_storeConsumeLinear F hns.2 hnd' hm hl⟩
-  | .letMark i :: F, hns, hnd, hm, hl =>
-      stackNoConsumedLoc_storeConsumeLinear F hns hnd hm hl
-  | .prompt p :: F, hns, hnd, hm, hl =>
-      stackNoConsumedLoc_storeConsumeLinear F hns hnd hm hl
+          ⟨h1, h2c, fun x hx y hy => h3 x hx y (List.mem_append_right _ hy)⟩
+      exact ⟨noConsumedLoc_consume e2 (fun _ => []) hns.1 hE hl hrec.1,
+        stackNoConsumedLoc_storeConsumeLinear F hns.2 hnd' hm hl hrec.2⟩
+  | .letMark i :: F, hns, hnd, hm, hl, hrec =>
+      stackNoConsumedLoc_storeConsumeLinear F hns hnd hm hl hrec
+  | .prompt p :: F, hns, hnd, hm, hl, hrec =>
+      stackNoConsumedLoc_storeConsumeLinear F hns hnd hm hl hrec
 
 /-- Lifting a pointwise-nil obligation assignment stays pointwise-nil. -/
 private theorem liftOblig_nilS {n : Nat} {σ : Fin n → List Loc}
@@ -2611,7 +2680,7 @@ theorem step_replaceOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {b
     (hacc : LinAccounting S (locOblig S l ++ (valObligs S vNew ++ stackObligs S F)))
     (hcvNew : CoverAll S vNew) (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
     (hcont : ContAccounting (.replace (.loc l) vNew) F K)
-    (hnc : NoConsumedLoc S (.replace (.loc l) vNew)) (hns : StackNoConsumedLoc S F) :
+    (_hnc : NoConsumedLoc S (.replace (.loc l) vNew)) (hns : StackNoConsumedLoc S F) :
     ConfigTypingLinCov (.running (.val w) F (storeUpdate S l vNew) K) b := by
   have hml : a.modality.lower = .l0 := by
     cases hv1 with
@@ -3178,7 +3247,7 @@ theorem step_getOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bound
     (hacc : LinAccounting S (exprObligs S (n := 0) (.get (.loc l)) ++ stackObligs S F))
     (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
     (hcont : ContAccounting (.get (.loc l)) F K)
-    (hnc : NoConsumedLoc S (n := 0) (.get (.loc l))) (hns : StackNoConsumedLoc S F) :
+    (_hnc : NoConsumedLoc S (n := 0) (.get (.loc l))) (hns : StackNoConsumedLoc S F) :
     ConfigTypingLinCov (.running (.val v) F S K) b := by
   cases hrt with
   | rGet hv =>
@@ -3223,7 +3292,7 @@ theorem step_projRefFst_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {
     (hacc : LinAccounting S (exprObligs S (n := 0) (.projRef true (.loc l)) ++ stackObligs S F))
     (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
     (hcont : ContAccounting (.projRef true (.loc l)) F K)
-    (hnc : NoConsumedLoc S (n := 0) (.projRef true (.loc l)))
+    (_hnc : NoConsumedLoc S (n := 0) (.projRef true (.loc l)))
     (hns : StackNoConsumedLoc S F) :
     ConfigTypingLinCov (.running (.val v1) F S K) b := by
   cases hrt with
@@ -3273,7 +3342,7 @@ theorem step_projRefSnd_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {
     (hacc : LinAccounting S (exprObligs S (n := 0) (.projRef false (.loc l)) ++ stackObligs S F))
     (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
     (hcont : ContAccounting (.projRef false (.loc l)) F K)
-    (hnc : NoConsumedLoc S (n := 0) (.projRef false (.loc l)))
+    (_hnc : NoConsumedLoc S (n := 0) (.projRef false (.loc l)))
     (hns : StackNoConsumedLoc S F) :
     ConfigTypingLinCov (.running (.val v2) F S K) b := by
   cases hrt with
@@ -3944,6 +4013,7 @@ theorem step_consumeLinOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell}
             simp [exprObligs, termObligsσ, locOblig, hlin]
           have hns' : StackNoConsumedLoc (storeConsumeLinear S l) F :=
             stackNoConsumedLoc_storeConsumeLinear F hns hacc.1 hmem hlin
+              (StackRecLamNoLoc_of_stackTyping hstack hle)
           refine ConfigTypingLinCov.mk (ST := ST) (bound := bound) (a := .unit) (b := b)
             hle hact (storeOk_storeConsumeLinear hstore l) (storeLin_consume hsl l)
             (storeUnlocked_consumeLinear hsu l) (.rVal .rUnit) hstack ?_ trivial ?_ ?_ ?_ ?_
@@ -3963,15 +4033,52 @@ theorem step_consumeLinDangled_lin_cov {ST : StoreTy} {S : Store} {bound : Nat} 
     {l : Loc} (hstore : StoreOk ST S)
     [ContTableOk K]
     (hrt : RTyping ST bound RCtx.empty (.consumeLin (.loc l)) a)
-    (hlook : S[l.regId]? = none) : ConfigTypingLinCov (.trapped .dangled) b := by
+    (hlook : S[l.regId]? = none ∨ S[l.regId]? = some RegionState.freed ∨
+      ∃ cells, S[l.regId]? = some (RegionState.active cells) ∧ cells[l.cellId]? = none) :
+    ConfigTypingLinCov (.trapped .dangled) b := by
   exfalso
   cases hrt with
   | rConsumeLin hv =>
       cases hv with
       | rLinLoc hlt hst hcell =>
-          obtain ⟨cells, hs, -⟩ := storeOk_store_active hstore hst
-          rw [hlook] at hs
-          cases hs
+          obtain ⟨cells, hs, hlen⟩ := storeOk_store_active hstore hst
+          rcases hlook with hl | hl | ⟨cells', hl, hnone⟩
+          · rw [hl] at hs; cases hs
+          · rw [hl] at hs; cases hs
+          · exfalso
+            obtain ⟨hlen2, -⟩ : cells'.length = _ ∧ _ := by
+              have hcl := hstore.2 l.regId
+              rw [hst, hl] at hcl
+              exact hcl
+            have hpos : l.cellId < cells'.length := by
+              rw [hlen2]
+              exact list_getElem?_some_lt hcell
+            obtain ⟨cell', hcell'⟩ := list_exists_getElem?_of_lt hpos
+            rw [hnone] at hcell'
+            cases hcell'
+
+/-- `Step.consumeLinConsumed` is excluded by the freshness invariant `NoConsumedLoc`: the
+    capability's own typing names the linear cell, and `StoreLin` makes that cell `l1`, so
+    `LocFresh` forces it to be unconsumed. -/
+theorem step_consumeLinConsumed_lin_cov {ST : StoreTy} {S : Store} {bound : Nat} {a b : RTy}
+    {l : Loc} {cells : List RCell} {c : RCell} (hsl : StoreLin ST S)
+    [ContTableOk K]
+    (hrt : RTyping ST bound RCtx.empty (.consumeLin (.loc l)) a)
+    (hnc : NoConsumedLoc S (n := 0) (.consumeLin (.loc l)))
+    (hlook : S[l.regId]? = some (RegionState.active cells))
+    (hcell : cells[l.cellId]? = some c)
+    (_hlock : c.locked = false) (hcons : c.consumed = true) :
+    ConfigTypingLinCov (.trapped .reentered) b := by
+  exfalso
+  cases hrt with
+  | rConsumeLin hv =>
+      cases hv with
+      | rLinLoc hlt hst hcellT =>
+          have hmod : c.mod.lower = Lower.l1 :=
+            (hsl.2 l.regId l.cellId _ (.linRes l.regId) _ _ hst hcellT hlook hcell).1 rfl
+          have hfresh : c.consumed = false := hnc cells c hlook hcell hmod
+          rw [hfresh] at hcons
+          cases hcons
 
 /-- `Step.consumeLinLeaked` is excluded by `StoreUnlocked`. -/
 theorem step_consumeLinLeaked_lin_cov {ST : StoreTy} {S : Store} {bound : Nat} {a b : RTy}
@@ -3999,7 +4106,7 @@ theorem step_allocLinOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {
     (hacc : LinAccounting S (exprObligs S (n := 0) (.allocLin r) ++ stackObligs S F))
     (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
     (hcont : ContAccounting (.allocLin r) F K)
-    (hnc : NoConsumedLoc S (n := 0) (.allocLin r)) (hns : StackNoConsumedLoc S F) :
+    (_hnc : NoConsumedLoc S (n := 0) (.allocLin r)) (hns : StackNoConsumedLoc S F) :
     ConfigTypingLinCov (.running (.val (.loc ⟨r, cells.length⟩)) F (storeAllocLinear S r) K) b := by
   cases hrt with
   | rAllocLin hrlt hst =>
@@ -4016,7 +4123,7 @@ theorem step_allocLinOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {
         exact list_getElem?_append_singleton_self tys (.linRes r)
       have haccS : LinAccounting S (stackObligs S F) := hacc
       have hnc' : NoConsumedLoc (storeAllocLinear S r) (.val (.loc ⟨r, cells.length⟩)) :=
-        noConsumedLoc_storeAllocLinear (locFresh_freshCell hs)
+        (noConsumedLoc_storeAllocLinear (noConsumedLoc_val_loc (n := 0) (locFresh_freshCell hs)))
       have hns' : StackNoConsumedLoc (storeAllocLinear S r) F :=
         stackNoConsumedLoc_mono (fun t ht => noConsumedLoc_storeAllocLinear ht) hns
       refine ConfigTypingLinCov.mk (ST := storeTyAppendCell ST r (.linRes r))
@@ -4046,14 +4153,18 @@ theorem step_allocLinOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {
 theorem step_allocLinDangled_lin_cov {ST : StoreTy} {S : Store} {bound : Nat} {a b : RTy}
     {r : Nat} (hstore : StoreOk ST S)
     [ContTableOk K]
-    (hrt : RTyping ST bound RCtx.empty (.allocLin r) a) (hlook : S[r]? = none) :
+    (hrt : RTyping ST bound RCtx.empty (.allocLin r) a)
+    (hlook : S[r]? = some RegionState.freed ∨ S[r]? = none) :
     ConfigTypingLinCov (.trapped .dangled) b := by
   exfalso
   cases hrt with
   | rAllocLin hrlt hst =>
       have hty := hstore.2 r
-      rw [hlook, hst] at hty
-      exact hty
+      rcases hlook with hl | hl
+      · rw [hl, hst] at hty
+        exact hty
+      · rw [hl, hst] at hty
+        exact hty
 
 
 /-! ### 11.15b Mutable-reference allocation (`refNew`) and recursive fixed points (`fix`)
@@ -4495,34 +4606,34 @@ theorem storeCoverAll_alloc_l0 {S : Store} {r : Nat} {cells : List RCell} {v : E
     typing grows by one cell type in region `0`, and the resulting location is typed by
     `rLoc` at `.ref 0 a`. -/
 theorem step_refNewOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bound : Nat}
-    {a b : RTy} {F : List Frame} {v : EVal 0} {cells : List RCell}
+    {a b : RTy} {F : List Frame} {r : Nat} {v : EVal 0} {cells : List RCell}
     [ContTableOk K]
     (hle : bound ≤ ST.length) (hact : ActiveBelow bound ST)
     (hstore : StoreOk ST S) (hsl : StoreLin ST S) (hsu : StoreUnlocked S)
-    (hrt : RTyping ST bound RCtx.empty (.refNew 0 v) (.ref 0 a))
-    (hstack : StackTyping ST bound F (.ref 0 a) b)
-    (hs : S[0]? = some (.active cells))
-    (hacc : LinAccounting S (exprObligs S (n := 0) (.refNew 0 v) ++ stackObligs S F))
-    (hcv : CoverAll S (.refNew 0 v))
+    (hrt : RTyping ST bound RCtx.empty (.refNew r v) (.ref r a))
+    (hstack : StackTyping ST bound F (.ref r a) b)
+    (hs : S[r]? = some (.active cells))
+    (hacc : LinAccounting S (exprObligs S (n := 0) (.refNew r v) ++ stackObligs S F))
+    (hcv : CoverAll S (.refNew r v))
     (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
-    (hcont : ContAccounting (.refNew 0 v) F K)
-    (hnc : NoConsumedLoc S (.refNew 0 v)) (hns : StackNoConsumedLoc S F) :
-    ConfigTypingLinCov (.running (.val (.loc ⟨0, cells.length⟩)) F (storeAllocRef S 0 v) K)
+    (hcont : ContAccounting (.refNew r v) F K)
+    (_hnc : NoConsumedLoc S (.refNew r v)) (hns : StackNoConsumedLoc S F) :
+    ConfigTypingLinCov (.running (.val (.loc ⟨r, cells.length⟩)) F (storeAllocRef S r v) K)
       b := by
   cases hrt with
   | rRefNew hrlt hst hal0 hawf hv =>
       rename_i tys
       have hlen : cells.length = tys.length := by
-        have hty := hstore.2 0
+        have hty := hstore.2 r
         simp only [hst, hs] at hty
         exact hty.1
-      have hST' : (storeTyAppendCell ST 0 a)[0]? = some (.active (tys ++ [a])) :=
+      have hST' : (storeTyAppendCell ST r a)[r]? = some (.active (tys ++ [a])) :=
         storeTyAppendCell_getElem?_self hst
       have hcell' : (tys ++ [a])[cells.length]? = some a := by
         rw [hlen]
         exact list_getElem?_append_singleton_self tys a
-      have hval : RTyping (storeTyAppendCell ST 0 a) bound RCtx.empty
-          (.loc ⟨0, cells.length⟩) (.ref 0 a) :=
+      have hval : RTyping (storeTyAppendCell ST r a) bound RCtx.empty
+          (.loc ⟨r, cells.length⟩) (.ref r a) :=
         .rLoc hrlt hST' hcell' hal0 hawf
       have haccS : LinAccounting S (stackObligs S F) := by
         have hval0 : valObligs S v = [] :=
@@ -4530,29 +4641,30 @@ theorem step_refNewOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bo
         have h : LinAccounting S (valObligs S v ++ stackObligs S F) := hacc
         rw [hval0, List.nil_append] at h
         exact h
-      have hacc' : LinAccounting (storeAllocRef S 0 v) (stackObligs S F) :=
+      have hacc' : LinAccounting (storeAllocRef S r v) (stackObligs S F) :=
         linAccounting_alloc_l0 haccS hs
-      have hself : exprObligs (storeAllocRef S 0 v) (n := 0)
-          (.val (.loc ⟨0, cells.length⟩)) = [] := by
-        show locOblig (storeAllocRef S 0 v) ⟨0, cells.length⟩ = []
+      have hself : exprObligs (storeAllocRef S r v) (n := 0)
+          (.val (.loc ⟨r, cells.length⟩)) = [] := by
+        show locOblig (storeAllocRef S r v) ⟨r, cells.length⟩ = []
         unfold locOblig
         rw [locLin_storeAllocRef_self hs]
-      have hnc1 : NoConsumedLoc S (.loc ⟨0, cells.length⟩) := locFresh_freshCell hs
-      have hnc' : NoConsumedLoc (storeAllocRef S 0 v) (.val (.loc ⟨0, cells.length⟩)) :=
+      have hnc1 : NoConsumedLoc S (n := 0) (.val (.loc ⟨r, cells.length⟩)) :=
+        noConsumedLoc_val_loc (n := 0) (locFresh_freshCell hs)
+      have hnc' : NoConsumedLoc (storeAllocRef S r v) (.val (.loc ⟨r, cells.length⟩)) :=
         noConsumedLoc_storeAllocRef hnc1
-      have hns' : StackNoConsumedLoc (storeAllocRef S 0 v) F :=
+      have hns' : StackNoConsumedLoc (storeAllocRef S r v) F :=
         stackNoConsumedLoc_mono (fun t ht => noConsumedLoc_storeAllocRef ht) hns
-      refine ConfigTypingLinCov.mk (ST := storeTyAppendCell ST 0 a)
-        (bound := bound) (a := .ref 0 a) (b := b) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_ ?_ ?_
+      refine ConfigTypingLinCov.mk (ST := storeTyAppendCell ST r a)
+        (bound := bound) (a := .ref r a) (b := b) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ trivial ?_ ?_ ?_ ?_ ?_
       · rw [storeTyAppendCell_length]; exact hle
       · exact activeBelow_appendCell hact
       · exact storeOk_alloc_l0 hstore hst hs hlen hawf hal0
           (rtyping_val_strengthen hv (Nat.succ_le_of_lt hrlt) hawf rfl)
       · exact storeLin_alloc_l0 hsl hst hs hlen hal0
-      · exact storeUnlocked_alloc_l0 hsu 0 v
+      · exact storeUnlocked_alloc_l0 hsu r v
       · exact .rVal hval
       · exact stackTyping_cells_mono
-          (stCellsLeBelow_of_cellsLe (stCellsLe_appendCell ST 0 a) hle)
+          (stCellsLeBelow_of_cellsLe (stCellsLe_appendCell ST r a) hle)
           (by rw [storeTyAppendCell_length]) hstack
       · rw [hself, List.nil_append, stackObligs_storeAllocRef hs]
         exact hacc'
@@ -4567,19 +4679,25 @@ theorem step_refNewOk_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bo
             omega)
           (fun k => rfl)
 
-/-- `Step.refNewDangled` is excluded by `StoreOk`: `rRefNew` names region `0` as active in the
-    store typing, so the runtime store cannot have freed it. -/
+/-- `Step.refNewDangled` is excluded by `StoreOk`: `rRefNew` names its region `r` as active in
+    the store typing, so the runtime store cannot have freed it (nor lost it). -/
 theorem step_refNewDangled_lin_cov {ST : StoreTy} {S : Store} {bound : Nat} {a b : RTy}
+    {r : Nat} {v : EVal 0}
     [ContTableOk K]
     (hstore : StoreOk ST S)
-    (hrt : RTyping ST bound RCtx.empty (.refNew 0 v) a) (hlook : S[0]? = some .freed) :
+    (hrt : RTyping ST bound RCtx.empty (.refNew r v) a)
+    (hlook : S[r]? = some RegionState.freed ∨ S[r]? = none) :
     ConfigTypingLinCov (.trapped .dangled) b := by
   exfalso
   cases hrt with
   | rRefNew hrlt hst hal0 hawf hv =>
-      have hty := hstore.2 0
-      rw [hlook, hst] at hty
-      exact hty
+      rename_i tys
+      have hty := hstore.2 r
+      rcases hlook with hl | hl
+      · rw [hl, hst] at hty
+        exact hty
+      · rw [hl, hst] at hty
+        exact hty
 
 /-- `Step.fixBeta` for the covered configuration typing.  The unfolding replaces the recursion
     variable by the recursive closure `recLam e`, which owns exactly the obligations of the
@@ -4629,6 +4747,310 @@ theorem step_fixBeta_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bou
           · exact noConsumedLoc_subst0 hnc hnc
           · exact hns
 
+/-- **`Step.fixRecBeta`**: unfolding `fix (recLam e)` into a `letReg` whose body re-enters the
+    fixed point.  The recursive closure owns no obligation (`valObligs (.recLam e) = []`) and
+    its body is typed at runtime bound `0`, so it contains no location literal
+    (`exprObligs_nil_of_noLoc`) and no continuation handle (`contOcc_typing_zero`); every
+    configuration invariant is therefore carried across untouched. -/
+theorem step_fixRecBeta_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bound : Nat}
+    {a b : RTy} {F : List Frame} {e : EExpr 1}
+    [ContTableOk K]
+    (hle : bound ≤ ST.length) (hact : ActiveBelow bound ST)
+    (hstore : StoreOk ST S) (hsl : StoreLin ST S) (hsu : StoreUnlocked S)
+    (hrt : RTyping ST bound RCtx.empty (.fix (.recLam e)) a)
+    (hstack : StackTyping ST bound F a b)
+    (hacc : LinAccounting S (exprObligs S (.fix (.recLam e)) ++ stackObligs S F))
+    (hcv : CoverAll S (.fix (.recLam e)))
+    (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
+    (hcont : ContAccounting (.fix (.recLam e)) F K)
+    (hnc : NoConsumedLoc S (.fix (.recLam e))) (hns : StackNoConsumedLoc S F) :
+    ConfigTypingLinCov (.running (.letReg (subst0 (.recLam e) e) (.fix (.var 0))) F S K) b := by
+  cases hrt with
+  | rFix hrecOk hv =>
+      cases hv with
+      | rRecLam hwf hwf0 _ hbody hok =>
+          have hrec' : RTyping ST bound RCtx.empty (.recLam e) (.arrow 0 a a) :=
+            .rRecLam hwf hwf0 rfl hbody hok
+          have hA : RTyping ST bound RCtx.empty (subst0 (.recLam e) e) (.arrow 0 a a) :=
+            rtyping_subst0 (rtyping_weaken_bound hbody (Nat.zero_le bound)) rctx_extend_zero hrec'
+          have hawf0 : a.wf 0 := by
+            have := hwf0
+            simpa [RTy.wf, RTy.wfB, Bool.and_eq_true] using this
+          have hawfb : a.wf bound := rty_wf_mono (Nat.zero_le bound) hawf0
+          have hbody2 : RTyping ST bound (RCtx.extend (.arrow 0 a a) RCtx.empty)
+              (.fix (.var 0)) a :=
+            .rFix hrecOk (.rVar rctx_extend_zero hwf)
+          have hbinder : BinderOK (.arrow 0 a a) (.fix (.var 0)) := binderOK_l0 (n := 0) _ rfl
+          have hnoe : exprObligs S e = [] := by
+            refine exprObligs_nil_of_noLoc (t := e) ?_
+            exact noLoc_of_rtyping_zero hbody rfl
+          have hperm : List.Perm (exprObligs S (subst0 (.recLam e) e))
+              (valObligs S (.recLam e) ++ exprObligs S e) :=
+            lin_subst0_perm hstore hsl (.recLam e) e hrec' hok
+          have hAnil : exprObligs S (subst0 (.recLam e) e) = [] := by
+            have hlen := hperm.length_eq
+            rw [show valObligs S (.recLam e) = ([] : List Loc) from rfl, hnoe,
+              List.nil_append] at hlen
+            exact List.eq_nil_of_length_eq_zero hlen
+          have hself : exprObligs S (.letReg (subst0 (.recLam e) e) (.fix (.var 0)))
+              = exprObligs S (subst0 (.recLam e) e) := by
+            simp [exprObligs, termObligsσ, liftOblig]
+          refine ConfigTypingLinCov.mk hle hact hstore hsl hsu
+            (.rLetReg hA hwf hawfb hbody2 hbinder) hstack ?_ ?_ hstk hstc ?_ hns ?_
+          · rw [hself, hAnil, List.nil_append]
+            have h := hacc
+            rw [show exprObligs S (.fix (.recLam e)) = valObligs S (.recLam e) from rfl,
+              show valObligs S (.recLam e) = ([] : List Loc) from rfl,
+              List.nil_append] at h
+            exact h
+          · exact ⟨coverAll_subst0 (.recLam e) e hcv hcv, trivial⟩
+          · exact ⟨noConsumedLoc_subst0 hnc hnc, trivial⟩
+          · refine ContAccounting.of_le hcont (fun k => ?_) (fun k => rfl)
+            have hz : contOcc k (subst0 (.recLam e) e) = 0 := by
+              rw [contOcc_subst0_eq_zero (e := e) (v := .recLam e) (k := k) (by rfl)]
+              exact contOcc_typing_zero k hbody rfl
+            have hdst : contOcc k
+                (.letReg (subst0 (.recLam e) e) (.fix (.var (0 : Fin 1)))) = 0 := by
+              show contOcc k (subst0 (.recLam e) e)
+                  + contOcc k (.fix (.var (0 : Fin 1))) = 0
+              rw [hz]
+              rfl
+            have hsrc2 : contOcc k (.fix (.recLam e)) = 0 := rfl
+            simp only [contOccCfg, hdst, hsrc2]
+            omega
+
+/-- `CoverAll` is stable under arbitrary variable renaming.  (The `.case` obligation-flow
+    clauses are re-indexed through `termObligsσ_ren` and the fact that `liftOblig` commutes
+    with `liftRen`.) -/
+theorem coverAll_ren {S : Store} :
+    ∀ {n m : Nat} (ρ : Fin n → Fin m) {s : TermSort} (t : ETerm s n),
+      CoverAll S t → CoverAll S (renETerm ρ t)
+  | _, _, _, _, .var _ => fun _ => trivial
+  | _, _, _, _, .unit => fun _ => trivial
+  | _, _, _, _, .loc _ => fun _ => trivial
+  | _, _, _, _, .algPass => fun _ => trivial
+  | _, _, _, _, .algAct => fun _ => trivial
+  | _, _, _, _, .contP _ => fun _ => trivial
+  | _, _, _, _, .contD _ => fun _ => trivial
+  | _, _, _, _, .capture => fun _ => trivial
+  | _, _, _, _, .allocLin _ => fun _ => trivial
+  | _, _, ρ, _, .lam e => fun h => coverAll_ren (liftRen ρ) e h
+  | _, _, ρ, _, .recLam e => fun h => coverAll_ren (liftRen ρ) e h
+  | _, _, ρ, _, .borReg _ e => fun h => coverAll_ren (liftRen ρ) e h
+  | _, _, ρ, _, .pair v1 v2 => fun h => ⟨coverAll_ren ρ v1 h.1, coverAll_ren ρ v2 h.2⟩
+  | _, _, ρ, _, .app v1 v2 => fun h => ⟨coverAll_ren ρ v1 h.1, coverAll_ren ρ v2 h.2⟩
+  | _, _, ρ, _, .replace v1 v2 => fun h => ⟨coverAll_ren ρ v1 h.1, coverAll_ren ρ v2 h.2⟩
+  | _, _, ρ, _, .letReg e1 e2 => fun h =>
+      ⟨coverAll_ren ρ e1 h.1, coverAll_ren (liftRen ρ) e2 h.2⟩
+  | _, _, ρ, _, .split v e => fun h =>
+      ⟨coverAll_ren ρ v h.1, coverAll_ren (liftRen (liftRen ρ)) e h.2⟩
+  | _, _, ρ, _, .unroll v e => fun h =>
+      ⟨coverAll_ren ρ v h.1, coverAll_ren (liftRen ρ) e h.2⟩
+  | _, _, ρ, _, .withAlgPass v e => fun h =>
+      ⟨coverAll_ren ρ v h.1, coverAll_ren (liftRen ρ) e h.2⟩
+  | _, _, ρ, _, .withAlgAct v e => fun h =>
+      ⟨coverAll_ren ρ v h.1, coverAll_ren (liftRen ρ) e h.2⟩
+  | _, _, ρ, _, .resume vK _ v => fun h =>
+      ⟨coverAll_ren ρ vK h.1, coverAll_ren ρ v h.2⟩
+  | _, _, ρ, _, .inl v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .inr v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .roll v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .val v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .fix v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .absurd v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .refNew _ v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .get v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .projRef _ v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .consumeLin v => fun h => coverAll_ren ρ v h
+  | _, _, ρ, _, .case v e1 e2 => fun h =>
+      ⟨coverAll_ren ρ v h.1,
+       coverAll_ren (liftRen ρ) e1 h.2.1,
+       coverAll_ren (liftRen ρ) e2 h.2.2.1,
+       fun S' σ' l hl => by
+         have hc : (fun x => liftOblig σ' (liftRen ρ x)) = liftOblig (fun y => σ' (ρ y)) := by
+           funext x
+           cases x using Fin.cases with
+           | zero => rfl
+           | succ k => rfl
+         rw [termObligsσ_ren (S := S') (liftRen ρ) (fun x => rfl) e1, hc] at hl
+         have hv' := h.2.2.2.1 S' (fun y => σ' (ρ y)) l hl
+         rw [termObligsσ_ren (S := S') ρ (fun x => rfl) v,
+           termObligsσ_ren (S := S') (liftRen ρ) (fun x => rfl) e2, hc]
+         exact hv',
+       fun S' σ' l hl => by
+         have hc : (fun x => liftOblig σ' (liftRen ρ x)) = liftOblig (fun y => σ' (ρ y)) := by
+           funext x
+           cases x using Fin.cases with
+           | zero => rfl
+           | succ k => rfl
+         rw [termObligsσ_ren (S := S') (liftRen ρ) (fun x => rfl) e2, hc] at hl
+         have hv' := h.2.2.2.2 S' (fun y => σ' (ρ y)) l hl
+         rw [termObligsσ_ren (S := S') ρ (fun x => rfl) v,
+           termObligsσ_ren (S := S') (liftRen ρ) (fun x => rfl) e1, hc]
+         exact hv'⟩
+
+/-- `NoConsumedLoc` is stable under arbitrary variable renaming (renaming never touches a
+    location literal). -/
+theorem noConsumedLoc_ren {S : Store} :
+    ∀ {n m : Nat} (ρ : Fin n → Fin m) {s : TermSort} (t : ETerm s n),
+      NoConsumedLoc S t → NoConsumedLoc S (renETerm ρ t)
+  | _, _, _, _, .var _ => fun _ => trivial
+  | _, _, _, _, .unit => fun _ => trivial
+  | _, _, _, _, .loc _ => fun h => h
+  | _, _, _, _, .algPass => fun _ => trivial
+  | _, _, _, _, .algAct => fun _ => trivial
+  | _, _, _, _, .contP _ => fun _ => trivial
+  | _, _, _, _, .contD _ => fun _ => trivial
+  | _, _, _, _, .capture => fun _ => trivial
+  | _, _, _, _, .allocLin _ => fun _ => trivial
+  | _, _, ρ, _, .lam e => fun h => noConsumedLoc_ren (liftRen ρ) e h
+  | _, _, ρ, _, .recLam e => fun h => noConsumedLoc_ren (liftRen ρ) e h
+  | _, _, ρ, _, .borReg _ e => fun h => noConsumedLoc_ren (liftRen ρ) e h
+  | _, _, ρ, _, .pair v1 v2 => fun h => ⟨noConsumedLoc_ren ρ v1 h.1, noConsumedLoc_ren ρ v2 h.2⟩
+  | _, _, ρ, _, .app v1 v2 => fun h => ⟨noConsumedLoc_ren ρ v1 h.1, noConsumedLoc_ren ρ v2 h.2⟩
+  | _, _, ρ, _, .replace v1 v2 => fun h =>
+      ⟨noConsumedLoc_ren ρ v1 h.1, noConsumedLoc_ren ρ v2 h.2⟩
+  | _, _, ρ, _, .letReg e1 e2 => fun h =>
+      ⟨noConsumedLoc_ren ρ e1 h.1, noConsumedLoc_ren (liftRen ρ) e2 h.2⟩
+  | _, _, ρ, _, .split v e => fun h =>
+      ⟨noConsumedLoc_ren ρ v h.1, noConsumedLoc_ren (liftRen (liftRen ρ)) e h.2⟩
+  | _, _, ρ, _, .unroll v e => fun h =>
+      ⟨noConsumedLoc_ren ρ v h.1, noConsumedLoc_ren (liftRen ρ) e h.2⟩
+  | _, _, ρ, _, .withAlgPass v e => fun h =>
+      ⟨noConsumedLoc_ren ρ v h.1, noConsumedLoc_ren (liftRen ρ) e h.2⟩
+  | _, _, ρ, _, .withAlgAct v e => fun h =>
+      ⟨noConsumedLoc_ren ρ v h.1, noConsumedLoc_ren (liftRen ρ) e h.2⟩
+  | _, _, ρ, _, .resume vK _ v => fun h =>
+      ⟨noConsumedLoc_ren ρ vK h.1, noConsumedLoc_ren ρ v h.2⟩
+  | _, _, ρ, _, .inl v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .inr v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .roll v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .val v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .fix v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .absurd v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .refNew _ v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .get v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .projRef _ v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .consumeLin v => fun h => noConsumedLoc_ren ρ v h
+  | _, _, ρ, _, .case v e1 e2 => fun h =>
+      ⟨noConsumedLoc_ren ρ v h.1, noConsumedLoc_ren (liftRen ρ) e1 h.2.1,
+       noConsumedLoc_ren (liftRen ρ) e2 h.2.2⟩
+
+/-- **`Step.appRecBeta`**: applying a recursive closure `recLam e` to `v` unfolds one step into
+    a `letReg` that binds the unfolded body and re-applies it to `v`.  The closure's body is
+    typed at runtime bound `0`, hence contains no location literal and no continuation handle;
+    `rRecLam` also forces the arrow's region to be `0` (from `a.wf 0`), so the `letReg` binder
+    is droppable and every invariant is carried across untouched. -/
+theorem step_appRecBeta_lin_cov {ST : StoreTy} {S : Store} {K : List ContCell} {bound : Nat}
+    {b c : RTy} {F : List Frame} {e : EExpr 1} {v : EVal 0}
+    [ContTableOk K]
+    (hle : bound ≤ ST.length) (hact : ActiveBelow bound ST)
+    (hstore : StoreOk ST S) (hsl : StoreLin ST S) (hsu : StoreUnlocked S)
+    (hrt : RTyping ST bound RCtx.empty (.app (.recLam e) v) c)
+    (hstack : StackTyping ST bound F c b)
+    (hacc : LinAccounting S (exprObligs S (.app (.recLam e) v) ++ stackObligs S F))
+    (hcv : CoverAll S (.app (.recLam e) v))
+    (hstk : StackCoverAll S F) (hstc : StoreCoverAll S)
+    (hcont : ContAccounting (.app (.recLam e) v) F K)
+    (hnc : NoConsumedLoc S (.app (.recLam e) v)) (hns : StackNoConsumedLoc S F) :
+    ConfigTypingLinCov (.running
+      (.letReg (subst0 (.recLam e) e) (.app (.var 0) (renETerm Fin.succ v))) F S K) b := by
+  obtain ⟨r, a0, hv1, hv2⟩ :
+      ∃ (r : Nat) (a0 : RTy),
+        RTyping ST bound RCtx.empty (.recLam e) (RTy.arrow r a0 c) ∧
+        RTyping ST bound RCtx.empty v a0 := by
+    cases hrt with
+    | rApp h1 h2 => exact ⟨_, _, h1, h2⟩
+  cases hv1 with
+  | rRecLam hwf hwf0 _ hbody hok =>
+      -- `rRecLam` requires the arrow type to be well formed at bound `0`, which forces its
+      -- region to be `0`; the `letReg` binder is then droppable (`l0`).
+      have hr0 : r = 0 := by
+        have h : (decide (r ≤ 0) && a0.wfB r && c.wfB r) = true := hwf0
+        rw [Bool.and_eq_true, Bool.and_eq_true] at h
+        have h1 : decide (r ≤ 0) = true := h.1.1
+        rw [decide_eq_true_eq] at h1
+        omega
+      subst hr0
+      have ha0wf0 : a0.wf 0 := by
+        have h : (decide (0 ≤ bound) && a0.wfB 0 && c.wfB 0) = true := hwf
+        rw [Bool.and_eq_true, Bool.and_eq_true] at h
+        exact h.1.2
+      have hcwf0 : c.wf 0 := by
+        have h : (decide (0 ≤ bound) && a0.wfB 0 && c.wfB 0) = true := hwf
+        rw [Bool.and_eq_true, Bool.and_eq_true] at h
+        exact h.2
+      have hrle : 0 ≤ bound := Nat.zero_le bound
+      have hcwf : c.wf bound := rty_wf_mono hrle hcwf0
+      have hrec' : RTyping ST bound RCtx.empty (.recLam e) (.arrow 0 a0 c) :=
+        .rRecLam hwf hwf0 rfl hbody hok
+      have hA : RTyping ST bound RCtx.empty (subst0 (.recLam e) e) (.arrow 0 a0 c) :=
+        rtyping_subst0 (rtyping_weaken_bound hbody (Nat.zero_le bound)) rctx_extend_zero hrec'
+      have hrv : RTyping ST bound (RCtx.extend (.arrow 0 a0 c) RCtx.empty)
+          (renETerm Fin.succ v) a0 :=
+        rtyping_ren (ST := ST) (bound := bound) (Γ := RCtx.empty) (Γ' := RCtx.extend (.arrow 0 a0 c) RCtx.empty) (a := a0)
+          Fin.succ hv2 (fun x => Fin.elim0 x)
+      have hB : RTyping ST bound (RCtx.extend (.arrow 0 a0 c) RCtx.empty)
+          (.app (.var 0) (renETerm Fin.succ v)) c :=
+        .rApp (.rVar rctx_extend_zero hwf) hrv
+      have hbinder : BinderOK (.arrow 0 a0 c) (.app (.var 0) (renETerm Fin.succ v)) :=
+        binderOK_l0 (n := 0) _ rfl
+      have hnoe : exprObligs S e = [] :=
+        exprObligs_nil_of_noLoc (noLoc_of_rtyping_zero hbody rfl)
+      have hperm : List.Perm (exprObligs S (subst0 (.recLam e) e))
+          (valObligs S (.recLam e) ++ exprObligs S e) :=
+        lin_subst0_perm hstore hsl (.recLam e) e hrec' hok
+      have hAnil : exprObligs S (subst0 (.recLam e) e) = [] := by
+        have hlen := hperm.length_eq
+        rw [show valObligs S (.recLam e) = ([] : List Loc) from rfl, hnoe,
+          List.nil_append] at hlen
+        exact List.eq_nil_of_length_eq_zero hlen
+      have hren : termObligsσ S (liftOblig (fun _ => ([] : List Loc)))
+          (renETerm Fin.succ v) = valObligs S v := by
+        rw [termObligsσ_ren (S := S) (Fin.succ) (fun x => rfl)]
+        have hnil : (fun x : Fin 0 => liftOblig (fun _ => ([] : List Loc)) (Fin.succ x))
+            = (fun _ : Fin 0 => ([] : List Loc)) := by
+          funext x
+          exact Fin.elim0 x
+        rw [hnil]
+        rfl
+      have hself : exprObligs S
+          (.letReg (subst0 (.recLam e) e) (.app (.var 0) (renETerm Fin.succ v)))
+          = exprObligs S (subst0 (.recLam e) e) ++ valObligs S v := by
+        simp [exprObligs, termObligsσ, liftOblig, hren]
+      have hsrc : exprObligs S (.app (.recLam e) v) = valObligs S v := by
+        simp [exprObligs, termObligsσ, valObligs]
+      have hncA : NoConsumedLoc S (subst0 (.recLam e) e) :=
+        noConsumedLoc_subst0 hnc.1 hnc.1
+      have hncV : NoConsumedLoc S (renETerm Fin.succ v) := noConsumedLoc_ren Fin.succ v hnc.2
+      have hcvA : CoverAll S (subst0 (.recLam e) e) :=
+        coverAll_subst0 (.recLam e) e hcv.1 hcv.1
+      have hcvV : CoverAll S (renETerm Fin.succ v) := coverAll_ren Fin.succ v hcv.2
+      refine ConfigTypingLinCov.mk hle hact hstore hsl hsu
+        (.rLetReg hA hwf hcwf hB hbinder) hstack ?_ ?_ hstk hstc ?_ hns ?_
+      · rw [hself, hAnil, List.nil_append]
+        rw [hsrc] at hacc
+        exact hacc
+      · exact ⟨hcvA, ⟨trivial, hcvV⟩⟩
+      · exact ⟨hncA, ⟨trivial, hncV⟩⟩
+      · refine ContAccounting.of_le hcont (fun k => ?_) (fun k => rfl)
+        have hz : contOcc k (subst0 (.recLam e) e) = 0 := by
+          rw [contOcc_subst0_eq_zero (e := e) (v := .recLam e) (k := k) (by rfl)]
+          exact contOcc_typing_zero k hbody rfl
+        have hfix : contOcc k (.app (.var (0 : Fin 1)) (renETerm Fin.succ v) : EExpr 1)
+            = contOcc k v := by
+          simp only [contOcc, contOcc_ren k Fin.succ v]
+          omega
+        have hdst : contOcc k
+            (.letReg (subst0 (.recLam e) e) (.app (.var (0 : Fin 1)) (renETerm Fin.succ v)))
+            = contOcc k v := by
+          show contOcc k (subst0 (.recLam e) e)
+              + contOcc k (.app (.var (0 : Fin 1)) (renETerm Fin.succ v)) = contOcc k v
+          rw [hz, hfix, Nat.zero_add]
+        have hsrc2 : contOcc k (.app (.recLam e) v) = contOcc k v := by simp [contOcc]
+        simp only [contOccCfg, hdst, hsrc2]
+        omega
+
 /-! ### 11.15 Single-step preservation, multi-step preservation and type safety -/
 
 /-- **Single-step preservation** for the covered, exactly-accounted configuration typing.
@@ -4641,37 +5063,45 @@ theorem step_preservation_lin_cov {st st' : MachineState} {b : RTy} :
     ConfigTypingLinCov st b → Step st st' → ConfigTypingLinCov st' b := by
   intro hc hstep
   cases hc with
-  | mk hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont =>
+  | mk hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hnc hns hcont =>
     cases hstep with
     | letPush =>
         exact step_letPush_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | letBind =>
         cases hrt with
         | rVal hv =>
             exact step_letBind_lin_cov hle hact hstore hsl hsu hv hstack hacc hcv
-              hstk.1 hstk.2 hstc hcont
+              hstk.1 hstk.2 hstc hcont hnc hns
     | letExit =>
         cases hrt with
         | rVal hv =>
             exact step_letExit_lin_cov hle hact hstore hsl hsu hv hstack hacc
-              (noLive_of_letMark hle (.rVal hv) hstack hacc) hcv hstk hstc hcont
+              (noLive_of_letMark hle (.rVal hv) hstack hacc) hcv hstk hstc hcont hnc hns
     | appBeta =>
         exact step_appBeta_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | splitPair =>
         exact step_splitPair_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | caseInl =>
         exact step_caseInl_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | caseInr =>
         exact step_caseInr_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | unrollRoll =>
         exact step_unrollRoll_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | projRefFst hlook =>
-        exact step_projRefFst_lin_cov hle hact hstore hsl hsu hrt hstack hlook hacc hstk hstc hcont
+        exact step_projRefFst_lin_cov hle hact hstore hsl hsu hrt hstack hlook hacc hstk hstc
+          hcont hnc hns
     | projRefSnd hlook =>
-        exact step_projRefSnd_lin_cov hle hact hstore hsl hsu hrt hstack hlook hacc hstk hstc hcont
+        exact step_projRefSnd_lin_cov hle hact hstore hsl hsu hrt hstack hlook hacc hstk hstc
+          hcont hnc hns
     | resumeContD hkc hused =>
         exact step_resumeContD_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc
-          hkc hused hcont
+          hkc hused hcont hnc hns
     | resumeReentered hkc hused =>
         exact (resume_reentered_unreachable hcont hkc hused).elim
     | resumeDangled hnone =>
@@ -4680,6 +5110,7 @@ theorem step_preservation_lin_cov {st st' : MachineState} {b : RTy} :
         cases hrt
     | getOk hlook =>
         exact step_getOk_lin_cov hle hact hstore hsl hsu hrt hstack hlook hacc hstk hstc hcont
+          hnc hns
     | getDangled hlook =>
         exact step_getDangled_lin_cov hstore hrt hlook
     | replaceOk hlook =>
@@ -4689,49 +5120,64 @@ theorem step_preservation_lin_cov {st st' : MachineState} {b : RTy} :
             | rLoc hlt hst hcell hml hwf =>
                 refine step_replaceOk_lin_cov hle hact hstore hsl hsu
                   (.rLoc hlt hst hcell hml hwf) hv2 hstack hlook ?_ hcv.2 hstk hstc hcont
+                  hnc hns
                 rw [exprObligs_replace, List.append_assoc] at hacc
                 exact hacc
     | replaceDangled hlook =>
         exact step_replaceDangled_lin_cov hstore hrt hlook
     | withAlgPassEnter =>
         exact step_withAlgPassEnter_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv
-          hstk hstc hcont
+          hstk hstc hcont hnc hns
     | withAlgActEnter =>
         refine step_withAlgActEnter_lin_cov hle hact hstore hsl hsu hrt hstack ?_
-          hcv.2 hstk hstc hcont
+          hcv.2 hstk hstc hcont hnc hns
         rw [exprObligs_withAlgAct] at hacc
         exact hacc
     | promptReturn =>
         cases hrt with
         | rVal hv =>
             exact step_promptReturn_lin_cov hle hact hstore hsl hsu hv hstack hacc
-              (noLive_of_prompt hle (.rVal hv) hstack hacc) hcv hstk hstc hcont
+              (noLive_of_prompt hle (.rVal hv) hstack hacc) hcv hstk hstc hcont hnc hns
     | letExitLeaked hlook hleak =>
         exact step_letExitLeaked_lin_cov hle hrt hstack hacc hlook hleak
     | promptReturnLeaked hlook hleak =>
         exact step_promptReturnLeaked_lin_cov hle hrt hstack hacc hlook hleak
     | refNewOk hs =>
         cases hrt with
-        | rRefNew hrlt hst _ _ hv =>
-            exact step_refNewOk_lin_cov hle hact hstore hsl hsu (.rRefNew hrlt hst ‹_› ‹_› hv)
-              hstack hs hacc hcv hstk hstc hcont
+        | rRefNew hrlt hst hal0 hawf hv =>
+            refine step_refNewOk_lin_cov hle hact hstore hsl hsu ?_ hstack hs hacc hcv hstk
+              hstc hcont hnc hns
+            exact .rRefNew hrlt hst hal0 hawf hv
     | refNewDangled hlook =>
         exact step_refNewDangled_lin_cov hstore hrt hlook
     | fixBeta =>
         exact step_fixBeta_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
+    | fixRecBeta =>
+        exact step_fixRecBeta_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
+    | appRecBeta =>
+        exact step_appRecBeta_lin_cov hle hact hstore hsl hsu hrt hstack hacc hcv hstk hstc hcont
+          hnc hns
     | allocLinOk hs =>
         exact step_allocLinOk_lin_cov hle hact hstore hsl hsu hrt hstack hs hacc hstk hstc hcont
-    | allocLinDangled hlook => exact step_allocLinDangled_lin_cov hstore hrt hlook
+          hnc hns
+    | allocLinDangled hlook =>
+        exact step_allocLinDangled_lin_cov hstore hrt hlook
     | consumeLinOk =>
         exact step_consumeLinOk_lin_cov hle hact hstore hsl hsu hrt hstack hacc hstk hstc hcont
-    | consumeLinDangled hlook => exact step_consumeLinDangled_lin_cov hstore hrt hlook
+          hnc hns
+    | consumeLinDangled hlook =>
+        exact step_consumeLinDangled_lin_cov hstore hrt hlook
     | consumeLinLeaked hlook hcell hlock =>
         exact step_consumeLinLeaked_lin_cov hsu hrt hlook hcell hlock
-  | captureMk hle hact hstore hsl hsu hpos hstack hslice hacc hstk hstc hcont =>
+    | consumeLinConsumed hlook hcell hlock hcons =>
+        exact step_consumeLinConsumed_lin_cov hsl hrt hnc hlook hcell hlock hcons
+  | captureMk hle hact hstore hsl hsu hpos hstack hslice hacc hstk hstc hns hcont =>
       cases hstep with
       | captureOk =>
           exact step_captureOk_lin_cov hle hact hstore hsl hsu hpos hstack hslice hacc
-            hstk hstc hcont
+            hstk hstc hcont hns
 
 /-- **Multi-step preservation.** -/
 theorem stepStar_preservation_lin_cov {st st' : MachineState} {b : RTy} :

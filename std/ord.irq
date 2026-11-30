@@ -126,7 +126,7 @@
     [(ord-insertion-sort [xs (Vec T)]) Unit]
   (let loop (([i Int] 1))
     (if (>= i (vec-len xs))
-        ()
+        (Unit)
         (let (([v T] (vec-at xs i)))
           (begin
             (let (([slot Int] (ord-shift-right xs (- i 1) v)))

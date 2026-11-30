@@ -2,7 +2,7 @@
   [#:effect (log [msg String]) Unit])
 
 (define [(note [msg String]) Unit]
-  (call/alg (log msg) ((k) ())))
+  (call/alg (log msg) ((k) (Unit))))
 
 (define [(nested [msg String]) Unit]
   (begin
@@ -15,7 +15,7 @@
                  (define #:effect (log [msg String] #:cont k)
                    (begin
                      (println (str-concat "[log] " msg))
-                     (continue k ())))))
+                     (continue k (Unit))))))
       (nested "hello"))
     (println "after")
     (exit 0)))

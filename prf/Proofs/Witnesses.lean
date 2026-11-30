@@ -85,21 +85,27 @@ theorem lc_typing : RTyping lcST 1 RCtx.empty lcProg .unit := by
   · exact Or.inr (by decide)
 
 theorem lc_init_typed : ConfigTypingLinCov lcInit .unit := by
-  haveI : FreshK ([] : List ContCell) := ⟨fun k cell hk => by simp at hk⟩
+  haveI : ContTableOk ([] : List ContCell) := contTableOk_nil
   refine ConfigTypingLinCov.mk (ST := lcST) (bound := 1) (a := .unit) (b := .unit)
     (by simp [lcST]) lc_activeBelow lc_storeOk lc_storeLin
-    lc_storeUnlocked ?_ .sNil ?_ ⟨trivial, trivial⟩ trivial ?_
-    (by
-      refine ContAccounting.mk (fun k => ?_)
-      have h0 : contOcc k lcProg = 0 := rfl
-      simp [contOccCfg, stackContOcc, cellsContOcc, contUsedFlag, h0])
-  · exact lc_typing
-  · exact lc_accounting
+    lc_storeUnlocked lc_typing .sNil lc_accounting ⟨trivial, trivial⟩ trivial ?_
+    ⟨trivial, trivial⟩ trivial ?_
   · intro j c cells cell hj hc
     cases j with
     | zero => simp only [lcS, List.getElem?_cons_zero, Option.some.injEq,
         RegionState.active.injEq] at hj; subst hj; simp at hc
     | succ j => simp only [lcS, List.getElem?_cons_succ, List.getElem?_nil] at hj; cases hj
+  · refine ContAccounting.mk (fun k => ?_)
+    have h0 : contOcc k lcProg = 0 := rfl
+    simp [contOccCfg, stackContOcc, cellsContOcc, contUsedFlag, h0]
+
+/-- A region that is empty in the store is leak-free: the `letExit`/`promptReturn` premise. -/
+theorem letExit_free {S : Store} {i : Nat} (hS : S[i]? = some (.active ([] : List RCell))) :
+    ∀ cells, S[i]? = some (.active cells) → hasUnconsumedLinR cells = false := by
+  intro cells h
+  rw [hS] at h
+  cases h
+  rfl
 
 /-- The five-step lifecycle chain: push the `let`, allocate, bind, consume, exit. -/
 theorem lc_star : StepStar lcInit lcFinal := by
@@ -107,8 +113,9 @@ theorem lc_star : StepStar lcInit lcFinal := by
   refine StepStar.tail (Step.allocLinOk (r := 0) (cells := ([] : List RCell)) (S := lcS)
     (by rfl)) ?_
   refine StepStar.tail Step.letBind ?_
-  refine StepStar.tail (Step.consumeLinOk (l := ⟨0, 0⟩)) ?_
-  exact StepStar.tail Step.letExit (StepStar.refl _)
+  refine StepStar.tail (Step.consumeLinOk (l := ⟨0, 0⟩) (S := lcS2) (cells := [linCell])
+    (c := linCell) (by rfl) (by rfl) (by rfl) (by rfl)) ?_
+  exact StepStar.tail (Step.letExit (letExit_free (S := lcS3) (i := 1) rfl)) (StepStar.refl _)
 
 theorem lc_final_typed : ConfigTypingLinCov lcFinal .unit :=
   stepStar_preservation_lin_cov lc_init_typed lc_star
@@ -182,14 +189,14 @@ theorem rf_typing : RTyping rfST 1 RCtx.empty rfProg .unit := by
   · exact Or.inl rfl
 
 theorem rf_init_typed : ConfigTypingLinCov rfInit .unit := by
-  haveI : FreshK ([] : List ContCell) := ⟨fun k cell hk => by simp at hk⟩
+  haveI : ContTableOk ([] : List ContCell) := contTableOk_nil
   refine ConfigTypingLinCov.mk (ST := rfST) (bound := 1) (a := .unit) (b := .unit)
     (by simp [rfST, lcST]) rf_activeBelow rf_storeOk rf_storeLin rf_storeUnlocked rf_typing
     .sNil rf_accounting ⟨trivial, trivial⟩ trivial rf_storeCover
-    (by
-      refine ContAccounting.mk (fun k => ?_)
-      have h0 : contOcc k rfProg = 0 := rfl
-      simp [contOccCfg, stackContOcc, cellsContOcc, contUsedFlag, h0])
+    ⟨trivial, trivial⟩ trivial ?_
+  refine ContAccounting.mk (fun k => ?_)
+  have h0 : contOcc k rfProg = 0 := rfl
+  simp [contOccCfg, stackContOcc, cellsContOcc, contUsedFlag, h0]
 
 /-- The five-step reference chain: push the `let`, allocate, bind, read, exit. -/
 theorem rf_star : StepStar rfInit rfFinal := by
@@ -199,7 +206,7 @@ theorem rf_star : StepStar rfInit rfFinal := by
   refine StepStar.tail Step.letBind ?_
   refine StepStar.tail (Step.getOk (l := ⟨0, 0⟩) (S := rfS2) (v := (.unit : EVal 0))
     (by rfl)) ?_
-  exact StepStar.tail Step.letExit (StepStar.refl _)
+  exact StepStar.tail (Step.letExit (letExit_free (S := rfS2) (i := 1) rfl)) (StepStar.refl _)
 
 theorem rf_final_typed : ConfigTypingLinCov rfFinal .unit :=
   stepStar_preservation_lin_cov rf_init_typed rf_star
@@ -218,10 +225,11 @@ theorem fix_typing : RTyping ([] : StoreTy) 0 RCtx.empty fixProg .unit :=
     (by simp [RTy.wf, RTy.wfB]) (.rVal .rUnit) (Or.inl rfl))
 
 theorem fix_init_typed : ConfigTypingLinCov fixInit .unit := by
-  haveI : FreshK ([] : List ContCell) := ⟨fun k cell hk => by simp at hk⟩
+  haveI : ContTableOk ([] : List ContCell) := contTableOk_nil
   exact ConfigTypingLinCov.mk (ST := []) (bound := 0) (a := .unit) (b := .unit)
     (Nat.zero_le _) linActiveBelow_nil linStoreOk_nil linStoreLin_nil linStoreUnlocked_nil
-    fix_typing .sNil linAccounting_empty trivial trivial (by intro j c cells cell hj _; simp at hj)
+    fix_typing .sNil linAccounting_empty trivial trivial
+    (by intro j c cells cell hj _; simp at hj) trivial trivial
     (by
       refine ContAccounting.mk (fun k => ?_)
       have h0 : contOcc k fixProg = 0 := rfl
@@ -343,21 +351,19 @@ theorem cap_stackTyping :
 theorem cap_init_typed : ConfigTypingLinCov capInit .unit := by
   haveI : ContTableOk ([] : List ContCell) := contTableOk_nil
   refine ConfigTypingLinCov.captureMk (ST := capST) (bound := 2) (b := .unit)
-    (F := capF) (S := capS) (K := []) ?_ cap_activeBelow cap_storeOk cap_storeLin
-    cap_storeUnlocked (by decide) ?_ ?_ ?_ ?_ cap_storeCover ?_
-  · simp [capST, lcST]
+    (F := capF) (S := capS) (K := []) (by simp [capST, lcST]) cap_activeBelow cap_storeOk
+    cap_storeLin cap_storeUnlocked (by decide) ?_ ?_ ?_ ?_ cap_storeCover ?_ ?_
   · have hsplit : (contSplit capF).2 = capRest := by simp [capF, capRest, contSplit]
     rw [hsplit]
     exact cap_stackTyping
-  · refine ⟨contSliceCtx_letCont_val_var, ?_, ?_⟩
-    · intro S
-      exact ⟨trivial, trivial⟩
-    · intro S
-      rfl
+  · exact ⟨contSliceCtx_letCont_val_var, (fun S => ⟨trivial, trivial⟩),
+      (fun S => rfl), (fun S => by simp [capF, contSplit, StackNoConsumedLoc, NoConsumedLoc]),
+      rfl⟩
   · have h0 : stackObligs capS capF = [] := rfl
     rw [h0]
     exact cap_accounting
   · simp [capF, capEResume, StackCoverAll, CoverAll]
+  · simp [capF, capEResume, StackNoConsumedLoc, NoConsumedLoc]
   · refine ContAccounting.mk (fun k => ?_)
     have h0 : contOcc k (.capture : EExpr 0) = 0 := rfl
     have hs : stackContOcc k capF = 0 := by
@@ -370,7 +376,13 @@ theorem subst0_contD_resume_unit (k : ContId) (beta : ActionId) :
 
 theorem cap_step1 : Step capInit capS1 := Step.captureOk
 
-theorem cap_step2 : Step capS1 capS2 := Step.promptReturn
+theorem cap_step2 : Step capS1 capS2 :=
+  Step.promptReturn (v := (.contD 0 : EVal 0)) (p := 1) (F := [.letCont capEResume])
+    (S := capS) (K := capK1) (fun cells h => by
+      have h' : capS[1]? = some (RegionState.active ([] : List RCell)) := rfl
+      rw [h'] at h
+      cases h
+      rfl)
 
 theorem cap_step3 : Step capS2 capS3 := by
   simpa [capS2, capS3, capEResume, capResumeProg, subst0_contD_resume_unit] using
@@ -390,9 +402,24 @@ theorem cap_step5 : Step capS4 capS5 := by
       (F := [.letMark (storeFree capS 1).length])
       (S := (storeFree capS 1) ++ [RegionState.active []]) (K := contMarkUsed capK1 0))
 
-theorem cap_step6 : Step capS5 capS6 := Step.letExit
+theorem cap_step6 : Step capS5 capS6 :=
+  Step.letExit (v := (.unit : EVal 0)) (fun cells h => by
+    have h' : (((storeFree capS 1) ++ [RegionState.active []]) ++
+        [RegionState.active []])[((storeFree capS 1) ++ [RegionState.active []]).length]?
+        = some (.active ([] : List RCell)) := rfl
+    rw [h'] at h
+    cases h
+    rfl)
 
-theorem cap_step7 : Step capS6 capFinal := Step.letExit
+theorem cap_step7 : Step capS6 capFinal :=
+  Step.letExit (v := (.unit : EVal 0)) (fun cells h => by
+    have h' : (storeFree (((storeFree capS 1) ++ [RegionState.active []]) ++
+        [RegionState.active []])
+        (((storeFree capS 1) ++ [RegionState.active []]).length))[(storeFree capS 1).length]?
+        = some (.active ([] : List RCell)) := rfl
+    rw [h'] at h
+    cases h
+    rfl)
 
 theorem cap_star : StepStar capInit capFinal := by
   exact StepStar.tail cap_step1
@@ -414,177 +441,8 @@ theorem cap_no_trap : ¬ ∃ st', StepStar capInit st' ∧ st'.isTrapped := by
 
 theorem cap_cell_used : (contMarkUsed capK1 0)[0]? = some ⟨true, ccSlice⟩ := rfl
 
-/-- The usage of a body transported back across its binder: `shiftUsage (popVar Ω)`. -/
-def Usage.scope {d n : Nat} (Ω : Usage (d + 1) (n + 1)) : Usage d n :=
-  Usage.shiftUsage (Usage.popVar Ω)
+/-! ## 4. The closure body of the unified witness -/
 
-/-- Usage of `replace x b` at `(d, n) = (5, 5)` (`x` is `var 2`, `b` is `var 0`). -/
-def xU5 : Usage 5 5 := Usage.seq (Usage.singleVar 2) (Usage.singleVar 0)
-
-/-- Usage of `unroll (roll c) (w => w)` at `(d, n) = (4, 4)`. -/
-def xU4e : Usage 4 4 :=
-  Usage.seq (Usage.singleVar 0)
-    (Usage.popVar (d := 4) (n := 4) (Usage.zero (d := 4) (n := 5)))
-
-/-- Usage of the `b`-let at `(d, n) = (4, 4)`. -/
-def xU4 : Usage 4 4 := Usage.seq xU4e (Usage.scope (d := 4) (n := 4) xU5)
-
-/-- Usage of `app f #()` at `(d, n) = (3, 3)` (`f` is `var 2`). -/
-def xU3e : Usage 3 3 := Usage.seq (Usage.singleVar 2) Usage.zero
-
-/-- Usage of the `c`-let at `(d, n) = (3, 3)`. -/
-def xU3 : Usage 3 3 := Usage.seq xU3e (Usage.scope (d := 3) (n := 3) xU4)
-
-/-- Usage of the `x`-let at `(d, n) = (2, 2)`. -/
-def xU2 : Usage 2 2 := Usage.seq Usage.zero (Usage.scope (d := 2) (n := 2) xU3)
-
-/-- Usage of the `withAlgAct` scope at `(d, n) = (1, 1)`. -/
-def xU1 : Usage 1 1 := Usage.seq Usage.zero (Usage.scope (d := 1) (n := 1) xU2)
-
-/-- Usage of the closure value `λu. u` at `(d, n) = (0, 0)`. -/
-def xLamU : Usage 0 0 := Usage.closeUsage .topReg Modality.any
-  (Usage.popVar (d := 0) (n := 0) (Usage.singleVar (d := 0) (n := 1) 0))
-
-/-- Usage of the whole program. -/
-def xU0 : Usage 0 0 := Usage.seq xLamU (Usage.scope (d := 0) (n := 0) xU1)
-
-theorem xU1_checkBinder : Usage.checkBinder 0 Modality.any xU1 = true := by decide
-
-theorem xU2_checkBinder : Usage.checkBinder 0 Modality.aff xU2 = true := by decide
-
-theorem xU3_checkBinder : Usage.checkBinder 0 Modality.aff xU3 = true := by decide
-
-theorem xU4_checkBinder : Usage.checkBinder 0 Modality.any xU4 = true := by decide
-
-theorem xU5_checkBinder : Usage.checkBinder 0 Modality.any xU5 = true := by decide
-
-theorem xU5_seqGuard {tv : Nat} {Γ : Ctx tv 5 5} :
-    Usage.SeqGuard Γ (Usage.singleVar 2) (Usage.singleVar 0) := by
-  have hB : ∀ z : Fin 5, (Usage.singleVar (d := 5) (n := 5) (0 : Fin 5)).B z = Upper.u0 :=
-    fun _ => rfl
-  have hC : ∀ k : Fin 5, (Usage.singleVar (d := 5) (n := 5) (2 : Fin 5)).C.may k = false :=
-    fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xU4e_seqGuard {tv : Nat} {Γ : Ctx tv 4 4} :
-    Usage.SeqGuard Γ (Usage.singleVar 0)
-      (Usage.popVar (d := 4) (n := 4) (Usage.zero (d := 4) (n := 5))) := by
-  have hB : ∀ z : Fin 4,
-      (Usage.popVar (d := 4) (n := 4) (Usage.zero (d := 4) (n := 5))).B z
-        = Upper.u0 := fun _ => rfl
-  have hC : ∀ k : Fin 4, (Usage.singleVar (d := 4) (n := 4) (0 : Fin 4)).C.may k = false :=
-    fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xU4_seqGuard {tv : Nat} {Γ : Ctx tv 4 4} :
-    Usage.SeqGuard Γ xU4e (Usage.scope (d := 4) (n := 4) xU5) := by
-  have hB : ∀ z : Fin 4, (Usage.scope (d := 4) (n := 4) xU5).B z = Upper.u0 := by decide
-  have hC : ∀ k : Fin 4, xU4e.C.may k = false := fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xU3e_seqGuard {tv : Nat} {Γ : Ctx tv 3 3} :
-    Usage.SeqGuard Γ (Usage.singleVar 2) Usage.zero := by
-  have hB : ∀ z : Fin 3, (Usage.zero (d := 3) (n := 3)).B z = Upper.u0 := fun _ => rfl
-  have hC : ∀ k : Fin 3, (Usage.singleVar (d := 3) (n := 3) (2 : Fin 3)).C.may k = false :=
-    fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xU3_seqGuard {tv : Nat} {Γ : Ctx tv 3 3} :
-    Usage.SeqGuard Γ xU3e (Usage.scope (d := 3) (n := 3) xU4) := by
-  have hB : ∀ z : Fin 3, (Usage.scope (d := 3) (n := 3) xU4).B z = Upper.u0 := by decide
-  have hC : ∀ k : Fin 3, xU3e.C.may k = false := fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xU2_seqGuard {tv : Nat} {Γ : Ctx tv 2 2} :
-    Usage.SeqGuard Γ Usage.zero (Usage.scope (d := 2) (n := 2) xU3) := by
-  have hB : ∀ z : Fin 2, (Usage.scope (d := 2) (n := 2) xU3).B z = Upper.u0 := by decide
-  have hC : ∀ k : Fin 2, (Usage.zero (d := 2) (n := 2)).C.may k = false := fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xU1_seqGuard {tv : Nat} {Γ : Ctx tv 1 1} :
-    Usage.SeqGuard Γ Usage.zero (Usage.scope (d := 1) (n := 1) xU2) := by
-  have hB : ∀ z : Fin 1, (Usage.scope (d := 1) (n := 1) xU2).B z = Upper.u0 := by decide
-  have hC : ∀ k : Fin 1, (Usage.zero (d := 1) (n := 1)).C.may k = false := fun _ => rfl
-  exact ⟨fun z hz => absurd (hB z) hz, fun k hk => by rw [hC k] at hk; cases hk⟩
-
-theorem xLam_checkBinder :
-    Usage.checkBinder (d := 0) (n := 1) 0 Modality.any
-      (Usage.singleVar (d := 0) (n := 1) 0) = true := by decide
-
-theorem xLam_noMayCut :
-    Cut.NoMayCut (Usage.popVar (d := 0) (n := 0)
-      (Usage.singleVar (d := 0) (n := 1) 0)).C := by
-  intro i
-  exact Fin.elim0 i
-
-theorem xLam_capturesWf :
-    Usage.CapturesWf .topReg (Ctx.empty (tv := 0) (d := 0))
-      (Usage.closeUsage .topReg Modality.any
-        (Usage.popVar (d := 0) (n := 0) (Usage.singleVar (d := 0) (n := 1) 0))) := by
-  intro z
-  exact Fin.elim0 z
-
-theorem xU0_seqGuard :
-    Usage.SeqGuard (Ctx.empty (tv := 0) (d := 0)) xLamU
-      (Usage.scope (d := 0) (n := 0) xU1) :=
-  ⟨fun z => Fin.elim0 z, fun k => Fin.elim0 k⟩
-
-set_option linter.defProp false in
-/-- **The unified witness is typable in Layer 2**, with an explicit derivation (every usage side
-    condition discharged). -/
-def xProgDeriv : Typing wEnv Ctx.empty xProg (.unit : Ty 0 0) xU0 := by
-  refine .tLet (a := .arrow .topReg Modality.any (.unit : Ty 0 0) (.unit : Ty 0 0))
-    (bBody := (.unit : Ty 0 1)) (b := (.unit : Ty 0 0))
-    (Ω1 := xLamU) (Ω2 := xU1) ?_ ?_ ?_ ?_ ?_ ?_
-  · exact .tVal (.vLam (a := (.unit : Ty 0 0)) (m := Modality.any) Kinding.unit
-      (.tVal (.vVar (x := 0) rfl)) xLam_noMayCut xLam_checkBinder xLam_capturesWf rfl rfl)
-  · exact .arrow Kinding.unit Kinding.unit
-  · refine .tWithAlgAct (proto := wProto) (g := 0) (aid := 0) (bRet := (.unit : Ty 0 1))
-      (bBody := (.unit : Ty 0 2)) (r := .topReg) (rAlg := .topReg) (m0 := Modality.aff)
-      (vAlg := .algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0) (Ωf := Usage.zero)
-      (Ωb := xU2) rfl ?_ rfl rfl ?_ ?_ ?_ ?_
-    · exact .vAlgAct (Kinding.unit)
-    · refine .tLet (a := .ref .topReg Modality.aff (.unit : Ty 0 2))
-        (bBody := (.unit : Ty 0 3)) (b := (.unit : Ty 0 2)) (Ω1 := Usage.zero) (Ω2 := xU3)
-        ?_ ?_ ?_ ?_ ?_ ?_
-      · exact .tNew (a := (.unit : Ty 0 2)) rfl Kinding.unit .vUnit
-      · exact .ref (Kinding.sub Kinding.unit)
-      · refine .tLet (a := (.unit : Ty 0 3)) (bBody := (.unit : Ty 0 4)) (b := (.unit : Ty 0 3))
-          (Ω1 := xU3e) (Ω2 := xU4) ?_ ?_ ?_ ?_ ?_ ?_
-        · exact .tApp (r := .topReg) (m := Modality.any) (a := (.unit : Ty 0 3))
-            (b := (.unit : Ty 0 3)) (Ω1 := Usage.singleVar 2) (Ω2 := Usage.zero)
-            (.vVar rfl) .vUnit rfl xU3e_seqGuard
-        · exact Kinding.unit
-        · refine .tLet (a := (.unit : Ty 0 4)) (bBody := (.unit : Ty 0 5))
-            (b := (.unit : Ty 0 4)) (Ω1 := xU4e) (Ω2 := xU5) ?_ ?_ ?_ ?_ ?_ ?_
-          · refine .tUnroll (Δ := wEnv) (body := (.unit : Ty 1 4)) (b := (.unit : Ty 0 4))
-              (Ω1 := Usage.singleVar 0) (Ω2 := Usage.zero (d := 4) (n := 5)) ?_ ?_ ?_ ?_
-            · exact .vRoll (body := (.unit : Ty 1 4)) (.vVar rfl)
-            · exact .tVal .vUnit
-            · decide
-            · exact xU4e_seqGuard
-          · exact Kinding.unit
-          · exact .tReplace (a := (.unit : Ty 0 5)) (r := .topReg)
-              (Ω1 := Usage.singleVar 2) (Ω2 := Usage.singleVar 0) Kinding.unit (.vVar rfl)
-              (.vVar rfl) xU5_seqGuard
-          · exact xU5_checkBinder
-          · simp [Ty.strengthen]
-          · exact xU4_seqGuard
-        · exact xU4_checkBinder
-        · simp [Ty.strengthen]
-        · exact xU3_seqGuard
-      · exact xU3_checkBinder
-      · simp [Ty.strengthen]
-      · exact xU2_seqGuard
-    · exact xU2_checkBinder
-    · simp [Ty.strengthen]
-    · exact xU1_seqGuard
-  · exact xU1_checkBinder
-  · simp [Ty.strengthen]
-  · exact xU0_seqGuard
-
-
-/-- The closure body `#()` erases to a covered, handle-free term. -/
 theorem xLam_body_cover : ∀ S : Store, CoverAll S (erase (.val (.var 0) : Expr 0 0 1)) := by
   intro S
   exact trivial
@@ -593,41 +451,100 @@ theorem xLam_body_cont : ∀ k : ContId, contOcc k (erase (.val (.var 0) : Expr 
   intro k
   rfl
 
-/-- **The unified witness lies in the unified fragment** (`withAlgAct` + closure + application +
-    `roll`/`unroll` + `refNew`/`replace`). -/
-theorem xProg_pfrag : BridgeFrag (Ctx.empty (tv := 0) (d := 0)) xProg (.unit : Ty 0 0) := by
-  refine BridgeFrag.letIn (a := .arrow .topReg Modality.any (.unit : Ty 0 0) (.unit : Ty 0 0))
-    (bBody := (.unit : Ty 0 1)) (b := (.unit : Ty 0 0)) (m := Modality.any) ?_ ?_
+/-- Region `0` is the single address space: the runtime context of the (empty) source context
+    is empty at every prompt environment, so the closure body sees only its own binder. -/
+theorem xLam_body_rtping (a b : Ty 0 0) (hrt : rtOf a = .unit) (hrt' : rtOf b = .unit) :
+    ∀ (σ : Fin 0 → Nat) (ST : StoreTy),
+      RTyping ST 0 (RCtx.extend (rtOf a) (RCtx.filterWf 0 (rtCtxP σ (Ctx.empty (tv := 0) (d := 0)))))
+        (erase (.val (.var 0) : Expr 0 0 1)) (rtOf b) := by
+  intro σ ST
+  rw [hrt, hrt']
+  exact .rVal (.rVar (by rfl) (by rfl))
+
+/-- The witness contexts, one per binder, written out so that the fragment derivation only has
+    to discharge side conditions. -/
+abbrev xLamT : Ty 0 0 := .arrow .topReg Modality.any (.unit : Ty 0 0) (.unit : Ty 0 0)
+
+abbrev xG1 : Ctx 0 1 1 := Ctx.extend ⟨xLamT.shiftR, Modality.any, []⟩ (Ctx.empty (tv := 0) (d := 1))
+
+abbrev xContT : Ty 0 2 := .contP (.local 0) Modality.aff 0 wProto.q0.val
+
+abbrev xG2 : Ctx 0 2 2 := Ctx.extend ⟨xContT, Modality.aff, []⟩ xG1.shiftR
+
+abbrev xRefT : Ty 0 2 := .ref .topReg Modality.aff (.unit : Ty 0 2)
+
+abbrev xG3 : Ctx 0 3 3 := Ctx.extend ⟨xRefT.shiftR, Modality.any, []⟩ xG2.shiftR
+
+abbrev xG4 : Ctx 0 4 4 := Ctx.extend ⟨(.unit : Ty 0 4), Modality.any, []⟩ xG3.shiftR
+
+abbrev xG5 : Ctx 0 5 5 := Ctx.extend ⟨(.unit : Ty 0 5), Modality.any, []⟩ xG4.shiftR
+
+/-- The innermost `replace x b`. -/
+theorem xFrag_replace : BridgeFrag xG5 (.replace (.var 2) (.var 0)) (.unit : Ty 0 5) :=
+  BridgeFrag.replace (r := .topReg) (a := (.unit : Ty 0 5)) (hg := by decide)
+    (BridgeFrag.var (Γ := xG5) 2 (by decide)) (BridgeFrag.var (Γ := xG5) 0 (by decide))
+    (by decide)
+
+/-- The `b`-let: `unroll (roll c) (w => w)`. -/
+theorem xFrag_b : BridgeFrag xG4 (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+    (.replace (.var 2) (.var 0))) (.unit : Ty 0 4) :=
+  BridgeFrag.letIn (a := (.unit : Ty 0 4)) (bBody := (.unit : Ty 0 5)) (b := (.unit : Ty 0 4))
+    (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide)
+    (BridgeFrag.unroll (body := (.unit : Ty 1 4)) (m := Modality.any)
+      ⟨by decide, fun σ => rfl⟩ (by decide)
+      (BridgeFrag.roll (r := .topReg) (hg := by decide)
+        (BridgeFrag.var (Γ := xG4) 0 (by decide)) (by decide))
+      (BridgeFrag.val (hg := by decide) (BridgeFrag.unit (hg := by decide)))
+      (by decide))
+    xFrag_replace
     (by simp [Ty.strengthen])
-  · refine BridgeFrag.val (BridgeFrag.lam (Δ := wEnv) (Ω := Usage.singleVar (d := 0) (n := 1) 0)
-      (hbody := .tVal (.vVar (x := 0) rfl))
-      (r := .topReg) (m := Modality.any) (a := (.unit : Ty 0 0))
-      (b := (.unit : Ty 0 0)) (Γ := Ctx.empty) ?_ (by decide) xLam_body_cover
-      xLam_body_cont)
-    exact fun z => Fin.elim0 z
+
+/-- The `c`-let: `f #()`. -/
+theorem xFrag_c : BridgeFrag xG3
+    (.letIn (.app (.var 2) (.unit : Val 0 3 3))
+      (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+        (.replace (.var 2) (.var 0)))) (.unit : Ty 0 3) :=
+  BridgeFrag.letIn (a := (.unit : Ty 0 3)) (bBody := (.unit : Ty 0 4)) (b := (.unit : Ty 0 3))
+    (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide)
+    (BridgeFrag.app (r := .topReg) (m := Modality.any) (a := (.unit : Ty 0 3))
+      (b := (.unit : Ty 0 3)) (hg := by decide)
+      (BridgeFrag.var (Γ := xG3) 2 (by decide)) (BridgeFrag.unit (hg := by decide))
+      (by decide) (by decide))
+    xFrag_b
+    (by simp [Ty.strengthen])
+
+/-- The `x`-let: `refNew #()`. -/
+theorem xFrag_x : BridgeFrag xG2
+    (.letIn (.refNew .topReg (.unit : Val 0 2 2))
+      (.letIn (.app (.var 2) (.unit : Val 0 3 3))
+        (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+          (.replace (.var 2) (.var 0))))) (.unit : Ty 0 2) :=
+  BridgeFrag.letIn (a := xRefT) (bBody := (.unit : Ty 0 3)) (b := (.unit : Ty 0 2))
+    (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide)
+    (BridgeFrag.new (r := .topReg) (a := (.unit : Ty 0 2)) (hg := by decide)
+      (BridgeFrag.unit (hg := by decide)) rfl (by decide) (by decide) (by decide))
+    xFrag_c
+    (by simp [Ty.strengthen])
+
+/-- **The unified witness lies in the unified fragment** (`withAlgAct` + closure + application +
+    `roll`/`unroll` + `refNew`/`replace`), with every erasure-certificate side condition of
+    `BridgeFrag` discharged. -/
+theorem xProg_pfrag : BridgeFrag (Ctx.empty (tv := 0) (d := 0)) xProg (.unit : Ty 0 0) := by
+  refine BridgeFrag.letIn (a := xLamT) (bBody := (.unit : Ty 0 1)) (b := (.unit : Ty 0 0))
+    (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide) ?_ ?_ (by simp [Ty.strengthen])
+  · refine BridgeFrag.val (hg := by decide) (BridgeFrag.lam (Δ := wEnv)
+      (hbody := .tVal (.vVar (x := 0) (m' := ⟨.l0, .uomega⟩) rfl rfl))
+      (r := .topReg) (m := Modality.any) (a := (.unit : Ty 0 0)) (b := (.unit : Ty 0 0))
+      (e := (.val (.var 0) : Expr 0 0 1)) (Γ := Ctx.empty)
+      (hg := by decide) rfl (by decide) (by decide) (fun z => Fin.elim0 z) rfl
+      (xLam_body_rtping (.unit : Ty 0 0) (.unit : Ty 0 0) rfl rfl)
+      xLam_body_cover xLam_body_cont)
   · refine BridgeFrag.withAlgAct (r := .topReg) (rAlg := .topReg) (m0 := Modality.aff) (g := 0)
-      (q := wProto.q0.val) (aid := 0) (vAlg := .algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
-      (bBody := (.unit : Ty 0 2)) (bRet := (.unit : Ty 0 1)) BridgeFrag.algAct ?_
-      (by simp [Ty.strengthen])
-    refine BridgeFrag.letIn (a := .ref .topReg Modality.aff (.unit : Ty 0 2))
-      (bBody := (.unit : Ty 0 3)) (b := (.unit : Ty 0 2)) (m := Modality.any) ?_ ?_
-      (by simp [Ty.strengthen])
-    · exact BridgeFrag.new (r := .topReg) (a := (.unit : Ty 0 2)) BridgeFrag.unit (by decide)
-    · refine BridgeFrag.letIn (a := (.unit : Ty 0 3)) (bBody := (.unit : Ty 0 4))
-        (b := (.unit : Ty 0 3)) (m := Modality.any) ?_ ?_ (by simp [Ty.strengthen])
-      · refine BridgeFrag.app (r := .topReg) (m := Modality.any) (a := (.unit : Ty 0 3))
-          (b := (.unit : Ty 0 3)) (BridgeFrag.var (Γ := _) 2) BridgeFrag.unit (by decide) (by decide)
-      · refine BridgeFrag.letIn (a := (.unit : Ty 0 4)) (bBody := (.unit : Ty 0 5))
-          (b := (.unit : Ty 0 4)) (m := Modality.any) ?_ ?_ (by simp [Ty.strengthen])
-        · refine BridgeFrag.unroll (body := (.unit : Ty 1 4)) (m := Modality.any)
-            (BridgeFrag.roll (r := .topReg) (BridgeFrag.var (Γ := _) 0) (by decide)) (BridgeFrag.val BridgeFrag.unit) (by decide)
-        · refine BridgeFrag.replace (r := .topReg) (a := (.unit : Ty 0 5))
-            (BridgeFrag.var (Γ := _) 2) (BridgeFrag.var (Γ := _) 0) (by decide)
-
-
-theorem xProg_typing :
-    ∃ Ω : Usage 0 0, Typing wEnv Ctx.empty xProg (.unit : Ty 0 0) Ω :=
-  ⟨xU0, xProgDeriv⟩
+      (q := wProto.q0.val) (aid := 0)
+      (vAlg := .algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
+      (bBody := (.unit : Ty 0 2)) (bRet := (.unit : Ty 0 1)) (hg := by decide)
+      (BridgeFrag.algAct (m := Modality.aff) rfl (by decide)) ?_ (by simp [Ty.strengthen]) rfl
+    exact xFrag_x
 
 /-- **The unified witness is covered-typable**, through the unified bridge. -/
 theorem xProg_init_typed :
@@ -642,10 +559,12 @@ theorem xProg_init_typed :
     rw [exprObligs_nil_of_emptyCells srcS_emptyCells,
       stackObligs_nil_of_emptyCells srcS_emptyCells, List.nil_append]
     exact src_accounting
+  haveI : ContTableOk ([] : List ContCell) := contTableOk_nil
   refine ConfigTypingLinCov.mk (ST := srcST) (bound := 1) (a := .unit) (b := .unit)
     (by simp [srcST]) src_activeBelow src_storeOk src_storeLin src_storeUnlocked hrt .sNil hobl
-    ?_ trivial src_storeCover ?_
+    ?_ trivial src_storeCover ?_ trivial ?_
   · exact bridge_coverAll xProg_pfrag srcS
+  · exact noConsumedLoc_of_emptyCells srcS_emptyCells (erase xProg)
   · refine ContAccounting.mk (fun k => ?_)
     have hz : contOcc k (erase xProg) = 0 := bridge_contOcc xProg_pfrag k
     simp [contOccCfg, stackContOcc, cellsContOcc, contUsedFlag, hz]
@@ -674,11 +593,11 @@ theorem xProg_star : StepStar (.running (erase xProg) [] srcS []) yFinal := by
   refine StepStar.tail
     (Step.replaceOk (S := yS6) (l := ⟨0, 0⟩) (vOld := (.unit : EVal 0))
       (vNew := (.unit : EVal 0)) rfl) ?_
-  refine StepStar.tail Step.letExit ?_
-  refine StepStar.tail Step.letExit ?_
-  refine StepStar.tail Step.letExit ?_
-  refine StepStar.tail Step.promptReturn ?_
-  exact StepStar.tail Step.letExit (StepStar.refl _)
+  refine StepStar.tail (Step.letExit (letExit_free rfl)) ?_
+  refine StepStar.tail (Step.letExit (letExit_free rfl)) ?_
+  refine StepStar.tail (Step.letExit (letExit_free rfl)) ?_
+  refine StepStar.tail (Step.promptReturn (v := (.unit : EVal 0)) (letExit_free rfl)) ?_
+  exact StepStar.tail (Step.letExit (letExit_free rfl)) (StepStar.refl _)
 
 theorem xProg_final : yFinal.isFinal := trivial
 
@@ -686,4 +605,165 @@ theorem xProg_final : yFinal.isFinal := trivial
 theorem xProg_final_typed : ConfigTypingLinCov yFinal (.unit : RTy) :=
   stepStar_preservation_lin_cov xProg_init_typed xProg_star
 
+
+/-! ## 5. The unified Layer-2 witness is typable in the leftover-context `Typing` judgment -/
+
+attribute [local semireducible] Ty.strengthen
+
+abbrev gB0 : Ctx 0 1 1 :=
+  Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 1) (.unit : Ty 0 1)), Modality.any, []⟩
+    (Ctx.empty (tv := 0) (d := 1))
+
+abbrev gCin : Ctx 0 2 2 :=
+  Ctx.extend ⟨(.contP (.local 0) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩ (Ctx.shiftR gB0)
+
+abbrev gDin : Ctx 0 3 3 :=
+  Ctx.extend ⟨(.ref .topReg Modality.aff (.unit : Ty 0 3)), Modality.aff, []⟩ (Ctx.shiftR gCin)
+
+abbrev gE : Ctx 0 4 4 :=
+  Ctx.extend ⟨(.unit : Ty 0 4), Modality.any, []⟩ (Ctx.shiftR gDin)
+
+abbrev gF : Ctx 0 5 5 :=
+  Ctx.extend ⟨(.unit : Ty 0 5), Modality.any, []⟩ (Ctx.shiftR gE)
+
+-- the `Γ₂` tails of the nested lets
+abbrev gE2 : Ctx 0 (4+1) 4 :=
+  Ctx.extend ⟨(.unit : Ty 0 5), Modality.any, []⟩
+    (Ctx.extend ⟨(.ref .topReg Modality.aff (.unit : Ty 0 5)), Modality.zero, []⟩
+      (Ctx.extend ⟨(.contP (.local 3) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩
+        (Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 5) (.unit : Ty 0 5)),
+          Modality.any, []⟩ (Ctx.empty (tv := 0) (d := 5)))))
+
+abbrev gD2 : Ctx 0 (3+1) 3 :=
+  Ctx.extend ⟨(.ref .topReg Modality.aff (.unit : Ty 0 4)), Modality.zero, []⟩
+    (Ctx.extend ⟨(.contP (.local 2) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩
+      (Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 4) (.unit : Ty 0 4)),
+        Modality.any, []⟩ (Ctx.empty (tv := 0) (d := 4))))
+
+abbrev gC2 : Ctx 0 (2+1) 2 :=
+  Ctx.extend ⟨(.contP (.local 1) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩
+    (Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 3) (.unit : Ty 0 3)),
+      Modality.any, []⟩ (Ctx.empty (tv := 0) (d := 3)))
+
+abbrev gB2 : Ctx 0 (1+1) 1 :=
+  Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 2) (.unit : Ty 0 2)), Modality.any, []⟩
+    (Ctx.empty (tv := 0) (d := 2))
+
+abbrev gX : Ctx 0 (0+1) 0 := Ctx.empty (tv := 0) (d := 1)
+
+example : (Ctx.setMod (Ctx.setMod gF 2 Modality.zero) 0 Modality.zero)
+    = Ctx.extend ⟨(.unit : Ty 0 5), Modality.zero, []⟩ gE2 := rfl
+example : Ctx.popLocal gE2
+    = Ctx.extend ⟨(.unit : Ty 0 4), Modality.any, []⟩ gD2 := rfl
+example : Ctx.popLocal gD2
+    = Ctx.extend ⟨(.ref .topReg Modality.aff (.unit : Ty 0 3)), Modality.zero, []⟩ gC2 := rfl
+example : Ctx.popLocal gC2
+    = Ctx.extend ⟨(.contP (.local 0) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩ gB2 := rfl
+example : Ctx.popLocal gB2
+    = Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 1) (.unit : Ty 0 1)),
+        Modality.any, []⟩ gX := rfl
+example : Ctx.popLocal gX = Ctx.empty (tv := 0) (d := 0) := rfl
+
+
+-- keep the context abbreviations above; now the derivation
+theorem xProg_typable :
+    ∃ Γ_out : Ctx 0 0 0, Typing wEnv (Ctx.empty (tv := 0) (d := 0)) xProg (.unit : Ty 0 0) Γ_out := by
+  -- the innermost `replace`
+  have hRep : Typing wEnv gF (.replace (.var 2) (.var 0)) (.unit : Ty 0 5)
+      (Ctx.extend ⟨(.unit : Ty 0 5), Modality.any, []⟩ gE2) := by
+    have h1 : Typing wEnv gF (.var 2) (.ref .topReg Modality.aff (.unit : Ty 0 5))
+        (Ctx.setMod gF 2 Modality.zero) :=
+      Typing.vVar (x := 2) (m' := Modality.zero) rfl rfl
+    have h2 : Typing wEnv (Ctx.setMod gF 2 Modality.zero) (.var 0) (.unit : Ty 0 5)
+        (Ctx.extend ⟨(.unit : Ty 0 5), Modality.any, []⟩ gE2) :=
+      Typing.vVar (x := 0) (m' := Modality.any) rfl rfl
+    exact Typing.tReplace (a := (.unit : Ty 0 5)) Kinding.unit h1 h2
+  -- the `unroll (roll w) (λw. #())` premise of `E`
+  have hU : Typing wEnv gE (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+      (.unit : Ty 0 4) gE := by
+    have hVar : Typing wEnv gE (.var 0) ((.unit : Ty 1 4).instTV (.mu (.unit : Ty 1 4))) gE :=
+      Typing.vVar (x := 0) (m' := Modality.any) rfl rfl
+    have hRoll : Typing wEnv gE (.roll (.var 0)) (.mu (.unit : Ty 1 4)) gE := Typing.vRoll hVar
+    have hBody : Typing wEnv
+        (Ctx.extend ⟨(.unit : Ty 1 4).instTV (.mu (.unit : Ty 1 4)), Modality.any, []⟩ gE)
+        (.val (.unit : Val 0 4 5)) (.unit : Ty 0 4)
+        (Ctx.extend ⟨(.unit : Ty 1 4).instTV (.mu (.unit : Ty 1 4)), Modality.any, []⟩ gE) :=
+      Typing.tVal (Typing.vUnit (Δ := wEnv) (Γ := Ctx.extend ⟨(.unit : Ty 1 4).instTV
+        (.mu (.unit : Ty 1 4)), Modality.any, []⟩ gE))
+    exact Typing.tUnroll (body := (.unit : Ty 1 4)) hRoll hBody rfl
+  -- `E` (the innermost `let`)
+  have hE : Typing wEnv gE
+      (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+        (.replace (.var 2) (.var 0))) (.unit : Ty 0 4)
+      (Ctx.extend ⟨(.unit : Ty 0 4), Modality.any, []⟩ gD2) :=
+    Typing.tLet (a := (.unit : Ty 0 4)) (bBody := (.unit : Ty 0 5)) (b := (.unit : Ty 0 4))
+      (m_x_out := Modality.any) (ls_x_out := []) hU Kinding.unit hRep rfl rfl rfl
+  -- the application `f #()` of `D`
+  have hApp : Typing wEnv gDin (.app (.var 2) (.unit : Val 0 3 3)) (.unit : Ty 0 3) gDin := by
+    have h1 : Typing wEnv gDin (.var 2)
+        (.arrow .topReg Modality.any (.unit : Ty 0 3) (.unit : Ty 0 3)) gDin :=
+      Typing.vVar (x := 2) (m' := Modality.any) rfl rfl
+    have h2 : Typing wEnv gDin (.unit : Val 0 3 3) (.unit : Ty 0 3) gDin := Typing.vUnit
+    exact Typing.tApp h1 h2 rfl
+  -- `D`
+  have hD : Typing wEnv gDin
+      (.letIn (.app (.var 2) (.unit : Val 0 3 3))
+        (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+          (.replace (.var 2) (.var 0)))) (.unit : Ty 0 3)
+      (Ctx.extend ⟨(.ref .topReg Modality.aff (.unit : Ty 0 3)), Modality.zero, []⟩ gC2) :=
+    Typing.tLet (a := (.unit : Ty 0 3)) (bBody := (.unit : Ty 0 4)) (b := (.unit : Ty 0 3))
+      (m_x_out := Modality.any) (ls_x_out := []) hApp Kinding.unit hE rfl rfl rfl
+  -- the allocation `refNew #()` of `C`
+  have hNew : Typing wEnv gCin (.refNew .topReg (.unit : Val 0 2 2))
+      (.ref .topReg Modality.aff (.unit : Ty 0 2)) gCin :=
+    Typing.tNew (r := .topReg) (a := (.unit : Ty 0 2)) rfl Kinding.unit rfl Typing.vUnit
+  -- `C`
+  have hC : Typing wEnv gCin
+      (.letIn (.refNew .topReg (.unit : Val 0 2 2))
+        (.letIn (.app (.var 2) (.unit : Val 0 3 3))
+          (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+            (.replace (.var 2) (.var 0))))) (.unit : Ty 0 2)
+      (Ctx.extend ⟨(.contP (.local 0) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩ gB2) :=
+    Typing.tLet (a := (.ref .topReg Modality.aff (.unit : Ty 0 2))) (bBody := (.unit : Ty 0 3))
+      (b := (.unit : Ty 0 2)) (m_x_out := Modality.zero) (ls_x_out := [])
+      hNew (Kinding.ref (Kinding.sub Kinding.unit)) hD rfl rfl rfl
+  -- `B` (the `withAlgAct` scope)
+  have hB : Typing wEnv gB0
+      (.withAlgAct .topReg (.algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
+        (.letIn (.refNew .topReg (.unit : Val 0 2 2))
+          (.letIn (.app (.var 2) (.unit : Val 0 3 3))
+            (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+              (.replace (.var 2) (.var 0)))))) (.unit : Ty 0 1)
+      (Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 1) (.unit : Ty 0 1)),
+        Modality.any, []⟩ gX) :=
+    Typing.tWithAlgAct (r := .topReg) (rAlg := .topReg) (m0 := Modality.aff) (g := 0)
+      (proto := wProto) (aid := 0)
+      (vAlg := .algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
+      (bBody := (.unit : Ty 0 2)) (bRet := (.unit : Ty 0 1))
+      (m0_out := Modality.aff) (ls0_out := [])
+      rfl (Typing.vAlgAct (r := .topReg) (m := Modality.aff) (g := 0) (ret := (.unit : Ty 0 1))
+        (aid := 0) Kinding.unit) rfl rfl hC rfl rfl rfl
+  -- the closure `λu. u` bound by the outer `let`
+  have hA : Typing wEnv (Ctx.empty (tv := 0) (d := 0))
+      (.val (.lam .topReg Modality.any (.unit : Ty 0 0) (.val (.var 0))))
+      (.arrow .topReg Modality.any (.unit : Ty 0 0) (.unit : Ty 0 0))
+      (Ctx.empty (tv := 0) (d := 0)) :=
+    Typing.tVal (Typing.vLam (Γ_in := Ctx.empty (tv := 0) (d := 0))
+      (Γ_out := Ctx.empty (tv := 0) (d := 0))
+      (Γ_bodyIn := Ctx.empty (tv := 0) (d := 0)) (Γ_bodyOut := Ctx.empty (tv := 0) (d := 0))
+      (r := .topReg) (m := Modality.any) (a := (.unit : Ty 0 0)) (b := (.unit : Ty 0 0))
+      (e := (.val (.var 0) : Expr 0 0 1)) (m_arg_out := Modality.any)
+      Kinding.unit (fun x => Fin.elim0 x)
+      (Typing.tVal (Typing.vVar (Γ := Ctx.extend ⟨(.unit : Ty 0 0),
+          Modality.meet (tyMod wEnv (.unit : Ty 0 0)) Modality.any, []⟩
+          (Ctx.empty (tv := 0) (d := 0))) (x := 0) (m' := Modality.any) rfl rfl))
+      rfl rfl rfl)
+  -- the whole program
+  exact ⟨Ctx.popLocal gX,
+    Typing.tLet (a := (.arrow .topReg Modality.any (.unit : Ty 0 0) (.unit : Ty 0 0)))
+      (bBody := (.unit : Ty 0 1)) (b := (.unit : Ty 0 0))
+      (m_x_out := Modality.any) (ls_x_out := []) hA
+      (Kinding.arrow Kinding.unit Kinding.unit) hB rfl rfl rfl⟩
+
 end Irinquia.Proofs
+

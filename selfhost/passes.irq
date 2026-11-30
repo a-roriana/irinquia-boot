@@ -284,7 +284,7 @@
                     (begin
                       (vec-push! vars (p-c c cl))
                       (vec-push! cls cl))
-                    ())
+                    (Unit))
                   (loop (p-b c sp))))))
           ;; The walk may *replace* the root (a direct member call in the
           ;; continuation or a clause body becomes a jump), so the results

@@ -690,8 +690,9 @@
               (loop (next-of p cur))))))
       (c-list-of p out))))
 
-;;; `(define (name ...) Ret body ...)` — a template, instantiated eagerly when
-;;; it is not generic.  `(define name value)` is a top-level constant instead.
+;;; `(define [(name ...) Ret] body ...)` / `(define (name ...) Ret? body ...)`
+;;; — a template, instantiated eagerly when it is not generic.
+;;; `(define name value)` is a top-level constant instead.
 (define [(register-define [p Prog] [form Int]) Int]
   (let (([g Globals] (. p globals))
         ([sig-n Int] (skip-decl-flags p (next-of p (head-of p form)))))
@@ -702,7 +703,7 @@
         ;; by `elab-value-define` and inlined at every use site.
         (register-value p form sig-n)
         (let (([s Sig] (parse-define p form))
-              ([name-n Int] (head-of p sig-n)))
+              ([name-n Int] (head-of p (define-header-node p sig-n))))
           (if (< name-n 0)
             (begin (diag p form "malformed define") 0)
             (let (([tmpl Int] (global-add p name-n GL-TEMPLATE -1 form)))
@@ -770,6 +771,11 @@
 ;;; callee's body inline — which used to nest one whole elaboration chain per
 ;;; forward reference (the deepest one pushed the self-hosted compiler past the
 ;;; 8 MB stack limit).
+(define [(sig-ret-type [p Prog] [s Sig] [tenv (Vec Int)]) Int]
+  (if (< (. s s-ret) 0)
+    (ty-mvar-fresh p)
+    (elab-type p (. s s-ret) tenv)))
+
 (define [(declare-instance-fty [p Prog] [s Sig] [inst Int]) Int]
   (let (([g Globals] (. p globals))
       ([tenv (Vec Int)] (vec-new))
@@ -782,7 +788,7 @@
             (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
             (loop (+ k 1)))))
       (vec-set! (. g gl-fty) inst
-        (ty-fn p tys (elab-type p (. s s-ret) tenv)))
+        (ty-fn p tys (sig-ret-type p s tenv)))
       0)))
 
 ;;; Create (or reuse) the monomorphic instance of `tmpl` at `targs`.
@@ -844,7 +850,7 @@
                     (begin
                       (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
                       (loop (+ k 1)))))
-                (let (([rty Int] (elab-type p (. s s-ret) tenv)))
+                (let (([rty Int] (sig-ret-type p s tenv)))
                   (let (([fty Int] (ty-fn p tys rty)))
                     (begin
                       (vec-set! (. g gl-fty) inst fty)
@@ -878,7 +884,8 @@
                             0
                             (scope-pop p)
                             (vec-set! (. g gl-bodies) inst
-                              (coerce p (. s s-ret) body (p-ty (. p core) body) rty))
+                              (coerce p (if (< (. s s-ret) 0) body (. s s-ret))
+                                body (p-ty (. p core) body) rty))
                             0)))))))))))))))
 
 ;;; A call through a template: infer its `#:forall` arguments, then call the

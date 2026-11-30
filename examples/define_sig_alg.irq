@@ -1,0 +1,51 @@
+;;; examples/define_sig_alg.irq — signatures, passive methods and static
+;;; algebras in one small program.
+;;;
+;;; `Greet` and `Farewell` are passive interfaces: a method has no continuation
+;;; and no handler, so an algebra supplies it as an ordinary function and a
+;;; `#:row` requirement selects it statically from the capability row.
+;;;
+;;; `base-greet` is a static 0-arity model in `#:mode #:flat`, and `polite`
+;;; composes it with its own `farewell` method via `#:from`.  Installing either
+;;; algebra with `with-alg` makes its methods reachable for the scope.
+
+(module demo:define-sig-alg)
+
+;;; --- passive signatures -------------------------------------------------
+
+(define-sig Greet
+  [(greet [name String]) String])
+
+(define-sig Farewell
+  [(farewell [name String]) String])
+
+;;; A `#:row` requirement lets an ordinary function call a passive method.
+(define #:row ((Greet)) [(say-hello [name String]) String]
+  (greet name))
+
+(define #:row ((Farewell)) [(say-bye [name String]) String]
+  (farewell name))
+
+;;; --- static algebras ----------------------------------------------------
+
+;;; One passive method, installed without any runtime handler machinery.
+(define-alg (Greet) #:as base-greet #:mode #:flat
+  (define [(greet [name String]) String]
+    (str-concat "hello, " name)))
+
+;;; `#:from base-greet` reuses the `Greet` method and adds `Farewell`.
+(define-alg (Farewell) #:as polite #:from base-greet
+  (define [(farewell [name String]) String]
+    (str-concat "goodbye, " name)))
+
+;;; --- driver -------------------------------------------------------------
+
+(define [(main) Int]
+  (begin
+    (with-alg (base-greet)
+      (println (say-hello "irinquia")))
+    (with-alg (polite)
+      (println (say-bye "irinquia"))
+      ;; `polite` also carries the `#:from base-greet` `greet` method.
+      (println (say-hello "again")))
+    (exit 0)))

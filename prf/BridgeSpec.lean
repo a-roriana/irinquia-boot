@@ -188,6 +188,35 @@ def TyPlain : {tv d : Nat} → Ty tv d → Bool
 /-- A context is *plain* when every binding type is plain. -/
 def CtxPlain {tv d n : Nat} (Γ : Ctx tv d n) : Prop := ∀ x : Fin n, TyPlain (Γ.get x).ty = true
 
+/-! ### Erasure-well-formedness of a source type
+
+`rtOfP` is faithful, so a program whose *types* contain runtime-untypable shapes (a linear
+closure inside the domain of an affine closure, a reference into a local region, a prompt
+handle payload) has no runtime typing at all.  `TyGood` is the (decidable) certificate that this
+never happens: every reference, prompt, resource and linear arrow lives in the single runtime
+region `0` (so its erasure is closed under the machine's interior bounds), and every *affine*
+closure has plain sides (so its `rtOf` erasure is well formed at bound `0`, where the machine
+types its body). -/
+def TyGood : {tv d : Nat} → Ty tv d → Bool
+  | _, _, .var _              => true
+  | _, _, .unit               => true
+  | _, _, .bot                => true
+  | _, _, .prod a b           => TyGood a && TyGood b
+  | _, _, .sum a b            => TyGood a && TyGood b
+  | _, _, .mu body            => TyGood body
+  | _, _, .arrow r m a b      =>
+      Reg.le .topReg r && (m.lower == .l0) && TyPlain a && TyPlain b && TyGood a && TyGood b
+  | _, _, .forallTy _ body    => TyGood body
+  | _, _, .forallReg _ _ _ a  => TyGood a
+  | _, _, .forallMod _ _ a    => TyGood a
+  | _, _, .forallSig _ a      => TyGood a
+  | _, _, .algPass r m _ _    => Reg.le .topReg r && (m.lower == .l0)
+  | _, _, .algAct r m _ ret _ => Reg.le .topReg r && (m.lower == .l0) && TyGood ret
+  | _, _, .dyn _ _            => true
+  | _, _, .ref r _ a          => Reg.le .topReg r && TyGood a
+  | _, _, .contP r _ _ _      => Reg.le .topReg r
+  | _, _, .contD r _ _ _ ret  => Reg.le .topReg r && TyGood ret
+
 
 def promptOf {d : Nat} (σ : Fin d → Nat) : Reg d → Nat
   | .local i => σ i
@@ -264,6 +293,29 @@ def rtCtxP {tv d n : Nat} (σ : Fin d → Nat) : Ctx tv d n → RCtx n
   | .empty => RCtx.empty
   | .extend b Γ => RCtx.extend (rtOfP σ b.ty) (rtCtxP σ Γ)
 
+/-! ## 2. Binder side conditions of the unified fragment
+
+`rtOfP` is *faithful*: a linear (`l1`) closure, resource, handle or reference erases to a
+linear runtime type (`.arrow (p + 1)`, `.linRes p`, `.contD`), which is exactly the type the
+machine's own linearity accounting expects.  The price is that the machine asks a little more
+of every binder, and the usage-free fragment has no usage information to answer with.  The two
+predicates below are the side conditions that recover the answer from the *types* alone.
+-/
+
+/-- The type is a *binder* type of the fragment: certified (`TyGood`), so the machine's
+    well-formedness premises hold, and droppable (`l0`) at every prompt environment, so the
+    machine's `BinderOK` premise is discharged by its affine `Or.inl` branch.  The usage-free
+    fragment carries no single-use information, so this is exactly the shape it can certify. -/
+def TyDroppable {tv d : Nat} (a : Ty tv d) : Prop :=
+  TyGood a = true ∧ ∀ σ : Fin d → Nat, (rtOfP σ a).modality.lower = .l0
+
+/-- Two source types with the same erasure at every prompt environment.  This is the side
+    condition of the erasure-preserving *view* rules (`reborrow`, `reborrowNested`, `toDyn`):
+    the runtime image of the rule is the very same value, so the rule is a bridge step exactly
+    when the two types it relates erase identically (the machine has a single reference region,
+    so a reborrow that moves to a genuinely different region is *not* bridgeable). -/
+def EraseEq {tv d : Nat} (a b : Ty tv d) : Prop := ∀ σ : Fin d → Nat, rtOfP σ a = rtOfP σ b
+
 
 /-! ## 3. The unified fragment
 
@@ -286,92 +338,127 @@ The genuinely type-dependent side conditions are
 
 inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSort} →
     Term s tv d n → Ty tv d → Prop where
-  | var {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} (x : Fin n) :
+  | var {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} (x : Fin n)
+      (hg : TyGood (Γ.get x).ty = true) :
       BridgeFrag Γ (.var x) (Γ.get x).ty
-  | unit {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} :
+  | unit {tv : Nat} {d n : Nat} {Γ : Ctx tv d n}
+      (hg : TyGood (.unit : Ty tv d) = true) :
       BridgeFrag Γ (.unit : Term .val tv d n) .unit
-  | pair {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v1 v2 : Val tv d n} {a b : Ty tv d} :
+  | pair {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v1 v2 : Val tv d n} {a b : Ty tv d}
+      (hg : TyGood (.prod a b) = true) :
       BridgeFrag Γ v1 a → BridgeFrag Γ v2 b → BridgeFrag Γ (.pair v1 v2) (.prod a b)
-  | inl {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d} :
+  | inl {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d}
+      (hg : TyGood (.sum a b) = true) :
       BridgeFrag Γ v a → BridgeFrag Γ (.inl v) (.sum a b)
-  | inr {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d} :
+  | inr {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d}
+      (hg : TyGood (.sum a b) = true) :
       BridgeFrag Γ v b → BridgeFrag Γ (.inr v) (.sum a b)
-  /-- The passive algebra token. -/
+  /-- The passive algebra token.  A *linear* token erases to `.linRes p`, which the machine only
+      types as a capability cell, never as the token value — so the token must be droppable. -/
   | algPass {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality} {sig : SigId}
-      {aid : AlgId} : BridgeFrag Γ (.algPass r m sig aid) (.algPass r m sig aid)
-  /-- The active algebra token. -/
+      {aid : AlgId} (hm : m.lower = .l0)
+      (hg : TyGood (tv := tv) (d := d) (.algPass r m sig aid) = true) :
+      BridgeFrag Γ (.algPass r m sig aid) (.algPass r m sig aid)
+  /-- The active algebra token (same droppability side condition as `algPass`). -/
   | algAct {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality}
-      {g : ProtoId} {ret : Ty tv d} {aid : AlgId} :
+      {g : ProtoId} {ret : Ty tv d} {aid : AlgId} (hm : m.lower = .l0)
+      (hg : TyGood (.algAct r m g ret aid) = true) :
       BridgeFrag Γ (.algAct r m g ret aid) (.algAct r m g ret aid)
-  | val {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d} :
+  | val {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
+      (hg : TyGood a = true) :
       BridgeFrag Γ v a → BridgeFrag Γ (.val v) a
   | letIn {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {e1 : Expr tv d n}
       {e2 : Expr tv (d + 1) (n + 1)} {a : Ty tv d} {bBody : Ty tv (d + 1)} {b : Ty tv d}
-      {m : Modality} :
+      {m : Modality} (hda : TyDroppable a) (hg : TyGood b = true) :
       BridgeFrag Γ e1 a → BridgeFrag (Ctx.extend ⟨a.shiftR, m, []⟩ Γ.shiftR) e2 bBody →
       bBody.strengthen = some b → BridgeFrag Γ (.letIn e1 e2) b
   | split {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {e : Expr tv d (n + 2)}
-      {a1 a2 b : Ty tv d} {m1 m2 : Modality} :
+      {a1 a2 b : Ty tv d} {m1 m2 : Modality}
+      (hd1 : TyDroppable a1) (hd2 : TyDroppable a2) (hg : TyGood b = true) :
       BridgeFrag Γ v (.prod a1 a2) →
       BridgeFrag (Ctx.extend ⟨a2, m2, []⟩ (Ctx.extend ⟨a1, m1, []⟩ Γ)) e b →
       BridgeFrag Γ (.split v e) b
-  | absurd {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d} :
+  | absurd {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
+      (hg : TyGood a = true) :
       BridgeFrag Γ v .bot → BridgeFrag Γ (.absurd v) a
   | endReg {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {k : Fin d} {e : Expr tv d n}
-      {b : Ty tv d} : BridgeFrag (Ctx.cut k Γ) e b → BridgeFrag Γ (.endReg k e) b
-  /-- Mutable-reference allocation.  The payload is stored behind `.ref 0 ·`, which requires
-      `r = .topReg`, `a.wfAt r = true`, and `noPromptB a = true`. -/
-  | new {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v : Val tv d n} {a : Ty tv d} :
+      {b : Ty tv d} (hg : TyGood b = true) :
+      BridgeFrag (Ctx.cut k Γ) e b → BridgeFrag Γ (.endReg k e) b
+  /-- Mutable-reference allocation.  The payload is stored behind `.ref 0 ·` in the single
+      runtime region, which requires `r = .topReg`, `a.wfAt r = true`, `noPromptB a = true`, and
+      a *plain* payload: `rRefNew` asks for a payload well formed at the interior bound `1`, and
+      plainness (`rtOfP_eq_rtOf_of_plain`/`tyPlain_rtOf_wfB_zero`) is what turns the prompt
+      translation of the payload into a bound-`0` type. -/
+  | new {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v : Val tv d n} {a : Ty tv d}
+      (hg : TyGood (.ref r Modality.aff a) = true) :
       BridgeFrag Γ v a → r = .topReg → a.wfAt r = true → noPromptB a = true →
-      BridgeFrag Γ (.refNew r v) (.ref r Modality.aff a)
-  /-- Reading through a reference exposes the payload type, so it must be prompt-free. -/
+      TyPlain a = true → BridgeFrag Γ (.refNew r v) (.ref r Modality.aff a)
+  /-- Reading through a reference exposes the payload type.  Only an *affine* (`l0`) reference
+      erases to `.ref p ·`; a linear one erases to `.linRes p` and is read by the store rules,
+      not by `get`. -/
   | get {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {mRef : Modality}
-      {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v (.ref r mRef a) → noPromptB a = true → BridgeFrag Γ (.get v) a
+      {v : Val tv d n} {a : Ty tv d} (hg : TyGood a = true) :
+      BridgeFrag Γ v (.ref r mRef a) → mRef.lower = .l0 → noPromptB a = true →
+      BridgeFrag Γ (.get v) a
   /-- Writing through a reference exposes the payload type on both sides. -/
   | replace {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v1 v2 : Val tv d n}
-      {a : Ty tv d} :
+      {a : Ty tv d} (hg : TyGood a = true) :
       BridgeFrag Γ v1 (.ref r Modality.aff a) → BridgeFrag Γ v2 a → noPromptB a = true →
       BridgeFrag Γ (.replace v1 v2) a
+  /-- Reborrowing is a *view* step: the erased value is unchanged, so it bridges exactly when the
+      operand and result types erase identically. -/
   | reborrow {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r r' : Reg d} {m m' : Modality}
-      {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v (.ref r m a) → BridgeFrag Γ (.reborrow r' m' v) (.ref r' m' a)
+      {v : Val tv d n} {a : Ty tv d} (hg : TyGood (.ref r' m' a) = true) :
+      BridgeFrag Γ v (.ref r m a) → EraseEq (.ref r m a) (.ref r' m' a) →
+      BridgeFrag Γ (.reborrow r' m' v) (.ref r' m' a)
   | toDyn {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality} {sig : SigId}
-      {aid : AlgId} {v : Val tv d n} {bRet : Ty tv d} :
+      {aid : AlgId} {v : Val tv d n} {bRet : Ty tv d}
+      (hg : TyGood (.ref r m (.dyn sig bRet)) = true) :
       BridgeFrag Γ v (.ref r m (.algPass r m sig aid)) →
+      EraseEq (.ref r m (.algPass r m sig aid)) (.ref r m (.dyn sig bRet)) →
       BridgeFrag Γ (.toDyn sig v) (.ref r m (.dyn sig bRet))
   | withAlgPass {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r rAlg : Reg d} {m0 : Modality}
       {sig : SigId} {aid : AlgId} {vAlg : Val tv d n} {e : Expr tv d (n + 1)}
-      {bRet : Ty tv d} :
+      {bRet : Ty tv d} (hg : TyGood bRet = true) :
       BridgeFrag Γ vAlg (.algPass rAlg m0 sig aid) →
       BridgeFrag (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ) e bRet →
-      BridgeFrag Γ (.withAlgPass r vAlg e) bRet
+      m0.lower = .l0 → BridgeFrag Γ (.withAlgPass r vAlg e) bRet
   /-- **Active algebra scoping.**  The body is typed under the prompt binder
       `.contP (.local 0) …`, which the translation renders as the runtime prompt the machine
       allocates; `rtOfP_shiftR`/`rtCtxP_promptBinder` transport the body's typing to the
       extended environment `Fin.cases p σ`. -/
   | withAlgAct {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r rAlg : Reg d} {m0 : Modality}
       {g : ProtoId} {q : StateId} {aid : AlgId} {vAlg : Val tv d n}
-      {e : Expr tv (d + 1) (n + 1)} {bBody : Ty tv (d + 1)} {bRet : Ty tv d} :
+      {e : Expr tv (d + 1) (n + 1)} {bBody : Ty tv (d + 1)} {bRet : Ty tv d}
+      (hg : TyGood bRet = true) :
       BridgeFrag Γ vAlg (.algAct rAlg m0 g bRet aid) →
       BridgeFrag (Ctx.extend ⟨.contP (.local 0) m0 g q, m0, []⟩ Γ.shiftR) e bBody →
-      bBody.strengthen = some bRet → BridgeFrag Γ (.withAlgAct r vAlg e) bRet
-  /-- **Closures.**  A source closure erases to a *bound-`0`* closure, so its body must live in
-      the reference- and prompt-free fragment (`noRef`), which is typed at bound `0` with the
-      prompt-erasing context translation; `CtxPlain` makes the two translations of the ambient
-      context agree (`rtCtxP_eq_rtCtx1_of_plain`). -/
+      bBody.strengthen = some bRet → m0.lower = .l0 →
+      BridgeFrag Γ (.withAlgAct r vAlg e) bRet
+  /-- **Closures.**  A source `l0` closure erases to a *bound-`0`* closure of type
+      `.arrow 0 (rtOf a) (rtOf b)`, so its domain and codomain must be *plain* (`TyPlain`:
+      bound-`0` well formed and droppable) and its body must already be runtime-typable at bound
+      `0` under the machine's filtered context.  That last obligation is the one condition a
+      usage-free fragment cannot synthesise structurally (the body may contain linear
+      sub-derivations, whose erasures need a positive bound), so — like the existing branch-cover
+      `hcov` and single-use `hcont` — it is carried by the rule.  `CtxPlain`/`noRef` keep the
+      body inside the reference- and prompt-free fragment. -/
   | lam {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {Γ_out : Ctx tv d (n + 1)}
       {r : Reg d} {m : Modality} {a b : Ty tv d} {e : Expr tv d (n + 1)}
       {hbody : Typing Δ (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ) e b Γ_out}
+      (hg : TyGood (.arrow r m a b) = true)
       (hm : m.lower = .l0)
+      (hpa : TyPlain a = true) (hpb : TyPlain b = true)
       (hplain : CtxPlain Γ) (hnoref : noRef e = true)
+      (hb0 : ∀ (σ : Fin d → Nat) (ST : StoreTy),
+        RTyping ST 0 (RCtx.extend (rtOf a) (RCtx.filterWf 0 (rtCtxP σ Γ))) (erase e) (rtOf b))
       (hcov : ∀ S : Store, CoverAll S (erase e))
       (hcont : ∀ k : ContId, contOcc k (erase e) = 0) :
       BridgeFrag Γ (.lam r m a e) (.arrow r m a b)
   /-- **Application.**  `rApp` types the argument at the arrow's erased domain, so the domain and
       codomain must be *plain* for the prompt translation to coincide with the arrow's erasure. -/
   | app {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v1 v2 : Val tv d n} {r : Reg d}
-      {m : Modality} {a b : Ty tv d} :
+      {m : Modality} {a b : Ty tv d} (hg : TyGood b = true) :
       BridgeFrag Γ v1 (.arrow r m a b) → BridgeFrag Γ v2 a →
       TyPlain a = true → TyPlain b = true → BridgeFrag Γ (.app v1 v2) b
   /-- **Branching.**  `rCase` needs only `l0` binder checks, which every translated type
@@ -379,7 +466,8 @@ inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSo
       obligation-flow conditions of `CoverAll`'s `case` clause are carried by the rule (exactly
       the conditions `Proofs.MainSoundness.CoverAll` asks for). -/
   | case {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {e1 e2 : Expr tv d (n + 1)}
-      {a1 a2 b : Ty tv d} {m1 m2 : Modality} :
+      {a1 a2 b : Ty tv d} {m1 m2 : Modality}
+      (hd1 : TyDroppable a1) (hd2 : TyDroppable a2) (hg : TyGood b = true) :
       BridgeFrag Γ v (.sum a1 a2) → BridgeFrag (Ctx.extend ⟨a1, m1, []⟩ Γ) e1 b →
       BridgeFrag (Ctx.extend ⟨a2, m2, []⟩ Γ) e2 b →
       (∀ (S' : Store) (σ' : Fin n → List Loc) (l : Loc),
@@ -393,13 +481,14 @@ inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSo
       not mention its own type variable (`Ty.muFlat`), so that the one-step unfolding erases to
       the body itself (`rtOfP_instTV_eq`) and `rRoll` applies. -/
   | roll {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v : Val tv d n}
-      {body : Ty (tv + 1) d} :
+      {body : Ty (tv + 1) d} (hg : TyGood (.mu body) = true) :
       BridgeFrag Γ v (body.instTV (.mu body)) → Ty.muFlat body = true →
       BridgeFrag Γ (.roll v) (.mu body)
   /-- **Isomorphic recursion elimination** (`tUnroll`), under the same non-recursiveness
       side condition. -/
   | unroll {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {body : Ty (tv + 1) d}
-      {e : Expr tv d (n + 1)} {b : Ty tv d} {m : Modality} :
+      {e : Expr tv d (n + 1)} {b : Ty tv d} {m : Modality}
+      (hgu : TyDroppable (body.instTV (.mu body))) (hg : TyGood b = true) :
       BridgeFrag Γ v (.mu body) → BridgeFrag (Ctx.extend ⟨body.instTV (.mu body), m, []⟩ Γ) e b →
       Ty.muFlat body = true → BridgeFrag Γ (.unroll v e) b
 
@@ -423,7 +512,7 @@ def SupportedTy {tv d : Nat} (Δ : TyEnv tv) : Ty tv d → Bool
   | .mu body            => body.muFlat && SupportedTy (Δ.extendTy .type) body
   | .arrow r m a b      =>
       a.wfAt r && b.wfAt r &&
-      (if m.lower == .l1 then m.upper == .u1 else r == .topReg) &&
+      (if m.lower == .l1 then m.upper == .u1 else Reg.le .topReg r) &&
       (if m.lower == .l0 then TyPlain a && TyPlain b else true) &&
       SupportedTy Δ a && SupportedTy Δ b
   | .forallTy _ _       => false

@@ -59,7 +59,7 @@
                                ((commit #:cont k)
                                  (begin
                                    (vec-set! (intvec-items v) i (get (&* staged)))
-                                   (continue k ())))))))
+                                   (continue k (Unit))))))))
             (begin
               (transit! r x)
               #t))))

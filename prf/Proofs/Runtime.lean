@@ -128,4 +128,18 @@ theorem ConfigTypingLin.running {st : MachineState} {b : RTy}
   cases h
   exact ⟨_, _, _, _, rfl⟩
 
+/-! ### Determinism of the single-step relation -/
+
+/-- **The CEK machine is deterministic.**  Every `Step` rule applies to a disjoint shape of
+    source configuration: the source state fixes the head constructor of the control expression,
+    the top frame and — for the two-operand stack forms — the value shape, and the rules that do
+    share a source shape (`getOk`/`getDangled`, `replaceOk`/`replaceDangled`,
+    `refNewOk`/`refNewDangled`, `allocLinOk`/`allocLinDangled`, the four `consumeLin` rules,
+    `letExit`/`letExitLeaked`, `promptReturn`/`promptReturnLeaked`, and the three `resume`
+    rules) are separated by mutually exclusive hypotheses on the store lookup, the cell flags
+    or the continuation-table entry. -/
+theorem step_deterministic {st st1 st2 : MachineState}
+    (h1 : Step st st1) (h2 : Step st st2) : st1 = st2 := by
+  cases h1 <;> cases h2 <;> first | rfl | (exfalso; assumption) | simp_all
+
 end Irinquia.Proofs

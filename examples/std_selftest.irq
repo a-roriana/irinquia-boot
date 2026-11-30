@@ -116,9 +116,9 @@
       (let (([p String] (raw-alloc 8)))
         (begin
           (let (([zeroed String] (raw-memset p 0 8)))
-            ())
+            (Unit))
           (let (([filled String] (raw-memset p 65 3)))
-            ())
+            (Unit))
           (println (str-sub p 0 3))
           (raw-dealloc p))))
 

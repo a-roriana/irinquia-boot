@@ -17,6 +17,7 @@ import Proofs.Types
 import Proofs.Usage
 import Proofs.Protocol
 import Proofs.Metatheory
+import Proofs.TypingMeta
 import Proofs.CellsMono
 import Proofs.LevelUsage
 import Proofs.LinAccounting
@@ -26,7 +27,9 @@ import Proofs.StoreLinear
 import Proofs.Soundness
 import Proofs.ContLinear
 import Proofs.MainSoundness
+import Proofs.ProtocolSim
 import Proofs.Bridge
+import Proofs.FaithfulBridge
 import Proofs.Witnesses
 
 /-!
@@ -97,19 +100,24 @@ theorem ty_strengthen_shiftR {tv d : Nat} (a : Ty tv d) :
 /-! ### Leftover context and modality subtraction -/
 
 theorem modality_le_refl (m : Modality) :
-    Modality.le m m = true := sorry -- TODO(pi)
+    Modality.le m m = true :=
+  Proofs.modality_le_refl m
 
 theorem modality_le_trans (a b c : Modality) :
-    Modality.le a b = true → Modality.le b c = true → Modality.le a c = true := sorry -- TODO(pi)
+    Modality.le a b = true → Modality.le b c = true → Modality.le a c = true :=
+  Proofs.modality_le_trans a b c
 
 theorem modality_use_discharged {m m' : Modality} :
-    Modality.use m = some m' → m'.discharged = true := sorry -- TODO(pi)
+    Modality.use m = some m' → m'.discharged = true :=
+  Proofs.modality_use_discharged
 
 theorem ctx_le_refl {tv d n : Nat} (Γ : Ctx tv d n) :
-    CtxLe Γ Γ := sorry -- TODO(pi)
+    CtxLe Γ Γ :=
+  Proofs.ctx_le_refl Γ
 
 theorem ctx_le_trans {tv d n : Nat} {Γ1 Γ2 Γ3 : Ctx tv d n} :
-    CtxLe Γ1 Γ2 → CtxLe Γ2 Γ3 → CtxLe Γ1 Γ3 := sorry -- TODO(pi)
+    CtxLe Γ1 Γ2 → CtxLe Γ2 Γ3 → CtxLe Γ1 Γ3 :=
+  Proofs.ctx_le_trans
 
 /-! ### Bipartite protocol metatheory -/
 
@@ -141,7 +149,8 @@ theorem mergeAll_sound {l : List (Branch proto)} {s : PState proto}
 
 theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Γ_out : Ctx 0 0 0} :
     Typing TyEnv.empty Ctx.empty e a Γ_out →
-    ¬ Step (.running (erase e) [] srcS []) (.trapped .dangled) := sorry -- TODO(pi)
+    ¬ Step (.running (erase e) [] srcS []) (.trapped .dangled) :=
+  Proofs.no_dangled_on_well_typed
 
 /-! ### Layer 2 static metatheory (`Typing`) -/
 
@@ -163,7 +172,8 @@ theorem typing_weakening {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n m : Nat}
 theorem typing_shiftReg {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
     (ht : Typing Δ Γ_in t a Γ_out) :
-    Typing Δ Γ_in.shiftR (shiftRTerm t) a.shiftR Γ_out.shiftR := sorry -- TODO(pi)
+    Typing Δ Γ_in.shiftR (shiftRTerm t) a.shiftR Γ_out.shiftR :=
+  Proofs.typing_shiftReg ht
 
 theorem typing_subst {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_mid Γ_out : Ctx tv d n} {v : Val tv d n} {t : Term s tv d (n + 1)}
@@ -289,7 +299,8 @@ theorem type_safety_no_trap_lin_cov {st st' : MachineState} {b : RTy} :
   Proofs.type_safety_no_trap_lin_cov
 
 theorem step_deterministic {st st1 st2 : MachineState}
-    (h1 : Step st st1) (h2 : Step st st2) : st1 = st2 := sorry -- TODO(pi)
+    (h1 : Step st st1) (h2 : Step st st2) : st1 = st2 :=
+  Proofs.step_deterministic h1 h2
 
 /-! ### Protocol simulation (`ProtocolSpec` ↔ `Semantics` / `ConfigTypingLinCov`) -/
 
@@ -298,14 +309,16 @@ theorem step_simulates_proto {proto : ProtoSchema (Ty 0 0)}
     (hmatch : ConfigMatchesProto proto pcfg st b)
     (hstep : Step st st') :
     ∃ pcfg' : ProtoCfg proto,
-      ProtoSimStep proto pcfg pcfg' ∧ ConfigMatchesProto proto pcfg' st' b := sorry -- TODO(pi)
+      ProtoSimStep proto pcfg pcfg' ∧ ConfigMatchesProto proto pcfg' st' b :=
+  Proofs.step_simulates_proto hmatch hstep
 
 theorem stepStar_simulates_proto {proto : ProtoSchema (Ty 0 0)}
     {pcfg : ProtoCfg proto} {st st' : MachineState} {b : RTy}
     (hmatch : ConfigMatchesProto proto pcfg st b)
     (hstar : StepStar st st') :
     ∃ pcfg' : ProtoCfg proto,
-      ProtoSimStar proto pcfg pcfg' ∧ ConfigMatchesProto proto pcfg' st' b := sorry -- TODO(pi)
+      ProtoSimStar proto pcfg pcfg' ∧ ConfigMatchesProto proto pcfg' st' b :=
+  Proofs.stepStar_simulates_proto hmatch hstar
 
 /-! ## Layer 2 → Layer 1 — the single unified erasure bridge (`Proofs.Bridge`) -/
 
@@ -371,7 +384,8 @@ theorem usage_preserves_coverAll {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n 
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
     (ht : Typing Δ Γ_in t a Γ_out)
     (hfrag : SupportedFrag Δ Γ_in t a) :
-    ∀ S : Store, CoverAll S (erase t) := sorry -- TODO(pi)
+    ∀ S : Store, CoverAll S (erase t) :=
+  Proofs.usage_preserves_coverAll ht hfrag
 
 theorem usage_preserves_linearity {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
@@ -398,14 +412,16 @@ theorem usage_preserves_lin_cov {tv : Nat} {Δ : TyEnv tv}
     (hfrag : SupportedFrag Δ Ctx.empty e a) :
     CoverAll srcS (erase e) ∧
     LinAccounting srcS (exprObligs srcS (erase e)) ∧
-    NoConsumedLoc srcS (erase e) := sorry -- TODO(pi)
+    NoConsumedLoc srcS (erase e) :=
+  Proofs.usage_preserves_lin_cov ht hfrag
 
 theorem usage_preserves_cont_1shot {tv : Nat} {Δ : TyEnv tv}
     {e : Expr tv 0 0} {a : Ty tv 0} {Γ_out : Ctx tv 0 0}
     (ht : Typing Δ Ctx.empty e a Γ_out)
     (hfrag : SupportedFrag Δ Ctx.empty e a) :
     (∀ k : ContId, contOcc k (erase e) = 0) ∧
-    ContAccounting (erase e) [] [] := sorry -- TODO(pi)
+    ContAccounting (erase e) [] [] :=
+  Proofs.usage_preserves_cont_1shot ht hfrag
 
 theorem typing_implies_config_typing_lin_cov {tv : Nat} {Δ : TyEnv tv}
     {e : Expr tv 0 0} {a : Ty tv 0} {Γ_out : Ctx tv 0 0}
@@ -481,7 +497,8 @@ theorem capture_chain_no_trap :
 /-! ### 4. The unified Layer 2 fragment -/
 
 theorem unified_program_typable :
-    ∃ Γ_out : Ctx 0 0 0, Typing wEnv Ctx.empty xProg (.unit : Ty 0 0) Γ_out := sorry -- TODO(pi)
+    ∃ Γ_out : Ctx 0 0 0, Typing wEnv Ctx.empty xProg (.unit : Ty 0 0) Γ_out :=
+  Proofs.xProg_typable
 
 theorem unified_program_in_fragment :
     BridgeFrag (Ctx.empty (tv := 0) (d := 0)) xProg (.unit : Ty 0 0) :=

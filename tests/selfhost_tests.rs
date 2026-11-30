@@ -1113,42 +1113,42 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
 
 (define-alg (Trace) #:as sink-alg
   (define #:effect (sink [msg String] #:cont k)
-    (begin (println (str-concat "sink " msg)) (continue k ()))))
+    (begin (println (str-concat "sink " msg)) (continue k (Unit)))))
 
 (define-alg (Trace) #:as trace-alg
   (define #:effect (trace [msg String] #:cont k)
-    (begin (println (str-concat "trace " msg)) (continue k ()))))
+    (begin (println (str-concat "trace " msg)) (continue k (Unit)))))
 
 ;; a `#:partial` template: provides `trace`, takes the rest algebra as its tail
 (define-alg #:partial (Trace) #:as trace-base
   (define #:effect (trace [msg String] #:cont k)
-    (begin (println (str-concat "partial " msg)) (continue k ()))))
+    (begin (println (str-concat "partial " msg)) (continue k (Unit)))))
 
 (define [(partial-run) Unit]
   (with-alg (trace-base sink-alg)
     (begin
-      (call/alg (trace "a") ((k) ()))
-      (call/alg (sink "a") ((k) ())))))
+      (call/alg (trace "a") ((k) (Unit)))
+      (call/alg (sink "a") ((k) (Unit))))))
 
 ;; an anonymous `(alg ...)` with `#:from`, which installs the named algebra too
 (define [(from-run) Unit]
   (with-alg (((alg (Trace)
                 (define #:effect (sink [msg String] #:cont k)
-                  (begin (println (str-concat "local " msg)) (continue k ())))
+                  (begin (println (str-concat "local " msg)) (continue k (Unit))))
                 #:from trace-alg)))
     (begin
-      (call/alg (trace "b") ((k) ()))
-      (call/alg (sink "b") ((k) ())))))
+      (call/alg (trace "b") ((k) (Unit)))
+      (call/alg (sink "b") ((k) (Unit))))))
 
 ;; an anonymous `(alg ...)` bound by a plain `define` is an algebra value
 (define bound-alg
   (alg (Trace)
     (define #:effect (sink [msg String] #:cont k)
-      (begin (println (str-concat "bound " msg)) (continue k ())))))
+      (begin (println (str-concat "bound " msg)) (continue k (Unit))))))
 
 (define [(value-run) Unit]
   (with-alg (bound-alg)
-    (call/alg (sink "c") ((k) ()))))
+    (call/alg (sink "c") ((k) (Unit)))))
 
 (define [(main) Int]
   (begin
@@ -2073,7 +2073,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
                                  ((commit #:cont k)
                                    (begin
                                      (replace target (get (&* slot)))
-                                     (continue k ())))))))
+                                     (continue k (Unit))))))))
               (begin
                 (transit! r 42)
                 (println (str-concat "value " (int->str (get (&* target)))))))))
@@ -2452,6 +2452,108 @@ bytebuf freed 8
             "{name}: unexpected diagnostic"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A clean `define-sig` / `define-alg` example: passive methods, a flat static
+/// algebra, `with-alg`, and `#:from` composition.  Stage 2 must check it, build
+/// it, and print the exact expected lines.  The same stage must also reject a
+/// bare `()` expression with a diagnostic that points at `(Unit)`.
+#[test]
+fn selfhost_define_sig_alg_example_and_bare_unit_rejection() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("define-sig-alg");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 -> stage 1 -> stage 2; the example is compiled by stage 2.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    let example = root.join("examples/define_sig_alg.irq");
+    let check = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&example)
+        .arg("--check")
+        .output()
+        .expect("run stage2 --check on the algebra example");
+    let check_stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        check.status.success() && check_stdout.contains("selfhost: ok"),
+        "stage2 --check rejected {}; stdout:
+{check_stdout}",
+        example.display()
+    );
+
+    let example_bin = dir.join("define_sig_alg");
+    build(&stage2, &example, &example_bin);
+    let run = Command::new(&example_bin)
+        .current_dir(&dir)
+        .output()
+        .expect("run the define-sig/define-alg example");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "example exited {:?}, stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello, irinquia\ngoodbye, irinquia\nhello, again\n",
+        "unexpected example output"
+    );
+
+    // Bare `()` is not a value literal; the diagnostic must name `(Unit)`.
+    let bare = dir.join("bare-unit.irq");
+    fs::write(&bare, "(define [(main) Int]\n  ())\n").expect("write bare-unit source");
+    let rejected = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&bare)
+        .arg("--check")
+        .output()
+        .expect("run stage2 --check on bare ()");
+    assert!(
+        !rejected.status.success(),
+        "stage2 --check accepted a bare () expression"
+    );
+    let stdout = String::from_utf8_lossy(&rejected.stdout);
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    let diagnostics = format!("{stdout}{stderr}");
+    assert!(
+        diagnostics.contains("bare ()") && diagnostics.contains("(Unit)"),
+        "bare () diagnostic did not point at (Unit): {diagnostics}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

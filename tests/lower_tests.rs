@@ -93,6 +93,21 @@ fn lowers_if_begin_and_let() {
     assert!(ir.contains("br i1"));
 }
 
+#[test]
+fn lowers_sequential_let_bindings() {
+    let ir = emit(
+        r#"
+        (define [(step [x Int]) Int]
+          (let (([a Int] (+ x 1))
+                ([b Int] (+ a 1)))
+            b))
+        "#,
+    );
+    assert!(ir.contains("define i64 @\"root::step\""));
+    // Each initializer sees the previous binding, so both additions lower.
+    assert_eq!(ir.matches("add i64").count(), 2, "{ir}");
+}
+
 // ---------------------------------------------------------------------------
 // define-type, construction, projection, elim
 // ---------------------------------------------------------------------------
@@ -281,6 +296,14 @@ fn rejects_forms_that_are_not_lowered_yet() {
     );
     // `Point` is not declared, so its layout is unknown.
     expect_error("(define (f [p Point]) Int (. p x))", "projection");
+}
+
+#[test]
+fn rejects_bare_unit_literals_and_accepts_the_unit_constructor() {
+    expect_error("(define [(main) Int] ())", "bare ()");
+    expect_error("(define [(main) Int] [])", "bare ()");
+    let ir = emit("(define [(main) Unit] (Unit))");
+    assert!(ir.contains("define void @\"root::main\"()"), "{ir}");
 }
 
 #[test]

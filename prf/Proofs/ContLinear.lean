@@ -929,4 +929,328 @@ theorem ContAccounting.of_le {e e' : EExpr 0} {F F' : List Frame} {K K' : List C
       Nat.le_trans (h k) (hsrc.budget k)
     rwa [← hK k] at hle⟩
 
+
+/-! ### `recLam` bodies carry no location literal
+
+The TCO rule `Step.fixBeta`/`appRecBeta` introduced the recursive-closure value `.recLam e`,
+whose body is typed at runtime bound `0` (`rRecLam`).  Because no location rule can fire at
+bound `0` (`rLoc`/`rLinLoc` demand `l.regId < 0`), such a body contains no location literal at
+all.  That is exactly the extra information the freshness theory `NoConsumedLoc` needs: its
+`.recLam` clause descends into the body, whereas the obligation function `termObligsσ` skips it.
+-/
+
+/-- `noLoc t = true` iff the erased term contains no location literal at all. -/
+def noLoc : {s : TermSort} → {n : Nat} → ETerm s n → Bool
+  | _, _, .var _        => true
+  | _, _, .unit         => true
+  | _, _, .loc _        => false
+  | _, _, .lam e        => noLoc e
+  | _, _, .pair v1 v2   => noLoc v1 && noLoc v2
+  | _, _, .inl v        => noLoc v
+  | _, _, .inr v        => noLoc v
+  | _, _, .roll v       => noLoc v
+  | _, _, .algPass      => true
+  | _, _, .algAct       => true
+  | _, _, .contP _      => true
+  | _, _, .contD _      => true
+  | _, _, .recLam e     => noLoc e
+  | _, _, .val v        => noLoc v
+  | _, _, .app v1 v2    => noLoc v1 && noLoc v2
+  | _, _, .letReg e1 e2 => noLoc e1 && noLoc e2
+  | _, _, .split v e    => noLoc v && noLoc e
+  | _, _, .case v e1 e2 => noLoc v && noLoc e1 && noLoc e2
+  | _, _, .unroll v e   => noLoc v && noLoc e
+  | _, _, .fix v        => noLoc v
+  | _, _, .absurd v     => noLoc v
+  | _, _, .borReg _ e   => noLoc e
+  | _, _, .refNew _ v   => noLoc v
+  | _, _, .get v        => noLoc v
+  | _, _, .replace v1 v2 => noLoc v1 && noLoc v2
+  | _, _, .projRef _ v  => noLoc v
+  | _, _, .withAlgPass v e => noLoc v && noLoc e
+  | _, _, .withAlgAct v e  => noLoc v && noLoc e
+  | _, _, .resume vK _ v => noLoc vK && noLoc v
+  | _, _, .allocLin _   => true
+  | _, _, .consumeLin v => noLoc v
+  | _, _, .capture      => true
+
+/-- Every `recLam` body occurring in the term contains no location literal. -/
+def RecLamNoLoc : {s : TermSort} → {n : Nat} → ETerm s n → Prop
+  | _, _, .var _        => True
+  | _, _, .unit         => True
+  | _, _, .loc _        => True
+  | _, _, .lam e        => RecLamNoLoc e
+  | _, _, .pair v1 v2   => RecLamNoLoc v1 ∧ RecLamNoLoc v2
+  | _, _, .inl v        => RecLamNoLoc v
+  | _, _, .inr v        => RecLamNoLoc v
+  | _, _, .roll v       => RecLamNoLoc v
+  | _, _, .algPass      => True
+  | _, _, .algAct       => True
+  | _, _, .contP _      => True
+  | _, _, .contD _      => True
+  | _, _, .recLam e     => noLoc e = true
+  | _, _, .val v        => RecLamNoLoc v
+  | _, _, .app v1 v2    => RecLamNoLoc v1 ∧ RecLamNoLoc v2
+  | _, _, .letReg e1 e2 => RecLamNoLoc e1 ∧ RecLamNoLoc e2
+  | _, _, .split v e    => RecLamNoLoc v ∧ RecLamNoLoc e
+  | _, _, .case v e1 e2 => RecLamNoLoc v ∧ RecLamNoLoc e1 ∧ RecLamNoLoc e2
+  | _, _, .unroll v e   => RecLamNoLoc v ∧ RecLamNoLoc e
+  | _, _, .fix v        => RecLamNoLoc v
+  | _, _, .absurd v     => RecLamNoLoc v
+  | _, _, .borReg _ e   => RecLamNoLoc e
+  | _, _, .refNew _ v   => RecLamNoLoc v
+  | _, _, .get v        => RecLamNoLoc v
+  | _, _, .replace v1 v2 => RecLamNoLoc v1 ∧ RecLamNoLoc v2
+  | _, _, .projRef _ v  => RecLamNoLoc v
+  | _, _, .withAlgPass v e => RecLamNoLoc v ∧ RecLamNoLoc e
+  | _, _, .withAlgAct v e  => RecLamNoLoc v ∧ RecLamNoLoc e
+  | _, _, .resume vK _ v => RecLamNoLoc vK ∧ RecLamNoLoc v
+  | _, _, .allocLin _   => True
+  | _, _, .consumeLin v => RecLamNoLoc v
+  | _, _, .capture      => True
+
+/-- A term with no location literal satisfies `NoConsumedLoc` in every store. -/
+theorem noConsumedLoc_of_noLoc {S : Store} :
+    ∀ {n : Nat} {s : TermSort} (t : ETerm s n), noLoc t = true → NoConsumedLoc S t
+  | _, _, .var _, _ => trivial
+  | _, _, .unit, _ => trivial
+  | _, _, .loc _, h => by simp [noLoc] at h
+  | _, _, .lam e, h => noConsumedLoc_of_noLoc e h
+  | _, _, .pair v1 v2, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v1 h.1, noConsumedLoc_of_noLoc v2 h.2⟩
+  | _, _, .inl v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .inr v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .roll v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .algPass, _ => trivial
+  | _, _, .algAct, _ => trivial
+  | _, _, .contP _, _ => trivial
+  | _, _, .contD _, _ => trivial
+  | _, _, .recLam e, h => noConsumedLoc_of_noLoc e h
+  | _, _, .val v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .app v1 v2, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v1 h.1, noConsumedLoc_of_noLoc v2 h.2⟩
+  | _, _, .letReg e1 e2, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc e1 h.1, noConsumedLoc_of_noLoc e2 h.2⟩
+  | _, _, .split v e, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v h.1, noConsumedLoc_of_noLoc e h.2⟩
+  | _, _, .case v e1 e2, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v h.1.1, noConsumedLoc_of_noLoc e1 h.1.2,
+        noConsumedLoc_of_noLoc e2 h.2⟩
+  | _, _, .unroll v e, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v h.1, noConsumedLoc_of_noLoc e h.2⟩
+  | _, _, .fix v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .absurd v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .borReg _ e, h => noConsumedLoc_of_noLoc e h
+  | _, _, .refNew _ v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .get v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .replace v1 v2, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v1 h.1, noConsumedLoc_of_noLoc v2 h.2⟩
+  | _, _, .projRef _ v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .withAlgPass v e, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v h.1, noConsumedLoc_of_noLoc e h.2⟩
+  | _, _, .withAlgAct v e, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc v h.1, noConsumedLoc_of_noLoc e h.2⟩
+  | _, _, .resume vK _ v, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      exact ⟨noConsumedLoc_of_noLoc vK h.1, noConsumedLoc_of_noLoc v h.2⟩
+  | _, _, .allocLin _, _ => trivial
+  | _, _, .consumeLin v, h => noConsumedLoc_of_noLoc v h
+  | _, _, .capture, _ => trivial
+
+
+/-- `liftOblig` of an all-nil assignment is all-nil. -/
+theorem liftOblig_nil {n : Nat} {σ : Fin n → List Loc} (h : ∀ x, σ x = ([] : List Loc)) :
+    ∀ y, liftOblig σ y = [] := by
+  intro y
+  cases y using Fin.cases with
+  | zero => rfl
+  | succ k => exact h k
+
+/-- A term with no location literal owns no store obligation, for any all-nil assignment. -/
+theorem termObligsσ_nil_of_noLoc {S : Store} :
+    ∀ {n : Nat} {s : TermSort} (t : ETerm s n) {σ : Fin n → List Loc},
+      (∀ x, σ x = ([] : List Loc)) → noLoc t = true → termObligsσ S σ t = []
+  | _, _, .var x, _, hσ, _ => hσ x
+  | _, _, .unit, _, _, _ => rfl
+  | _, _, .loc _, _, _, h => by simp [noLoc] at h
+  | _, _, .lam e, _, hσ, h => termObligsσ_nil_of_noLoc e (liftOblig_nil hσ) h
+  | _, _, .pair v1 v2, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v1 hσ h.1,
+        termObligsσ_nil_of_noLoc v2 hσ h.2]
+  | _, _, .inl v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .inr v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .roll v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .algPass, _, _, _ => rfl
+  | _, _, .algAct, _, _, _ => rfl
+  | _, _, .contP _, _, _, _ => rfl
+  | _, _, .contD _, _, _, _ => rfl
+  | _, _, .recLam e, _, _, _ => rfl
+  | _, _, .val v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .app v1 v2, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v1 hσ h.1,
+        termObligsσ_nil_of_noLoc v2 hσ h.2]
+  | _, _, .letReg e1 e2, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc e1 hσ h.1,
+        termObligsσ_nil_of_noLoc e2 (liftOblig_nil hσ) h.2]
+  | _, _, .split v e, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v hσ h.1,
+        termObligsσ_nil_of_noLoc e (liftOblig_nil (liftOblig_nil hσ)) h.2]
+  | _, _, .case v e1 e2, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v hσ h.1.1,
+        termObligsσ_nil_of_noLoc e1 (liftOblig_nil hσ) h.1.2,
+        termObligsσ_nil_of_noLoc e2 (liftOblig_nil hσ) h.2]
+  | _, _, .unroll v e, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v hσ h.1,
+        termObligsσ_nil_of_noLoc e (liftOblig_nil hσ) h.2]
+  | _, _, .fix v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .absurd v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .borReg x e, _, hσ, h =>
+      by simp [termObligsσ, hσ x, termObligsσ_nil_of_noLoc e (liftOblig_nil hσ) h]
+  | _, _, .refNew _ v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .get v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .replace v1 v2, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v1 hσ h.1,
+        termObligsσ_nil_of_noLoc v2 hσ h.2]
+  | _, _, .projRef _ v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .withAlgPass v e, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v hσ h.1,
+        termObligsσ_nil_of_noLoc e (liftOblig_nil hσ) h.2]
+  | _, _, .withAlgAct v e, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc v hσ h.1,
+        termObligsσ_nil_of_noLoc e (liftOblig_nil hσ) h.2]
+  | _, _, .resume vK _ v, _, hσ, h => by
+      simp only [noLoc, Bool.and_eq_true] at h
+      simp [termObligsσ, termObligsσ_nil_of_noLoc vK hσ h.1,
+        termObligsσ_nil_of_noLoc v hσ h.2]
+  | _, _, .allocLin _, _, _, _ => rfl
+  | _, _, .consumeLin v, _, hσ, h => termObligsσ_nil_of_noLoc v hσ h
+  | _, _, .capture, _, _, _ => rfl
+
+/-- A term with no location literal owns no obligation in the store. -/
+theorem exprObligs_nil_of_noLoc {S : Store} {n : Nat} {t : EExpr n}
+    (h : noLoc t = true) : exprObligs S t = [] :=
+  termObligsσ_nil_of_noLoc t (fun _ => rfl) h
+
+/-- A term typed at runtime bound `0` contains no location literal: every location rule
+    (`rLoc`, `rLinLoc`) demands `l.regId < 0`, and `rWithAlgAct` demands `0 < 0`. -/
+theorem noLoc_of_rtyping_zero {ST : StoreTy} {b : Nat} {n : Nat} {s : TermSort}
+    {Γ : RCtx n} {t : ETerm s n} {a : RTy} (h : RTyping ST b Γ t a) (hb : b = 0) :
+    noLoc t = true := by
+  revert hb
+  induction h with
+  | rVar _ _ => intro _; rfl
+  | rUnit => intro _; rfl
+  | rLoc hl _ _ _ _ => intro hb; simp only [noLoc]; omega
+  | rLinLoc hl _ _ => intro hb; simp only [noLoc]; omega
+  | rLam hrle _ _ _ _ ih => intro hb; exact ih (by omega)
+  | rPair _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rInl _ _ ih => intro hb; simp [noLoc, ih hb]
+  | rInr _ _ ih => intro hb; simp [noLoc, ih hb]
+  | rAlgPass _ => intro _; rfl
+  | rAlgAct _ => intro _; rfl
+  | rContP _ => intro _; rfl
+  | rRoll _ ih => intro hb; simp [noLoc, ih hb]
+  | rContD _ => intro _; rfl
+  | rRecLam _ _ _ _ _ ih => intro _; exact ih rfl
+  | rVal _ ih => intro hb; simp [noLoc, ih hb]
+  | rApp _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rLetReg _ _ _ _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rSplit _ _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rCase _ _ _ _ _ ih1 ih2 ih3 => intro hb; simp [noLoc, ih1 hb, ih2 hb, ih3 hb]
+  | rAbsurd _ _ ih => intro hb; simp [noLoc, ih hb]
+  | rFix _ _ ih => intro hb; simp [noLoc, ih hb]
+  | rRefNew _ _ _ _ _ ih => intro hb; simp [noLoc, ih hb]
+  | rGet _ ih => intro hb; simp [noLoc, ih hb]
+  | rReplace _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rWithAlgPass _ _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rWithAlgAct hp _ _ _ _ _ => intro hb; exact absurd hb (by omega)
+  | rUnroll _ _ _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rBorReg _ _ _ _ ih => intro hb; simp [noLoc, ih hb]
+  | rProjRefFst _ ih => intro hb; simp [noLoc, ih hb]
+  | rProjRefSnd _ ih => intro hb; simp [noLoc, ih hb]
+  | rResume _ _ ih1 ih2 => intro hb; simp [noLoc, ih1 hb, ih2 hb]
+  | rAllocLin _ _ => intro _; rfl
+  | rConsumeLin _ ih => intro hb; simp [noLoc, ih hb]
+
+
+/-- Every `recLam` body occurring in a well-typed term contains no location literal
+    (`rRecLam` types its body at bound `0`).  The `bound ≤ ST.length` side condition is only
+    used to instantiate the store-polymorphic premise of `rWithAlgAct`. -/
+theorem RecLamNoLoc_of_rtyping {ST : StoreTy} :
+    ∀ {b : Nat} {n : Nat} {s : TermSort} {Γ : RCtx n} {t : ETerm s n} {a : RTy},
+      RTyping ST b Γ t a → b ≤ ST.length → RecLamNoLoc t := by
+  intro b n s Γ t a h
+  induction h with
+  | rVar _ _ => intro _; trivial
+  | rUnit => intro _; trivial
+  | rLoc _ _ _ _ _ => intro _; trivial
+  | rLinLoc _ _ _ => intro _; trivial
+  | rLam hrle _ _ _ _ ih => intro hle; exact ih (by omega)
+  | rPair _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rInl _ _ ih => intro hle; exact ih hle
+  | rInr _ _ ih => intro hle; exact ih hle
+  | rAlgPass _ => intro _; trivial
+  | rAlgAct _ => intro _; trivial
+  | rContP _ => intro _; trivial
+  | rRoll _ ih => intro hle; exact ih hle
+  | rContD _ => intro _; trivial
+  | rRecLam _ _ _ hbody _ _ => intro _; exact noLoc_of_rtyping_zero hbody rfl
+  | rVal _ ih => intro hle; exact ih hle
+  | rApp _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rLetReg _ _ _ _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rSplit _ _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rCase _ _ _ _ _ ih1 ih2 ih3 => intro hle; exact ⟨ih1 hle, ih2 hle, ih3 hle⟩
+  | rAbsurd _ _ ih => intro hle; exact ih hle
+  | rFix _ _ ih => intro hle; exact ih hle
+  | rRefNew _ _ _ _ _ ih => intro hle; exact ih hle
+  | rGet _ ih => intro hle; exact ih hle
+  | rReplace _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rWithAlgPass _ _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rWithAlgAct _ _ _ hall _ ihv ihe =>
+      intro hle
+      refine ⟨ihv hle, ihe _ _ hle rfl (stCellsLeBelow_refl _ _) ?_⟩
+      simp
+  | rUnroll _ _ _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rBorReg _ _ _ _ ih => intro hle; exact ih hle
+  | rProjRefFst _ ih => intro hle; exact ih hle
+  | rProjRefSnd _ ih => intro hle; exact ih hle
+  | rResume _ _ ih1 ih2 => intro hle; exact ⟨ih1 hle, ih2 hle⟩
+  | rAllocLin _ _ => intro _; trivial
+  | rConsumeLin _ ih => intro hle; exact ih hle
+
+/-- Stack-level form of `RecLamNoLoc`: every suspended `let` body satisfies it. -/
+def StackRecLamNoLoc : List Frame → Prop
+  | []               => True
+  | .letCont e2 :: F => RecLamNoLoc e2 ∧ StackRecLamNoLoc F
+  | .letMark _ :: F  => StackRecLamNoLoc F
+  | .prompt _ :: F   => StackRecLamNoLoc F
+
+theorem StackRecLamNoLoc_of_stackTyping {ST : StoreTy} :
+    ∀ {b : Nat} {F : List Frame} {a b' : RTy},
+      StackTyping ST b F a b' → b ≤ ST.length → StackRecLamNoLoc F := by
+  intro b F a b' h
+  induction h with
+  | sNil => intro _; trivial
+  | sLetCont _ _ hbody _ _ ih => intro hle; exact ⟨RecLamNoLoc_of_rtyping hbody hle, ih hle⟩
+  | sLetMark _ _ _ _ _ ih => intro hle; exact ih (by omega)
+  | sPrompt _ _ _ _ _ ih => intro hle; exact ih (by omega)
+
 end Irinquia.Proofs

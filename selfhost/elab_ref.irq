@@ -177,10 +177,38 @@
 
 ;;; --- passive method implementations ----------------------------------------
 
+;;; The `(m [p T] ...)` header of a method clause, written either bare or inside
+;;; the unified `[(m [p T] ...) Ret]` brackets.
+(define [(method-header-node [p Prog] [clause Int]) Int]
+  (let (([target Int] (child p clause 1)))
+    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+      (head-of p target)
+      target)))
+
+;;; The return-type node of a method clause, or `-1` when omitted.
+(define [(method-ret-node [p Prog] [clause Int]) Int]
+  (let (([target Int] (child p clause 1)))
+    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+      (child p target 1)
+      (let (([cand Int] (child p clause 2)))
+        (if (and (>= cand 0)
+                 (>= (next-of p cand) 0)
+                 (= (type-node? p cand) 1))
+          cand
+          -1)))))
+
+;;; The first body form of a method clause.
+(define [(method-body-node [p Prog] [clause Int]) Int]
+  (let (([target Int] (child p clause 1)))
+    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+      (next-of p target)
+      (let (([ret Int] (method-ret-node p clause)))
+        (if (< ret 0) (child p clause 2) (next-of p ret))))))
+
 ;;; The dispatch type of a passive-method clause: the declared type of its first
 ;;; parameter, i.e. the `Sig`'s first `Type*` argument.
 (define [(method-clause-key [p Prog] [clause Int]) Int]
-  (let (([sig-n Int] (child p clause 1)))
+  (let (([sig-n Int] (method-header-node p clause)))
     (if (< sig-n 0)
       -1
       (let (([ps Int] (next-of p (head-of p sig-n))))
@@ -207,8 +235,10 @@
 ;;; the function is materialised under an internal name.
 (define [(method-define [p Prog] [clause Int]) Int]
   (let (([a Arena] (. p arena))
-      ([hdr Int] (child p clause 1))
-      ([ret Int] (child p clause 2)))
+      ([target Int] (child p clause 1))
+      ([hdr Int] (method-header-node p clause))
+      ([ret Int] (method-ret-node p clause))
+      ([body Int] (method-body-node p clause)))
     (let (([name-n Int] (add-node a 0
                          (str-concat "$m" (int->str clause)) 0))
         ([hdr2 Int] (add-node a KIND-LIST "" 0))
@@ -223,8 +253,13 @@
         (set-node-next a name-n (next-of p (head-of p hdr)))
         (append-child a form (add-node a KIND-SYM "define" 0))
         (append-child a form hdr2)
-        ;; `ret` still links the body forms, so appending it appends them too
-        (append-child a form ret)
+        ;; In a bare header `ret` still links the body forms; in a bracketed
+        ;; one the body follows the bracket, so it is appended separately.
+        (if (>= ret 0) (append-child a form ret) 0)
+        (if (and (>= body 0)
+                 (or (= (kind-of p target) KIND-BRACKET) (< ret 0)))
+          (append-child a form body)
+          0)
         form))))
 
 ;;; Compile one passive-method clause into a top-level function and return its
@@ -417,7 +452,7 @@
           (loop (p-b c sp)))))))
 
 ;;; Is `clause` a passive-method clause of an algebra?
-;;; `(define (m [p T] ...) Ret body ...)` — a `#:effect` clause has the
+;;; `[(m [p T] ...) Ret]` / `(m [p T] ...) Ret` — a `#:effect` clause has the
 ;;; `#:effect` marker in the head position of its operation form instead.
 (define [(is-method-clause [p Prog] [clause Int]) Int]
   (if (or (< clause 0) (not (= (kind-of p clause) KIND-LIST)))
@@ -425,7 +460,7 @@
     (let (([h Int] (head-of p clause)))
       (if (or (< h 0) (not (= (kind-of p h) KIND-SYM)) (not (str= (name-of p h) "define")))
         0
-        (let (([sig-n Int] (child p clause 1)))
+        (let (([sig-n Int] (method-header-node p clause)))
           (if (or (< sig-n 0) (not (= (kind-of p sig-n) KIND-LIST)))
             0
             (let (([opn Int] (head-of p sig-n)))
