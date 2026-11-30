@@ -1,6 +1,7 @@
 import Runtime
 import Proofs.LinAccounting
 import Proofs.RValOblig
+import Proofs.Runtime
 
 set_option linter.unusedSimpArgs false
 
@@ -22,6 +23,9 @@ We define, for the existing (affine) `RTyping`/`StackTyping`:
   per-variable assignment `σ` (the bound variable of every binder owns nothing, i.e. `σ` is
   lifted by `liftOblig`);
 * `exprObligs`/`stackObligs` -- the closed forms (`σ ≡ []`).
+
+(The four definitions above, and the occurrence count `oblCount` used throughout this file,
+are specification and live in `Runtime.lean`; this module proves the identities about them.)
 
 The identities proved here are the ones a preservation proof consumes:
 
@@ -140,7 +144,7 @@ theorem termObligsσ_append_region (S : Store) {n : Nat} (σ : Fin n → List Lo
   | _, .absurd v     => termObligsσ_append_region S σ v
   | _, .borReg _ e   => by
       simp only [termObligsσ, termObligsσ_append_region S (liftOblig σ) e]
-  | _, .refNew v     => termObligsσ_append_region S σ v
+  | _, .refNew _ v     => termObligsσ_append_region S σ v
   | _, .get v        => termObligsσ_append_region S σ v
   | _, .replace v1 v2 => by
       simp only [termObligsσ, termObligsσ_append_region S σ v1,
@@ -535,7 +539,7 @@ theorem termObligsσ_storeUpdate {S : Store} {l : Loc} {v : EVal 0} {n : Nat}
   | _, .absurd v => termObligsσ_storeUpdate σ v
   | _, .borReg _ e => by
       simp only [termObligsσ, termObligsσ_storeUpdate (liftOblig σ) e]
-  | _, .refNew v => termObligsσ_storeUpdate σ v
+  | _, .refNew _ v => termObligsσ_storeUpdate σ v
   | _, .get v => termObligsσ_storeUpdate σ v
   | _, .replace v1 v2 => by
       simp only [termObligsσ, termObligsσ_storeUpdate σ v1, termObligsσ_storeUpdate σ v2]
@@ -656,7 +660,7 @@ theorem termObligsσ_storeFree {S : Store} {i : Nat} {n : Nat} (σ : Fin n → L
   | _, .borReg _ e => by
       simp only [termObligsσ, List.filter_append, liftOblig_filter,
         termObligsσ_storeFree (liftOblig σ) e]
-  | _, .refNew v => termObligsσ_storeFree σ v
+  | _, .refNew _ v => termObligsσ_storeFree σ v
   | _, .get v => termObligsσ_storeFree σ v
   | _, .replace v1 v2 => by
       simp only [termObligsσ, termObligsσ_storeFree σ v1, termObligsσ_storeFree σ v2,
@@ -851,7 +855,7 @@ theorem termObligsσ_storeConsumeLinear {S : Store} {l : Loc} {n : Nat}
   | _, .borReg _ e => by
       simp only [termObligsσ, List.filter_append, liftOblig_filter_consume,
         termObligsσ_storeConsumeLinear (liftOblig σ) e]
-  | _, .refNew v => termObligsσ_storeConsumeLinear σ v
+  | _, .refNew _ v => termObligsσ_storeConsumeLinear σ v
   | _, .get v => termObligsσ_storeConsumeLinear σ v
   | _, .replace v1 v2 => by
       simp only [termObligsσ, termObligsσ_storeConsumeLinear σ v1,
@@ -1133,7 +1137,7 @@ theorem termObligsσ_ren {S : Store} :
       simp only [renETerm, termObligsσ]
       rw [h x]
       rw [termObligsσ_ren (liftRen ρ) (liftOblig_agree h) e]
-  | _, _, ρ, _, _, h, _, .refNew v => termObligsσ_ren ρ h v
+  | _, _, ρ, _, _, h, _, .refNew _ v => termObligsσ_ren ρ h v
   | _, _, ρ, _, _, h, _, .get v => termObligsσ_ren ρ h v
   | _, _, ρ, _, _, h, _, .replace v1 v2 => by
       simp only [renETerm, termObligsσ, termObligsσ_ren ρ h v1, termObligsσ_ren ρ h v2]
@@ -1221,7 +1225,7 @@ theorem termObligsσ_subETerm {S : Store} {n m : Nat} {τ : Fin n → EVal m}
       simp only [subETerm, termObligsσ]
       rw [termObligsσ_subETerm (σ := liftOblig σ) (τ := liftSub τ) e]
       rw [termObligsσ_liftSub]
-  | _, .refNew v => termObligsσ_subETerm v
+  | _, .refNew _ v => termObligsσ_subETerm v
   | _, .get v => termObligsσ_subETerm v
   | _, .replace v1 v2 => by
       simp only [subETerm, termObligsσ, termObligsσ_subETerm v1, termObligsσ_subETerm v2]
@@ -1248,44 +1252,6 @@ namespace Irinquia.Proofs
 end Irinquia.Proofs
 
 namespace Irinquia.Proofs
-
-/-! ## 11. Occurrence counts and point updates (substitution permutations, part 1) -/
-
-/-- `oblCount t x`: owning occurrences of the variable at index `x`, using the same traversal
-    as `termObligsσ` (so a closure body is counted too). -/
-def oblCount : {s : TermSort} → {n : Nat} → ETerm s n → Fin n → Nat
-  | _, _, .var y, x => bit (y.val == x.val)
-  | _, _, .unit, _ => 0
-  | _, _, .loc _, _ => 0
-  | _, _, .lam e, x => oblCount e x.succ
-  | _, _, .recLam _, _ => 0
-  | _, _, .capture, _ => 0
-  | _, _, .pair v1 v2, x => oblCount v1 x + oblCount v2 x
-  | _, _, .inl v, x => oblCount v x
-  | _, _, .inr v, x => oblCount v x
-  | _, _, .roll v, x => oblCount v x
-  | _, _, .algPass, _ => 0
-  | _, _, .algAct, _ => 0
-  | _, _, .contP _, _ => 0
-  | _, _, .contD _, _ => 0
-  | _, _, .val v, x => oblCount v x
-  | _, _, .app v1 v2, x => oblCount v1 x + oblCount v2 x
-  | _, _, .letReg e1 e2, x => oblCount e1 x + oblCount e2 x.succ
-  | _, _, .split v e, x => oblCount v x + oblCount e x.succ.succ
-  | _, _, .case v e1 e2, x => oblCount v x + oblCount e1 x.succ + oblCount e2 x.succ
-  | _, _, .unroll v e, x => oblCount v x + oblCount e x.succ
-  | _, _, .fix v, x => oblCount v x
-  | _, _, .absurd v, x => oblCount v x
-  | _, _, .borReg y e, x => bit (y.val == x.val) + oblCount e x.succ
-  | _, _, .refNew v, x => oblCount v x
-  | _, _, .get v, x => oblCount v x
-  | _, _, .replace v1 v2, x => oblCount v1 x + oblCount v2 x
-  | _, _, .projRef _ v, x => oblCount v x
-  | _, _, .withAlgPass v e, x => oblCount v x + oblCount e x.succ
-  | _, _, .withAlgAct v e, x => oblCount v x + oblCount e x.succ
-  | _, _, .resume vK _ v, x => oblCount vK x + oblCount v x
-  | _, _, .allocLin _, _ => 0
-  | _, _, .consumeLin v, x => oblCount v x
 
 theorem oblCount_withAlgAct {n : Nat} (v : EVal n) (e : EExpr (n + 1)) (k : Fin n) :
     oblCount (ETerm.withAlgAct v e) k = oblCount v k + oblCount e k.succ := rfl
@@ -1377,7 +1343,7 @@ theorem termObligsσ_update_eq {S : Store} :
     | val v => exact ih (sizeOf v) (by rw [ETerm.val.sizeOf_spec] at hm; omega) v rfl x Ov h
     | fix v => exact ih (sizeOf v) (by rw [ETerm.fix.sizeOf_spec] at hm; omega) v rfl x Ov h
     | absurd v => exact ih (sizeOf v) (by rw [ETerm.absurd.sizeOf_spec] at hm; omega) v rfl x Ov h
-    | refNew v => exact ih (sizeOf v) (by rw [ETerm.refNew.sizeOf_spec] at hm; omega) v rfl x Ov h
+    | refNew _ v => exact ih (sizeOf v) (by rw [ETerm.refNew.sizeOf_spec] at hm; omega) v rfl x Ov h
     | get v => exact ih (sizeOf v) (by rw [ETerm.get.sizeOf_spec] at hm; omega) v rfl x Ov h
     | projRef _ v => exact ih (sizeOf v) (by rw [ETerm.projRef.sizeOf_spec] at hm; omega) v rfl x Ov h
     | consumeLin v => exact ih (sizeOf v) (by rw [ETerm.consumeLin.sizeOf_spec] at hm; omega) v rfl x Ov h
@@ -1532,7 +1498,7 @@ theorem termObligsσ_update_perm {S : Store} :
     | val v => exact ih (sizeOf v) (by rw [ETerm.val.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
     | fix v => exact ih (sizeOf v) (by rw [ETerm.fix.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
     | absurd v => exact ih (sizeOf v) (by rw [ETerm.absurd.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
-    | refNew v => exact ih (sizeOf v) (by rw [ETerm.refNew.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
+    | refNew _ v => exact ih (sizeOf v) (by rw [ETerm.refNew.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
     | get v => exact ih (sizeOf v) (by rw [ETerm.get.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
     | projRef _ v =>
         exact ih (sizeOf v) (by rw [ETerm.projRef.sizeOf_spec] at hm; omega) v rfl x Ov hσx h
@@ -1826,7 +1792,7 @@ theorem oblCount_eq_usesLevel :
     | val v => exact ih (sizeOf v) (by rw [ETerm.val.sizeOf_spec] at hm; omega) v rfl k
     | fix v => exact ih (sizeOf v) (by rw [ETerm.fix.sizeOf_spec] at hm; omega) v rfl k
     | absurd v => exact ih (sizeOf v) (by rw [ETerm.absurd.sizeOf_spec] at hm; omega) v rfl k
-    | refNew v => exact ih (sizeOf v) (by rw [ETerm.refNew.sizeOf_spec] at hm; omega) v rfl k
+    | refNew _ v => exact ih (sizeOf v) (by rw [ETerm.refNew.sizeOf_spec] at hm; omega) v rfl k
     | get v => exact ih (sizeOf v) (by rw [ETerm.get.sizeOf_spec] at hm; omega) v rfl k
     | projRef _ v =>
         exact ih (sizeOf v) (by rw [ETerm.projRef.sizeOf_spec] at hm; omega) v rfl k

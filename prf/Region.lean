@@ -26,6 +26,15 @@ def shift {d : Nat} : Reg d → Reg (d + 1)
   | .local i => .local i.succ
   | .topReg => .topReg
 
+/-- Region-index renaming along `ρ : Fin d → Fin d'`. -/
+def ren {d d' : Nat} (ρ : Fin d → Fin d') : Reg d → Reg d'
+  | .local i => .local (ρ i)
+  | .topReg => .topReg
+
+/-- Lift a region renaming under one lexical region binder (`local 0` stays `local 0`). -/
+def liftRen {d d' : Nat} (ρ : Fin d → Fin d') : Fin (d + 1) → Fin (d' + 1) :=
+  Fin.cases 0 (fun i => (ρ i).succ)
+
 /-- Strengthening on region-0 exit: rejects `local 0` and lowers `local (i + 1) ↦ local i`. -/
 def strengthen {d : Nat} : Reg (d + 1) → Option (Reg d)
   | .local i => Fin.cases none (fun j => some (.local j)) i

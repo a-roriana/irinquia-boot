@@ -18,22 +18,22 @@
 (import ../std/vec)
 (import ../std/raw)
 
-(define (inc [x Int]) Int (+ x 1))
-(define (even? [x Int]) Bool (= (rem x 2) 0))
-(define (add [a Int] [b Int]) Int (+ a b))
+(define [(inc [x Int]) Int] (+ x 1))
+(define [(even? [x Int]) Bool] (= (rem x 2) 0))
+(define [(add [a Int] [b Int]) Int] (+ a b))
 
 ;;; A two-field product, so the self-test can exercise the product and
 ;;; reference place forms of `set!`.
 (define-type Counter
   (Counter [n Int] [m Int]))
 
-(define (ord-tag [o Ordering]) Int
+(define [(ord-tag [o Ordering]) Int]
   (elim o
     ((Less) 1)
     ((Equal) 2)
     ((Greater) 3)))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     ;; std/option: Option + Result combinators
     (println (int-show (opt-unwrap-or (opt-map (Some 41) inc) 0)))

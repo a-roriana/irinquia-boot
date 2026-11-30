@@ -31,21 +31,21 @@
 
 ;;; --- Int ---------------------------------------------------------------
 
-(define #:pub (int-eq? [a Int] [b Int]) Bool
+(define #:pub [(int-eq? [a Int] [b Int]) Bool]
   (= a b))
 
-(define #:pub (int-compare [a Int] [b Int]) Ordering
+(define #:pub [(int-compare [a Int] [b Int]) Ordering]
   (if (< a b) (Less) (if (= a b) (Equal) (Greater))))
 
-(define #:pub (int-show [a Int]) String
+(define #:pub [(int-show [a Int]) String]
   (int->str a))
 
 ;;; --- String ------------------------------------------------------------
 
-(define #:pub (str-eq? [a String] [b String]) Bool
+(define #:pub [(str-eq? [a String] [b String]) Bool]
   (str= a b))
 
-(define #:pub (str-compare [a String] [b String]) Ordering
+(define #:pub [(str-compare [a String] [b String]) Ordering]
   (let loop (([i Int] 0))
     (let (([la Int] (str-len a))
           ([lb Int] (str-len b))
@@ -59,7 +59,7 @@
         ((> ca cb) (Greater))
         (else (loop (+ i 1)))))))
 
-(define #:pub (str-show [a String]) String
+(define #:pub [(str-show [a String]) String]
   (str-concat "\"" (str-concat a "\"")))
 
 ;;; --- the `(Ord T)` instances ------------------------------------------
@@ -67,12 +67,12 @@
 ;;; The `Ord` capability of `Int`.  Exactly one passive method, so the algorithm
 ;;; is the plain three-way comparison.
 (define-alg #:pub (Ord Int) #:as int-ord
-  (define (compare [a Int] [b Int]) Ordering
+  (define [(compare [a Int] [b Int]) Ordering]
     (if (< a b) (Less) (if (= a b) (Equal) (Greater)))))
 
 ;;; The `Ord` capability of `String` (lexicographic by byte).
 (define-alg #:pub (Ord String) #:as str-ord
-  (define (compare [a String] [b String]) Ordering
+  (define [(compare [a String] [b String]) Ordering]
     (let loop (([i Int] 0))
       (let (([la Int] (str-len a))
             ([lb Int] (str-len b))
@@ -91,14 +91,14 @@
 ;;; Both helpers only declare the capability they need; the comparison itself is
 ;;; the passive `Ord` method of `T`, resolved at each instantiation.
 
-(define #:pub (ord-greater? [o Ordering]) Bool
+(define #:pub [(ord-greater? [o Ordering]) Bool]
   (elim o
     ((Less) #f)
     ((Equal) #f)
     ((Greater) #t)))
 
 (define #:pub #:forall (T) #:row ((Ord T))
-    (ord-bsearch [xs (Vec T)] [key T]) Int
+    [(ord-bsearch [xs (Vec T)] [key T]) Int]
   (let loop (([lo Int] 0) ([hi Int] (- (vec-len xs) 1)))
     (if (> lo hi)
         (- 0 1)
@@ -112,7 +112,7 @@
 ;;; Move `v` left until the capability says it belongs, and return the index
 ;;; where it must be written.
 (define #:pub #:forall (T) #:row ((Ord T))
-    (ord-shift-right [xs (Vec T)] [j Int] [v T]) Int
+    [(ord-shift-right [xs (Vec T)] [j Int] [v T]) Int]
   (if (< j 0)
       0
       (let (([x T] (vec-at xs j)))
@@ -123,7 +123,7 @@
             (+ j 1)))))
 
 (define #:pub #:forall (T) #:row ((Ord T))
-    (ord-insertion-sort [xs (Vec T)]) Unit
+    [(ord-insertion-sort [xs (Vec T)]) Unit]
   (let loop (([i Int] 1))
     (if (>= i (vec-len xs))
         ()

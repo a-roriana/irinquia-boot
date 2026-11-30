@@ -1,3 +1,4 @@
+import BridgeSpec
 import Semantics
 import Proofs.Modality
 import Proofs.Region
@@ -40,14 +41,35 @@ private def staleAccess : {s : TermSort} → {n : Nat} → ETerm s n → Bool
 theorem typing_erase_not_contD {tv d n : Nat} (v : Val tv d n) : isContD (erase v) = false := by
   cases v <;> simp [erase, isContD]
 
+/-- `t` is not the location-literal constructor (the source calculus has no location typing
+    rule, so a `Typing` derivation can never own a `.loc` term; only the index-preserving
+    subsumption rule `tSub` can wrap such a derivation, and peeling it exposes the absence of a
+    base rule). -/
+def notLocT {tv d n : Nat} : {s : TermSort} → Term s tv d n → Bool
+  | _, .loc _ _ => true
+  | _, _ => false
+
+theorem noTyping_loc {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
+    {Γ : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d} {Γ_out : Ctx tv d n}
+    (h : Typing Δ Γ t a Γ_out) : notLocT t = false := by
+  induction h with
+  | tSub _ _ ih => exact ih
+  | _ => rfl
+
+/-- The erased region index an allocation names, as a partial view of an erased term: `some r`
+    for a `refNew r v` allocation, `none` for every other form. -/
+private def refNewRegOf : {s : TermSort} → {n : Nat} → ETerm s n → Option Nat
+  | _, _, .refNew r _ => some r
+  | _, _, _ => none
+
 set_option linter.unusedSimpArgs false in
 /-- No well-typed **value** erases to a heap location: `loc` has no typing rule in the
     source calculus, so a location literal never occurs in a well-typed program. -/
 theorem typing_erase_not_loc {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
-    {v : Val tv d n} {a : Ty tv d} {Ω : Usage d n} (h : Typing Δ Γ v a Ω) :
+    {v : Val tv d n} {a : Ty tv d} {Γ_out : Ctx tv d n} (h : Typing Δ Γ v a Γ_out) :
     isLoc (erase v) = false := by
   cases v with
-  | loc r l => cases h
+  | loc r l => cases noTyping_loc h
   | var x => simp [erase, isLoc]
   | unit => simp [erase, isLoc]
   | lam r m a e => simp [erase, isLoc]
@@ -61,8 +83,8 @@ theorem typing_erase_not_loc {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv
 set_option linter.unusedSimpArgs false in
 /-- No well-typed term erases to a stale store access, again because `loc` is untypeable. -/
 theorem typing_erase_not_stale {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    {Γ : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d} {Ω : Usage d n}
-    (h : Typing Δ Γ t a Ω) : staleAccess (erase t) = false := by
+    {Γ : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d} {Γ_out : Ctx tv d n}
+    (h : Typing Δ Γ t a Γ_out) : staleAccess (erase t) = false := by
   induction h with
   | vVar => simp [erase, staleAccess, isLoc]
   | vUnit => simp [erase, staleAccess, isLoc]
@@ -71,6 +93,7 @@ theorem typing_erase_not_stale {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : 
   | vInr => simp [erase, staleAccess, isLoc]
   | vLam => simp [erase, staleAccess, isLoc]
   | tEndReg _ _ ih => simpa [erase] using ih
+  | tSub _ _ ih => exact ih
   | tGet _ _ _ hv =>
       simp only [erase, staleAccess]
       exact typing_erase_not_loc hv
@@ -82,9 +105,25 @@ theorem typing_erase_not_stale {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : 
       exact typing_erase_not_contD _
   | _ => simp [erase, staleAccess, isLoc]
 
-theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Ω : Usage 0 0} :
-    Typing TyEnv.empty Ctx.empty e a Ω →
-    ¬ Step (.running (erase e) [] [] []) (.trapped .dangled) := by
+set_option linter.unusedSimpArgs false in
+/-- An erased term at region depth `0` can only name region `0` when it is a `refNew`
+    allocation: `Reg 0` contains only `topReg` (the `local` constructor would need an
+    impossible `Fin 0` index) and `erase` renders `topReg` as `0`.  Proved by structural
+    recursion on the source term, which inverts `erase` constructor by constructor; only
+    `endReg` erases transparently, and it is discharged by the induction hypothesis. -/
+theorem erase_refNew_regZero {tv d n : Nat} {s : TermSort} {t : Term s tv d n} :
+    d = 0 → ∀ {r : Nat}, refNewRegOf (erase t) = some r → r = 0 := by
+  induction t with
+  | refNew r' v' =>
+      rintro hd r he; subst hd
+      simp only [erase, refNewRegOf] at he
+      cases r' <;> simp at he <;> omega
+  | endReg k body ih => rintro hd r he; exact ih hd (r := r) he
+  | _ => rintro hd r he; simp [erase, refNewRegOf] at he
+
+theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Γ_out : Ctx 0 0 0} :
+    Typing TyEnv.empty Ctx.empty e a Γ_out →
+    ¬ Step (.running (erase e) [] srcS []) (.trapped .dangled) := by
   intro ht hstep
   have hok := typing_erase_not_stale ht
   generalize he : erase e = ee at hstep
@@ -96,8 +135,12 @@ theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Ω : Usage 0 0} 
   /- Re-entering a continuation handle literal cannot arise: `erase` never produces a `.contD`
      value, so the source of a `resumeDangled` step is not an erased source term. -/
   | resumeDangled _ => simp [he, staleAccess, isContD] at hok
-  /- Allocation into a region the initial (empty) store has already freed cannot arise: the
-     store starts empty, so no region is `freed`. -/
-  | refNewDangled hlook => simp at hlook
+  /- Allocation into a region the initial store does not hold cannot arise: the erased region
+     index of a well-typed source term is `0` (`erase_refNew_regZero`) and the single-root
+     initial store `srcS` holds region `0` *active*. -/
+  | refNewDangled hlook =>
+      have hz := erase_refNew_regZero (t := e) (by rfl) (by rw [he]; rfl)
+      rw [hz] at hlook
+      simp [srcS] at hlook
 
 end Irinquia.Proofs

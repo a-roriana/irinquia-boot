@@ -59,13 +59,13 @@
 ;;;   loop id  -> join node id     (`named let` loop  -> join point)
 ;;;   var id   -> clause node id   (`letrec` binding -> JOINREC clause)
 
-(define (sc-push [f Fuser] [key Int] [val Int]) Int
+(define [(sc-push [f Fuser] [key Int] [val Int]) Int]
   (begin
     (vec-push! (. f fu-scratch) key)
     (vec-push! (. f fu-scratch) val)
     0))
 
-(define (sc-find [f Fuser] [key Int]) Int
+(define [(sc-find [f Fuser] [key Int]) Int]
   (let loop (([i Int] (- (vec-len (. f fu-scratch)) 2)))
     (if (< i 0)
       -1
@@ -74,7 +74,7 @@
         (loop (- i 2))))))
 
 ;;; A fresh Core local for a compiler-introduced join-point parameter.
-(define (fresh-var [p Prog] [ty Int]) Int
+(define [(fresh-var [p Prog] [ty Int]) Int]
   (var-new p (add-node (. p arena) 0 "$j" 0) ty))
 
 ;; ---------------------------------------------------------------------------
@@ -96,7 +96,7 @@
 ;;; `tail` is the context of `node` itself (see `np-tail-ctx`): a slot that is a
 ;;; structural tail of a `begin`/`let` standing in a value position still holds
 ;;; control in a value position and must be hoisted.
-(define (np-hoist-control [p Prog] [f Fuser] [node Int] [kinds Int] [tail Int]) Int
+(define [(np-hoist-control [p Prog] [f Fuser] [node Int] [kinds Int] [tail Int]) Int]
   (let (([code Int] (np-control-slot p node kinds tail)))
     (if (< code 0)
       node
@@ -115,14 +115,14 @@
         (np-hoist-at p f node code kinds tail))))))
 
 ;;; Copy the first `n` items of a spine.
-(define (np-take [p Prog] [spine Int] [n Int]) Int
+(define [(np-take [p Prog] [spine Int] [n Int]) Int]
   (let (([c Core] (. p core)))
     (if (or (< spine 0) (<= n 0))
       -1
       (c-list p (p-a c spine) (np-take p (p-b c spine) (- n 1))))))
 
 ;;; Copy a spine from item `n` on.
-(define (np-drop [p Prog] [spine Int] [n Int]) Int
+(define [(np-drop [p Prog] [spine Int] [n Int]) Int]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       -1
@@ -131,13 +131,13 @@
         (np-drop p (p-b c spine) (- n 1))))))
 
 ;;; Append `item` to the end of a (copied) spine.
-(define (np-snoc [p Prog] [spine Int] [item Int]) Int
+(define [(np-snoc [p Prog] [spine Int] [item Int]) Int]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       (c-list p item -1)
       (c-list p (p-a c spine) (np-snoc p (p-b c spine) item)))))
 
-(define (np-split-seq [p Prog] [f Fuser] [node Int] [code Int] [kinds Int] [tail Int]) Int
+(define [(np-split-seq [p Prog] [f Fuser] [node Int] [code Int] [kinds Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([k Int] (np-spine-index code))
         ([spine Int] (p-a c node)))
@@ -148,7 +148,7 @@
         (c-seq p (np-snoc p pre hoisted) (p-ty c node)))))))
 
 ;;; Hoist the control node in slot `code` of `node` into a join point.
-(define (np-hoist-at [p Prog] [f Fuser] [node Int] [code Int] [kinds Int] [tail Int]) Int
+(define [(np-hoist-at [p Prog] [f Fuser] [node Int] [code Int] [kinds Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([kid Int] (np-child p node code)))
       (let (([v Int] (fresh-var p (p-ty c kid)))
@@ -176,7 +176,7 @@
 ;; ---------------------------------------------------------------------------
 
 ;;; `(loop params inits body)` -> `(join j params body (jump j inits))`.
-(define (pass-named-let-to-join [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-named-let-to-join [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) 24))
       node
@@ -195,7 +195,7 @@
 ;;; `(letrec ((v (lambda params body)) ...) cont)`
 ;;;   -> `(joinrec (clause params body) ... cont)` with `v -> clause` recorded
 ;;; so the (bottom-up) call pass turns tail calls into jumps.
-(define (pass-letrec-to-joinrec [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-letrec-to-joinrec [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) 11))
       node
@@ -210,9 +210,24 @@
               (let (([binding Int] (p-a c b)))
                 (let (([v Int] (p-a c binding))
                     ([lam Int] (p-b c binding)))
-                  (let (([clause Int] (c-joinrec-clause p (p-a c lam) (p-b c lam))))
+                  ;; `lower_cg` reads a joinrec clause's parameters the same
+                ;; way it reads a `join`'s: a spine of raw var ids (`c-list v
+                ;; ...`), not the lambda's `OP-PARAM` node spine.
+                (let (([clause Int] (c-joinrec-clause p
+                              (letrec-param-vars p (p-a c lam)) (p-b c lam))))
                     (begin
-                      (sc-push f v clause)
+                      ;; `sc` is shared with the node-id keyed facts
+                      ;; (`pass-free-vars`, named-`let` joins), so the
+                      ;; var -> clause map lives in its own key space:
+                      ;; `-(var + 2)` is never `-1` ("miss") and never
+                      ;; collides with a node id.
+                      (sc-push f (- 0 (+ v 2)) clause)
+                      ;; The member var rides in the clause's `c` field: the
+                      ;; clause is re-copied by every wrapped-child rewrite
+                      ;; (`np-wrap-replace`), but `np-copy` preserves `c`, so
+                      ;; `pass-letrec-final` can still tell which member a
+                      ;; (fresh) clause belongs to.
+                      (p-set-c (. p core) clause v)
                       (vec-push! clauses clause)
                       (loop (p-b c b))))))))
           (p-set-a c jr (c-list-of p clauses))
@@ -224,7 +239,7 @@
 ;; ---------------------------------------------------------------------------
 
 ;;; `(recur args)` -> `(jump j args)` once the enclosing loop became a join.
-(define (pass-loop-backedge-to-jump [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-loop-backedge-to-jump [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) 25))
       node
@@ -234,32 +249,125 @@
           (c-jump p join (p-a c node)))))))
 
 ;;; `(v args)` where `v` is a `letrec` join point -> `(jump clause args)`.
-(define (pass-letrec-call-to-jump [p Prog] [f Fuser] [node Int] [tail Int]) Int
-  (let (([c Core] (. p core)))
-    (if (not (= (p-op c node) 6))
-      node
-      (let (([callee Int] (p-a c node)))
-        (if (or (< callee 0) (not (= (p-op c callee) 4)))
-          node
-          (let (([clause Int] (sc-find f (p-a c callee))))
-            (if (< clause 0)
-              node
-              (c-jump p clause (p-b c node)))))))))
+;;;
+;;; This pass is a no-op in the fused plan: `letrec` calls are converted by
+;;; `pass-letrec-final` instead, which runs after the *last* rewriting walk.
+;;; Every wrapped-child rewrite (`np-children` -> `np-wrap-replace`) re-copies
+;;; a `joinrec` clause under a fresh node id, so a jump created here would
+;;; target a clause id that no longer exists by the time `lower_cg` matches
+;;; jump targets against the clause list.
+(define [(pass-letrec-call-to-jump [p Prog] [f Fuser] [node Int] [tail Int]) Int]
+  node)
 
-(define (pass-if-join-commute [p Prog] [f Fuser] [node Int] [tail Int]) Int
+;;; The last rewriting group: convert `(v args...)` calls to `letrec` members
+;;; into `(jump clause args...)` against the clause ids the tree has *now*.
+;;;
+;;; This must run after every other rewriting walk: each walk re-copies a
+;;; `joinrec` clause under a fresh node id (`np-children` ->
+;;; `np-wrap-replace` -> `np-copy`), so jump targets resolved any earlier go
+;;; stale before `lower_cg` matches them against the clause list.  The member
+;;; var rides in the clause's `c` field (`np-copy` preserves it), which is how
+;;; a fresh clause is matched back to its member.
+(define [(pass-letrec-final [p Prog] [f Fuser] [node Int] [tail Int]) Int]
+  (let (([c Core] (. p core)))
+    (if (not (= (p-op c node) 27))
+      node
+      (let (([vars (Vec Int)] (vec-new))
+          ([cls (Vec Int)] (vec-new)))
+        (begin
+          (let loop (([sp Int] (p-a c node)))
+            (if (< sp 0)
+              0
+              (let (([cl Int] (p-a c sp)))
+                (begin
+                  (if (>= (p-c c cl) 0)
+                    (begin
+                      (vec-push! vars (p-c c cl))
+                      (vec-push! cls cl))
+                    ())
+                  (loop (p-b c sp))))))
+          ;; The walk may *replace* the root (a direct member call in the
+          ;; continuation or a clause body becomes a jump), so the results
+          ;; must be written back.
+          (p-set-b c node (letrec-jump-walk p vars cls (p-b c node)))
+          (let loop2 (([sp Int] (p-a c node)))
+            (if (< sp 0)
+              0
+              (begin
+                (p-set-b c (p-a c sp)
+                  (letrec-jump-walk p vars cls (p-b c (p-a c sp))))
+                (loop2 (p-b c sp)))))
+          node)))))
+
+;;; A spine of raw var ids from a lambda's `OP-PARAM` spine (the shape join
+;;; points use for their parameters).
+(define [(letrec-param-vars [p Prog] [spine Int]) Int]
+  (let (([c Core] (. p core))
+      ([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([q Int] spine))
+        (if (< q 0)
+          0
+          (begin
+            (vec-push! out (p-a c (p-a c q)))
+            (loop (p-b c q)))))
+      (c-list-of p out))))
+
+;;; Index of member var `v` in `vars`, or -1.
+(define [(letrec-member-index [vars (Vec Int)] [v Int]) Int]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len vars))
+      -1
+      (if (= (vec-at vars i) v) i (loop (+ i 1))))))
+
+;;; Rewrite the `letrec` member calls inside `node` to jumps and recurse into
+;;; the children.  A nested `joinrec` is entered through its continuation only:
+;;; its clause bodies were resolved by its own `pass-letrec-final` visit, and
+;;; re-setting a wrapped child would re-copy its clauses under new ids.
+(define [(letrec-jump-walk [p Prog] [vars (Vec Int)] [cls (Vec Int)] [node Int]) Int]
+  (if (< node 0)
+    0
+    (let (([c Core] (. p core)))
+      (let (([op Int] (p-op c node)))
+        (cond
+          ((and (= op 6) (>= (p-a c node) 0) (= (p-op c (p-a c node)) 4))
+            (let (([k Int] (letrec-member-index vars (p-a c (p-a c node)))))
+              (if (>= k 0)
+                (c-jump p (vec-at cls k) (p-b c node))
+                (letrec-jump-children p vars cls node))))
+          ((= op 27)
+            (begin
+              (p-set-b c node (letrec-jump-walk p vars cls (p-b c node)))
+              node))
+          (else (letrec-jump-children p vars cls node)))))))
+
+(define [(letrec-jump-children [p Prog] [vars (Vec Int)] [cls (Vec Int)] [node Int]) Int]
+  (let (([codes (Vec Int)] (np-slots p node)))
+    (let loop (([i Int] 0))
+      (if (>= i (vec-len codes))
+        node
+        (let (([code Int] (vec-at codes i)))
+          (let (([kid Int] (np-child p node code)))
+            (begin
+              (if (>= kid 0)
+                (np-set-child p node code (letrec-jump-walk p vars cls kid))
+                0)
+              (loop (+ i 1)))))))))
+
+(define [(pass-if-join-commute [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (np-hoist-control p f node 1 tail))
 
-(define (pass-elim-join-commute [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-elim-join-commute [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (np-hoist-control p f node 2 tail))
 
 ;;; A `join`/`joinrec` that ended up in a value position (a named `let` used as
 ;;; an argument, for instance) is hoisted the same way: its bodies become jumps
 ;;; to the new join point, so the loop's result still flows into the parent.
-(define (pass-join-value-commute [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-join-value-commute [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (np-hoist-control p f node 4 tail))
 
 ;;; Flatten nested `begin`s, drop one-item `begin`s and empty `let`s.
-(define (pass-begin-flatten [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-begin-flatten [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
     (cond
@@ -273,7 +381,7 @@
       ((= op 10) (if (< (p-a c node) 0) (p-b c node) node))
       (else node)))))
 
-(define (np-flatten-begin [p Prog] [spine Int] [out (Vec Int)]) (Vec Int)
+(define [(np-flatten-begin [p Prog] [spine Int] [out (Vec Int)]) (Vec Int)]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       out
@@ -286,7 +394,7 @@
 
 ;;; Statements after a `Bot` expression in a `begin` are unreachable: drop them
 ;;; (the `Bot` expression is a control transfer, so it ends the block).
-(define (pass-bot-deadcode [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-bot-deadcode [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) 9))
       node
@@ -297,7 +405,7 @@
             (vec-at items 0)
             (c-seq p (c-list-of p items) (p-ty c node))))))))
 
-(define (np-trim-bot [p Prog] [spine Int] [out (Vec Int)] [stop Int]) (Vec Int)
+(define [(np-trim-bot [p Prog] [spine Int] [out (Vec Int)] [stop Int]) (Vec Int)]
   (let (([c Core] (. p core)))
     (if (or (< spine 0) (= stop 1))
       out
@@ -323,16 +431,16 @@
 ;;;                    `joinrec` clauses (unreachable from any jump)
 
 ;;; Literal predicates over one Core node.
-(define (cf-int? [p Prog] [n Int]) Int
+(define [(cf-int? [p Prog] [n Int]) Int]
   (if (and (>= n 0) (= (p-op (. p core) n) OP-INT)) 1 0))
-(define (cf-bool? [p Prog] [n Int]) Int
+(define [(cf-bool? [p Prog] [n Int]) Int]
   (if (and (>= n 0) (= (p-op (. p core) n) OP-BOOL)) 1 0))
-(define (cf-str? [p Prog] [n Int]) Int
+(define [(cf-str? [p Prog] [n Int]) Int]
   (if (and (>= n 0) (= (p-op (. p core) n) OP-STR)) 1 0))
-(define (cf-val [p Prog] [n Int]) Int (p-a (. p core) n))
+(define [(cf-val [p Prog] [n Int]) Int] (p-a (. p core) n))
 
 ;;; The two-argument integer operators, or -1 when the operator is not one.
-(define (cf-int-op [p Prog] [pid Int] [a Int] [b Int]) Int
+(define [(cf-int-op [p Prog] [pid Int] [a Int] [b Int]) Int]
   (cond
     ((= pid PRIM-ADD) (c-int p (+ a b)))
     ((= pid PRIM-SUB) (c-int p (- a b)))
@@ -341,7 +449,7 @@
     ((= pid PRIM-REM) (if (= b 0) -1 (c-int p (rem a b))))
     (else -1)))
 
-(define (cf-cmp-op [p Prog] [pid Int] [a Int] [b Int]) Int
+(define [(cf-cmp-op [p Prog] [pid Int] [a Int] [b Int]) Int]
   (cond
     ((= pid PRIM-EQ) (c-bool p (if (= a b) 1 0)))
     ((= pid PRIM-NE) (c-bool p (if (= a b) 0 1)))
@@ -352,7 +460,7 @@
     (else -1)))
 
 ;;; Fold one primitive application; -1 keeps the node.
-(define (cf-prim [p Prog] [node Int]) Int
+(define [(cf-prim [p Prog] [node Int]) Int]
   (let (([c Core] (. p core)))
     (let (([pid Int] (p-a c node))
         ([args Int] (p-b c node))
@@ -378,7 +486,7 @@
               (if (str= (node-text (. p arena) a) (node-text (. p arena) b)) 1 0)))
           (else -1))))))
 
-(define (pass-const-fold [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-const-fold [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
       (cond
@@ -396,7 +504,7 @@
 
 ;;; An initialiser whose evaluation has no observable effect and cannot fail
 ;;; (a literal, a binding reference, or a lambda/closure allocation).
-(define (dce-pure? [p Prog] [n Int]) Int
+(define [(dce-pure? [p Prog] [n Int]) Int]
   (let (([c Core] (. p core)))
     (cond
       ((< n 0) 0)
@@ -413,7 +521,7 @@
 ;;; Is there any `(local v)` left in the program?  A binding survives as long as
 ;;; *some* node names its variable; the scan is deliberately whole-table, so it
 ;;; cannot miss a mention that a structural walk of one body would.
-(define (dce-mentions? [p Prog] [v Int]) Int
+(define [(dce-mentions? [p Prog] [v Int]) Int]
   (let (([c Core] (. p core)))
     (let loop (([i Int] 0))
       (if (>= i (vec-len (. c p-op)))
@@ -424,7 +532,7 @@
 
 ;;; Keep every binding whose variable is still mentioned, plus every binding
 ;;; whose initialiser has an effect.  `live` counts the survivors.
-(define (dce-lets [p Prog] [bindings Int] [body Int] [out (Vec Int)] [live Int]) Int
+(define [(dce-lets [p Prog] [bindings Int] [body Int] [out (Vec Int)] [live Int]) Int]
   (let (([c Core] (. p core)))
     (if (< bindings 0)
       live
@@ -442,7 +550,7 @@
 ;;; variable any more and its initialiser has no effect, so the rewrite can never
 ;;; remove an evaluation or leave a variable unbound.  Dead join points that only
 ;;; appear after control normalisation are removed by `pass-join-dce`.
-(define (pass-dce [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-dce [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
       (cond
@@ -461,7 +569,7 @@
 ;;; stage 3: checks
 ;; ---------------------------------------------------------------------------
 
-(define (pass-join-wf [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-join-wf [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) 28))
       0
@@ -497,13 +605,13 @@
 ;;; has not been entered yet, or into a sibling's join points, would read
 ;;; uninitialised stack slots and lower to a branch into another scope.
 
-(define (wj-allowed? [s (Vec Int)] [target Int]) Int
+(define [(wj-allowed? [s (Vec Int)] [target Int]) Int]
   (let loop (([i Int] 0))
     (if (>= i (vec-len s))
       0
       (if (= (vec-at s i) target) 1 (loop (+ i 1))))))
 
-(define (wj-extend [s (Vec Int)] [id Int]) (Vec Int)
+(define [(wj-extend [s (Vec Int)] [id Int]) (Vec Int)]
   (let (([out (Vec Int)] (vec-new)))
     (begin
       (let loop (([i Int] 0))
@@ -513,20 +621,20 @@
       (vec-push! out id)
       out)))
 
-(define (wj-clause-extend [p Prog] [clauses Int] [s (Vec Int)]) (Vec Int)
+(define [(wj-clause-extend [p Prog] [clauses Int] [s (Vec Int)]) (Vec Int)]
   (let (([c Core] (. p core)))
     (if (< clauses 0)
       s
       (wj-clause-extend p (p-b c clauses) (wj-extend s (p-a c clauses))))))
 
-(define (wj-clauses [p Prog] [clauses Int] [s (Vec Int)]) Int
+(define [(wj-clauses [p Prog] [clauses Int] [s (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (if (< clauses 0)
       0
       (+ (wj-walk p (p-b c (p-a c clauses)) s)
          (wj-clauses p (p-b c clauses) s)))))
 
-(define (wj-children [p Prog] [node Int] [s (Vec Int)]) Int
+(define [(wj-children [p Prog] [node Int] [s (Vec Int)]) Int]
   (let (([codes (Vec Int)] (np-slots p node)))
     (let loop (([i Int] 0) ([bad Int] 0))
       (if (>= i (vec-len codes))
@@ -534,7 +642,7 @@
         (loop (+ i 1)
           (+ bad (wj-walk p (np-child p node (vec-at codes i)) s)))))))
 
-(define (wj-walk [p Prog] [node Int] [s (Vec Int)]) Int
+(define [(wj-walk [p Prog] [node Int] [s (Vec Int)]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -556,13 +664,13 @@
                  (wj-walk p (p-b c node) s3)))))
         (else (wj-children p node s)))))))
 
-(define (pass-join-scope [p Prog] [node Int]) Int
+(define [(pass-join-scope [p Prog] [node Int]) Int]
   (wj-walk p node (vec-new)))
 
 ;;; Every `if`/`elim`/`join`/`jump` must be in tail position by now, and every
 ;;; function-shaped body must end in a tail (the last expression of a `begin`,
 ;;; a branch, a clause or a join body).
-(define (pass-tail-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-tail-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     ;; A `jump` is a `Bot`-typed local transfer: it never produces a value, so a
     ;; block whose value is a jump cannot occur in a live position (the
@@ -582,7 +690,7 @@
 ;;; stage 4: dead join points
 ;; ---------------------------------------------------------------------------
 
-(define (pass-join-dce [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-join-dce [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
     (cond
@@ -591,13 +699,15 @@
           (p-c c node)
           node))
       ((= op 27)
-        (if (= (np-jump-count-group p (p-b c node) node) 0)
-          (p-b c node)
-          node))
+        ;; A `letrec` joinrec is never dropped here: its jumps are created by
+        ;; `pass-letrec-final` *after* this group, so a count taken now would
+        ;; always be 0.  A genuinely dead one just lowers to unreachable
+        ;; blocks.
+        node)
       (else node)))))
 
 ;;; Number of jumps to `target` (a JOIN node or a JOINREC clause) inside `root`.
-(define (np-jump-count [p Prog] [root Int] [target Int]) Int
+(define [(np-jump-count [p Prog] [root Int] [target Int]) Int]
   (let (([c Core] (. p core))
       ([slots (Vec Int)] (np-slots p root)))
     (let (([here Int] (if (and (= (p-op c root) 28) (= (p-a c root) target)) 1 0)))
@@ -609,7 +719,7 @@
               (if (< kid 0) n (+ n (np-jump-count p kid target))))))))))
 
 ;;; A JOINREC clause counts as targeted when any clause of the group is.
-(define (np-jump-count-group [p Prog] [root Int] [jr Int]) Int
+(define [(np-jump-count-group [p Prog] [root Int] [jr Int]) Int]
   (let (([c Core] (. p core)))
     (let loop (([cl Int] (p-a c jr)) ([n Int] 0))
       (if (< cl 0)
@@ -623,7 +733,7 @@
 ;;; Freeze every node type through the metavariable solver and drop coercions
 ;;; that do not change the machine representation.  After this pass every type
 ;;; is a concrete value and the CG lowering never has to look at `coerce`.
-(define (pass-erase-core [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-erase-core [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core))
       ([tt Types] (. p types)))
     (begin
@@ -667,7 +777,7 @@
 ;;; re-resolve anything.
 
 ;;; Number of `(local v)` uses inside `node`.
-(define (use-count [p Prog] [node Int] [v Int]) Int
+(define [(use-count [p Prog] [node Int] [v Int]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -680,7 +790,7 @@
               (loop (+ i 1) (if (< kid 0) n (+ n (use-count p kid v)))))))))))
 
 ;;; The branch bodies of a control node: `if` has two, `elim` one per clause.
-(define (branches-of [p Prog] [node Int]) (Vec Int)
+(define [(branches-of [p Prog] [node Int]) (Vec Int)]
   (let (([c Core] (. p core)))
     (let (([out (Vec Int)] (vec-new))
         ([op Int] (p-op c node)))
@@ -695,7 +805,7 @@
           (else 0))
         out))))
 
-(define (clause-bodies [p Prog] [clauses Int] [out (Vec Int)]) Int
+(define [(clause-bodies [p Prog] [clauses Int] [out (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (if (< clauses 0)
       0
@@ -704,7 +814,7 @@
         (clause-bodies p (p-b c clauses) out)))))
 
 ;;; Does a control node use `v` in some but not all of its branches?
-(define (mixed-branches [p Prog] [branches (Vec Int)] [v Int]) Int
+(define [(mixed-branches [p Prog] [branches (Vec Int)] [v Int]) Int]
   (let (([n Int] (vec-len branches)))
     (let loop (([k Int] 0) ([used Int] 0))
       (if (>= k n)
@@ -713,7 +823,7 @@
           (if (> (use-count p (vec-at branches k) v) 0) (+ used 1) used))))))
 
 ;;; The first control node inside `node` that uses `v` in only some branches.
-(define (branch-mismatch [p Prog] [node Int] [v Int]) Int
+(define [(branch-mismatch [p Prog] [node Int] [v Int]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -730,11 +840,11 @@
 
 ;;; --- pass-usage-check ------------------------------------------------------
 
-(define (uc-diag [p Prog] [v Int] [msg String]) Int
+(define [(uc-diag [p Prog] [v Int] [msg String]) Int]
   (diag p (var-name p v) msg))
 
 ;;; `lin` must be consumed exactly once and in every branch of a join.
-(define (uc-linear [p Prog] [v Int] [scope Int]) Int
+(define [(uc-linear [p Prog] [v Int] [scope Int]) Int]
   (let (([n Int] (use-count p scope v)))
     (cond
       ((= n 0)
@@ -746,7 +856,7 @@
       (else 0))))
 
 ;;; `aff` - and a 1-shot `Cont` - may be used at most once.
-(define (uc-affine [p Prog] [v Int] [scope Int] [iscont Int]) Int
+(define [(uc-affine [p Prog] [v Int] [scope Int] [iscont Int]) Int]
   (if (<= (use-count p scope v) 1)
     0
     (if (= iscont 1)
@@ -756,12 +866,12 @@
 ;;; `dep`/`deg`: the host binding of a live borrow.  While the borrow is live
 ;;; the original value may not be moved (and `set!` is a move of the old value),
 ;;; so *any* use of it inside the frame is a deprivation violation.
-(define (uc-deprived [p Prog] [v Int] [scope Int]) Int
+(define [(uc-deprived [p Prog] [v Int] [scope Int]) Int]
   (if (= (use-count p scope v) 0)
     0
     (uc-diag p v "borrowed binding is used while deprived (dep/deg forbids moving it)")))
 
-(define (uc-binder [p Prog] [v Int] [scope Int]) Int
+(define [(uc-binder [p Prog] [v Int] [scope Int]) Int]
   (let (([m Int] (var-mod p v))
       ([c Int] (vf? (var-flags p v) VF-CONT)))
     (cond
@@ -771,7 +881,7 @@
       ((= c 1) (uc-affine p v scope 1))
       (else 0))))
 
-(define (uc-params [p Prog] [params Int] [body Int]) Int
+(define [(uc-params [p Prog] [params Int] [body Int]) Int]
   (let (([c Core] (. p core)))
     (if (< params 0)
       0
@@ -779,7 +889,7 @@
         (uc-binder p (p-a c (p-a c params)) body)
         (uc-params p (p-b c params) body)))))
 
-(define (pass-usage-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-usage-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
     (cond
@@ -798,7 +908,7 @@
 ;;; --- pass-post-bot-check --------------------------------------------------
 
 ;;; A non-tail `Bot` statement makes the rest of its `begin` unreachable.
-(define (pass-post-bot-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-post-bot-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) OP-SEQ))
       0
@@ -816,14 +926,14 @@
 
 ;;; --- pass-borrow-cut ------------------------------------------------------
 
-(define (in-set? [s (Vec Int)] [v Int]) Int
+(define [(in-set? [s (Vec Int)] [v Int]) Int]
   (if (< v 0)
     0
     (let loop (([i Int] 0))
       (if (>= i (vec-len s)) 0 (if (= (vec-at s i) v) 1 (loop (+ i 1)))))))
 
 ;;; Every region from the cut site up through the named region.
-(define (cut-set [p Prog] [at Int] [r Int]) (Vec Int)
+(define [(cut-set [p Prog] [at Int] [r Int]) (Vec Int)]
   (let (([out (Vec Int)] (vec-new)))
     (begin
       (let loop (([cur Int] at) ([n Int] 0))
@@ -834,7 +944,7 @@
             (if (= cur r) 0 (loop (reg-parent-of p cur) (+ n 1))))))
       out)))
 
-(define (cut-walk [p Prog] [node Int] [cut (Vec Int)]) Int
+(define [(cut-walk [p Prog] [node Int] [cut (Vec Int)]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -855,7 +965,7 @@
             (loop (+ i 1)
               (+ n (cut-walk p (np-child p node (vec-at slots i)) cut))))))))))
 
-(define (pass-borrow-cut [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-borrow-cut [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) OP-ENDREG))
       0
@@ -865,7 +975,7 @@
 
 ;;; The value a body produces.  A `Ref`/closure/`Cont` bound in the frame that
 ;;; owns region `r` may not be that value (`StrengthenTy`/`CapturesWf`).
-(define (rw-tail [p Prog] [node Int] [r Int]) Int
+(define [(rw-tail [p Prog] [node Int] [r Int]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -886,7 +996,7 @@
               0)))
         (else 0))))))
 
-(define (spine-tail-node [p Prog] [spine Int]) Int
+(define [(spine-tail-node [p Prog] [spine Int]) Int]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       -1
@@ -894,7 +1004,7 @@
         (p-a c spine)
         (spine-tail-node p (p-b c spine))))))
 
-(define (pass-region-wf [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-region-wf [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (not (= (p-op c node) OP-LET))
       0
@@ -908,7 +1018,7 @@
 ;;; and the CG lowering would have to guess one.  This is the guard that makes
 ;;; the worklist discipline (`PostponedDot` / `RowResolve` / `BotCoerce`) and the
 ;;; "no unsolved ambiguous type variables" rule of `docs/syntax.md` observable.
-(define (pass-type-complete [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-type-complete [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core))
       ([tt Types] (. p types)))
     (let (([op Int] (p-op c node)))
@@ -926,7 +1036,7 @@
 ;;; --- pass-proto-verify ---------------------------------------------------
 
 ;;; `(tag, node, a, b)` quadruples of `p-proto`, looked up by node and tag.
-(define (proto-fact [p Prog] [tag Int] [node Int] [slot Int]) Int
+(define [(proto-fact [p Prog] [tag Int] [node Int] [slot Int]) Int]
   (let (([v (Vec Int)] (. p p-proto)))
     (let loop (([i Int] 0))
       (if (>= (+ i 3) (vec-len v))
@@ -935,13 +1045,13 @@
           (vec-at v (+ i slot))
           (loop (+ i 4)))))))
 
-(define (proto-sig-fact [p Prog] [tag Int] [node Int]) Int
+(define [(proto-sig-fact [p Prog] [tag Int] [node Int]) Int]
   (proto-fact p tag node 2))
 
-(define (proto-code-fact [p Prog] [node Int]) Int
+(define [(proto-code-fact [p Prog] [node Int]) Int]
   (proto-fact p 3 node 3))
 
-(define (proto-covered? [p Prog] [lp Int] [idx Int]) Int
+(define [(proto-covered? [p Prog] [lp Int] [idx Int]) Int]
   (let (([v (Vec Int)] (. p p-proto)))
     (let loop (([i Int] 0))
       (if (>= (+ i 3) (vec-len v))
@@ -952,14 +1062,14 @@
           1
           (loop (+ i 4)))))))
 
-(define (state-name [p Prog] [sg Int] [polarity Int] [idx Int]) String
+(define [(state-name [p Prog] [sg Int] [polarity Int] [idx Int]) String]
   (let (([n Int] (spine-at p
                   (if (= polarity 0) (sig-primals p sg) (sig-duals p sg)) idx)))
     (if (< n 0) "?" (node-text (. p arena) n))))
 
 ;;; A dispatch loop must cover every primal state that owns an action: a primal
 ;;; action targets a dual state, and the dual handler resumes into this loop.
-(define (pv-coverage [p Prog] [lp Int] [sg Int]) Int
+(define [(pv-coverage [p Prog] [lp Int] [sg Int]) Int]
   (let (([g Globals] (. p globals)))
     (let loop (([ef Int] 0))
       (if (>= ef (vec-len (. g ef-names)))
@@ -976,7 +1086,7 @@
               0)
             (loop (+ ef 1))))))))
 
-(define (pv-continue [p Prog] [node Int]) Int
+(define [(pv-continue [p Prog] [node Int]) Int]
   (let (([sg Int] (proto-sig-fact p 3 node))
       ([code Int] (proto-code-fact p node)))
     (if (< sg 0)
@@ -991,7 +1101,7 @@
 
 ;;; A `#:no-drop` node has no generated `drop` bridge, so leaving the node
 ;;; without an explicit `(continue k ...)` would lose the obligation.
-(define (pv-no-drop [p Prog] [node Int]) Int
+(define [(pv-no-drop [p Prog] [node Int]) Int]
   (let (([c Core] (. p core)))
     (let (([body Int] (p-b c node)))
     (let loop (([q Int] (p-a c node)))
@@ -1008,7 +1118,7 @@
 
 ;;; The `#:mode #:flat` fact `elab` records when a handler body would re-enter a
 ;;; handler that is already being inlined (tag 4: (4, with-alg node, effect, 0)).
-(define (pv-flat-recursion? [p Prog] [node Int]) Int
+(define [(pv-flat-recursion? [p Prog] [node Int]) Int]
   (let (([facts (Vec Int)] (. p p-proto)))
     (let loop (([i Int] 0))
       (if (>= i (- (vec-len facts) 3))
@@ -1017,7 +1127,7 @@
           1
           (loop (+ i 4)))))))
 
-(define (pass-proto-verify [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-proto-verify [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
       (cond
@@ -1045,7 +1155,7 @@
 ;;; `v-drops`), so this pass only has to emit the call.  A `-1` means the type
 ;;; has no instance, which `pass-drop-check` reports from the read-only group,
 ;;; and `-2` means the type was still unsolved (nothing to emit).
-(define (di-drop-call [p Prog] [tmpl Int] [val Int]) Int
+(define [(di-drop-call [p Prog] [tmpl Int] [val Int]) Int]
   (let (([g Globals] (. p globals))
       ([tt Types] (. p types)))
     (if (< tmpl 0)
@@ -1059,7 +1169,7 @@
               (c-app p (c-global p inst fty) (c-list p val -1)
                 (ty-arg tt fty (- (ty-arity tt fty) 1))))))))))
 
-(define (di-drop [p Prog] [node Int]) Int
+(define [(di-drop [p Prog] [node Int]) Int]
   (let (([v Int] (p-a (. p core) node))
       ([m Int] (p-d (. p core) node))
       ([tmpl Int] (p-c (. p core) node)))
@@ -1069,7 +1179,7 @@
       (c-seq p (c-list p v (c-list p (c-unit p) -1)) TY-UNIT))))
 
 ;;; One cleanup transfer per `rel` (l1, auto-dropping) binding, as a spine.
-(define (di-cleanups [p Prog] [bindings Int] [out (Vec Int)]) Int
+(define [(di-cleanups [p Prog] [bindings Int] [out (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (if (< bindings 0)
       -1
@@ -1087,7 +1197,7 @@
 
 ;;; `(let ((#:mod rel x v)) body)` -> the frame keeps `x` live for `body` and
 ;;; transfers `x` to `std:Drop` before returning the block's value.
-(define (di-let [p Prog] [node Int]) Int
+(define [(di-let [p Prog] [node Int]) Int]
   (let (([c Core] (. p core)))
     (let (([body Int] (p-b c node)))
     (let (([ty Int] (p-ty c body)))
@@ -1137,7 +1247,7 @@
 
 ;;; The message of one visibility fact.  The offending form itself is printed by
 ;;; `diag`, so the text starts with the reason, not with the name.
-(define (vis-message [reason Int]) String
+(define [(vis-message [reason Int]) String]
   (cond
     ((= reason VIS-PRIVATE)
       "this declaration is private to its defining module (mark it `#:pub`)")
@@ -1155,7 +1265,7 @@
       "this name reaches more than one module (qualify it with an import prefix)")
     (else "inaccessible declaration")))
 
-(define (pass-vis-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-vis-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (if (>= (sc-find f -102) 0)
     0
     (begin
@@ -1192,7 +1302,7 @@
 ;;; a diagnostic instead of a divergence.
 (define CABI-DEPTH 8)
 
-(define (cabi-prim? [ty Int]) Int
+(define [(cabi-prim? [ty Int]) Int]
   (cond
     ((= ty TY-INT) 1)
     ((= ty TY-BOOL) 1)
@@ -1201,7 +1311,7 @@
     (else 0)))
 
 ;;; `c-abi-able` on one resolved type.
-(define (c-abi-able? [p Prog] [ty Int] [depth Int]) Int
+(define [(c-abi-able? [p Prog] [ty Int] [depth Int]) Int]
   (let (([tt Types] (. p types)))
     (let (([t Int] (ty-solved tt ty)))
       (if (> depth CABI-DEPTH)
@@ -1217,14 +1327,14 @@
                 (else 0)))))))))
 
 ;;; A C result type: a C-compatible value, or `Unit` (which is `void`).
-(define (cabi-ret? [p Prog] [ty Int]) Int
+(define [(cabi-ret? [p Prog] [ty Int]) Int]
   (if (= (ty-solved (. p types) ty) TY-UNIT)
     1
     (c-abi-able? p ty 0)))
 
 ;;; Every variant of an `#:abi C` type is a C enum arm, or the single product's
 ;;; fields are all C-compatible.
-(define (cabi-able-adt? [p Prog] [ad Int] [ty Int] [depth Int]) Int
+(define [(cabi-able-adt? [p Prog] [ad Int] [ty Int] [depth Int]) Int]
   (let (([n Int] (ctor-count p ad)))
     (if (= n 0)
       0
@@ -1232,14 +1342,14 @@
         (cabi-empty-variants? p ad 0 n)
         (cabi-able-fields? p (ctor-at p ad 0) ty 0 (+ depth 1))))))
 
-(define (cabi-empty-variants? [p Prog] [ad Int] [k Int] [n Int]) Int
+(define [(cabi-empty-variants? [p Prog] [ad Int] [k Int] [n Int]) Int]
   (if (>= k n)
     1
     (if (= (ctor-field-count p (ctor-at p ad k)) 0)
       (cabi-empty-variants? p ad (+ k 1) n)
       0)))
 
-(define (cabi-able-fields? [p Prog] [ct Int] [ty Int] [k Int] [depth Int]) Int
+(define [(cabi-able-fields? [p Prog] [ct Int] [ty Int] [k Int] [depth Int]) Int]
   (if (>= k (ctor-field-count p ct))
     1
     (if (= (c-abi-able? p (field-ty p (ctor-field p ct k) ty) depth) 1)
@@ -1248,7 +1358,7 @@
 
 ;;; One `define-type #:abi C`: a monomorphic type, a C enum or a C struct whose
 ;;; fields are all C-compatible.
-(define (cabi-check-adt [p Prog] [ad Int]) Int
+(define [(cabi-check-adt [p Prog] [ad Int]) Int]
   (let (([g Globals] (. p globals))
       ([n Int] (ctor-count p ad))
       ([np Int] (adt-nparams p ad)))
@@ -1271,7 +1381,7 @@
 ;;; The parameters and the result of a `define #:abi C` / `extern #:abi C`
 ;;; signature.  A `#:abi C` body also has no capability row to pass, so an
 ;;; explicit `#:row` requirement is rejected.
-(define (cabi-check-global [p Prog] [gid Int]) Int
+(define [(cabi-check-global [p Prog] [gid Int]) Int]
   (let (([g Globals] (. p globals))
       ([tt Types] (. p types)))
     (let (([at Int] (vec-at (. g gl-names) gid))
@@ -1305,7 +1415,7 @@
 ;;; the fused check runs it once per module: the first hook invocation of the
 ;;; group claims the work with a scratch key (`fu-scratch` keys are non-negative
 ;;; everywhere else) and every later node of the same walk is a no-op.
-(define (pass-c-abi-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-c-abi-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (if (>= (sc-find f -101) 0)
     0
     (begin
@@ -1344,7 +1454,7 @@
 ;;; `(define-sig #:manual-proof ...)` must be implemented by a
 ;;; `(define-alg #:manual-proof ...)` / `(alg #:manual-proof ...)`.
 
-(define (manual-proof-report-calls [p Prog] [facts (Vec Int)] [node Int]) Int
+(define [(manual-proof-report-calls [p Prog] [facts (Vec Int)] [node Int]) Int]
   (let loop (([i Int] 0) ([n Int] 0))
     (if (>= i (- (vec-len facts) 2))
       n
@@ -1359,7 +1469,7 @@
               0)))
         (loop (+ i 3) n)))))
 
-(define (manual-proof-report-sigs [p Prog] [facts (Vec Int)]) Int
+(define [(manual-proof-report-sigs [p Prog] [facts (Vec Int)]) Int]
   (let loop (([i Int] 0) ([n Int] 0))
     (if (>= i (- (vec-len facts) 1))
       n
@@ -1373,7 +1483,7 @@
                   "` is `#:manual-proof`, so its algebra must be marked `#:manual-proof` too")))
             (loop (+ i 2) (+ n 1))))))))
 
-(define (pass-manual-proof-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-manual-proof-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([facts (Vec Int)] (. p p-manual-proof))
       ([sfacts (Vec Int)] (. p p-mp-sig))
       ([once (Vec Int)] (. p p-mp-sig-once)))
@@ -1393,7 +1503,7 @@
 ;;; and it costs no extra traversal (the facts are module-scoped, so the first
 ;;; hook invocation reports them all).
 
-(define (pass-drop-check [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-drop-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([facts (Vec Int)] (. p p-drop-facts))
       ([once (Vec Int)] (. p p-drop-once)))
     (if (or (= (vec-at once 0) 1) (= (vec-len facts) 0))
@@ -1410,7 +1520,7 @@
                     " needs a `(std:Drop T)` instance, and the row has none")))
               (loop (+ i 2)))))))))
 
-(define (pass-drop-insert [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-drop-insert [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
       (cond
@@ -1425,7 +1535,7 @@
 ;;; insertion, after free variables, after the lowering of closures/effects,
 ;;; after join-point introduction, after control normalisation, after the local
 ;;; control checks and after dead-join removal).
-(define (np-hook [p Prog] [f Fuser] [kind Int] [id Int] [node Int] [tail Int]) Int
+(define [(np-hook [p Prog] [f Fuser] [kind Int] [id Int] [node Int] [tail Int]) Int]
   (cond
     ;; stage 0: checks, all fused in one traversal               (0 .. 9)
     ((= id 0) (pass-post-bot-check p f node tail))
@@ -1444,40 +1554,42 @@
     ((= id 12) (pass-dyn-lower p f node tail))
     ((= id 13) (pass-dce p f node tail))
     ;; barrier 14: cleanup-inserted
-    ;; stage 2: free variables of every lambda                     (15)
-    ((= id 15) (pass-free-vars p f node tail))
-    ;; barrier 16: free-vars-known
-    ;; stage 3: closures, references and protocols                 (17 .. 19)
-    ((= id 17) (pass-closure-convert p f node tail))
-    ((= id 18) (pass-ref-lower p f node tail))
-    ((= id 19) (pass-protocol-lower p f node tail))
-    ;; barrier 20: closures-and-effects-lowered
-    ;; stage 4: top-down join-point introduction                   (21, 22)
-    ((= id 21) (pass-named-let-to-join p f node tail))
-    ((= id 22) (pass-letrec-to-joinrec p f node tail))
-    ;; barrier 23: join-points-established
-    ;; stage 5: bottom-up rewrites                                (24 .. 31)
+    ;; stage 4: top-down join-point introduction                   (15, 16)
+    ;;   (before closure conversion: a `letrec` member is a join point,
+    ;;    never a `lambda` for `cc-lift` to lift)
+    ((= id 15) (pass-named-let-to-join p f node tail))
+    ((= id 16) (pass-letrec-to-joinrec p f node tail))
+    ;; barrier 17: join-points-established
+    ;; stage 2: free variables of every lambda                     (18)
+    ((= id 18) (pass-free-vars p f node tail))
+    ;; barrier 19: free-vars-known
+    ;; stage 3: closures, references and protocols                 (20 .. 22)
+    ((= id 20) (pass-closure-convert p f node tail))
+    ((= id 21) (pass-ref-lower p f node tail))
+    ((= id 22) (pass-protocol-lower p f node tail))
+    ;; barrier 23: closures-and-effects-lowered
+    ;; stage 5: bottom-up rewrites                                (24 .. 30)
     ((= id 24) (pass-loop-backedge-to-jump p f node tail))
-    ((= id 25) (pass-letrec-call-to-jump p f node tail))
-    ((= id 26) (pass-if-join-commute p f node tail))
-    ((= id 27) (pass-elim-join-commute p f node tail))
-    ((= id 28) (pass-join-value-commute p f node tail))
-    ((= id 29) (pass-begin-flatten p f node tail))
-    ((= id 30) (pass-bot-deadcode p f node tail))
-    ((= id 31) (pass-const-fold p f node tail))
-    ;; barrier 32: control-normalised
-    ;; stage 6: local-control checks                               (33, 34)
-    ((= id 33) (pass-join-wf p f node tail))
-    ((= id 34) (pass-tail-check p f node tail))
-    ;; barrier 35: verified
-    ;; stage 7: dead join points                                   (36)
-    ((= id 36) (pass-join-dce p f node tail))
-    ;; barrier 37: dead-joins-removed
-    ;; stage 8: erasure                                            (38)
-    ((= id 38) (pass-erase-core p f node tail))
+    ((= id 25) (pass-if-join-commute p f node tail))
+    ((= id 26) (pass-elim-join-commute p f node tail))
+    ((= id 27) (pass-join-value-commute p f node tail))
+    ((= id 28) (pass-begin-flatten p f node tail))
+    ((= id 29) (pass-bot-deadcode p f node tail))
+    ((= id 30) (pass-const-fold p f node tail))
+    ;; barrier 31: control-normalised
+    ;; stage 6: local-control checks                               (32, 33)
+    ((= id 32) (pass-join-wf p f node tail))
+    ((= id 33) (pass-tail-check p f node tail))
+    ;; barrier 34: verified
+    ;; stage 7: dead join points                                   (35)
+    ((= id 35) (pass-join-dce p f node tail))
+    ;; barrier 36: dead-joins-removed
+    ;; stage 8: erasure + `letrec` jumps against final clause ids  (37, 38)
+    ((= id 37) (pass-erase-core p f node tail))
+    ((= id 38) (pass-letrec-final p f node tail))
     (else node)))
 
-(define (passes-register [p Prog]) Fuser
+(define [(passes-register [p Prog]) Fuser]
   (let (([f Fuser] (fu-new)))
     (begin
       ;; the check group: nine read-only passes, one traversal
@@ -1498,6 +1610,14 @@
       (fu-add f p 2 "pass-dce")
       (fu-barrier f p "cleanup-inserted")
 
+      ;; Join points must be established *before* closure conversion: a
+      ;; `letrec` member is a join point, never a closure, and `cc-lift` would
+      ;; otherwise rewrite its lambda into `(closure gid captures)` before
+      ;; `pass-letrec-to-joinrec` can read the parameters/body off it.
+      (fu-add f p 3 "pass-named-let-to-join")
+      (fu-add f p 3 "pass-letrec-to-joinrec")
+      (fu-barrier f p "join-points-established")
+
       (fu-add f p 1 "pass-free-vars")
       (fu-barrier f p "free-vars-known")
 
@@ -1506,12 +1626,7 @@
       (fu-add f p 2 "pass-protocol-lower")
       (fu-barrier f p "closures-and-effects-lowered")
 
-      (fu-add f p 3 "pass-named-let-to-join")
-      (fu-add f p 3 "pass-letrec-to-joinrec")
-      (fu-barrier f p "join-points-established")
-
       (fu-add f p 2 "pass-loop-backedge-to-jump")
-      (fu-add f p 2 "pass-letrec-call-to-jump")
       (fu-add f p 2 "pass-if-join-commute")
       (fu-add f p 2 "pass-elim-join-commute")
       (fu-add f p 2 "pass-join-value-commute")
@@ -1527,12 +1642,15 @@
       (fu-add f p 2 "pass-join-dce")
       (fu-barrier f p "dead-joins-removed")
 
+      ;; Erasure and final `letrec` jump resolution fuse into the last bottom-up
+      ;; pass so no extra traversal is added.
       (fu-add f p 2 "pass-erase-core")
+      (fu-add f p 2 "pass-letrec-final")
       f)))
 
 ;;; `--check`: run exactly the read-only groups of the plan (the substructural
 ;;; checks and the local-control checks), never a rewrite.
-(define (passes-run-checks [p Prog]) Int
+(define [(passes-run-checks [p Prog]) Int]
   (let (([f Fuser] (passes-register p))
       ([g Globals] (. p globals)))
     (begin
@@ -1552,7 +1670,7 @@
 
 ;;; Run the whole nanopass pipeline over every instance body and report the
 ;;; fusion statistics.
-(define (passes-run [p Prog]) Int
+(define [(passes-run [p Prog]) Int]
   (let (([f Fuser] (passes-register p)))
     (let (([g Globals] (. p globals)))
       (begin
@@ -1594,24 +1712,24 @@
 ;;; list, and a `continue` in a clause body is already a resume by the time the
 ;;; perform site is rewritten.
 
-(define (p0) (Vec Int) (vec-new))
-(define (p1 [a Int]) (Vec Int) (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) v)))
-(define (p2 [a Int] [b Int]) (Vec Int)
+(define [(p0) (Vec Int)] (vec-new))
+(define [(p1 [a Int]) (Vec Int)] (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) v)))
+(define [(p2 [a Int] [b Int]) (Vec Int)]
   (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) (vec-push! v b) v)))
-(define (ps0 [p Prog]) Int -1)   ; an empty argument spine
-(define (ps1 [p Prog] [a Int]) Int (c-list p a -1))
-(define (ps2 [p Prog] [a Int] [b Int]) Int (c-list p a (c-list p b -1)))
-(define (ps3 [p Prog] [a Int] [b Int] [c Int]) Int
+(define [(ps0 [p Prog]) Int] -1)   ; an empty argument spine
+(define [(ps1 [p Prog] [a Int]) Int] (c-list p a -1))
+(define [(ps2 [p Prog] [a Int] [b Int]) Int] (c-list p a (c-list p b -1)))
+(define [(ps3 [p Prog] [a Int] [b Int] [c Int]) Int]
   (c-list p a (c-list p b (c-list p c -1))))
 
-(define (p3 [a Int] [b Int] [c Int]) (Vec Int)
+(define [(p3 [a Int] [b Int] [c Int]) (Vec Int)]
   (let (([v (Vec Int)] (vec-new)))
     (begin (vec-push! v a) (vec-push! v b) (vec-push! v c) v)))
 
-(define (pass-name [p Prog] [text String]) Int (add-node (. p arena) 0 text 0))
+(define [(pass-name [p Prog] [text String]) Int] (add-node (. p arena) 0 text 0))
 
 ;;; Append every item of a Core spine to `out`.
-(define (p-copy-spine [p Prog] [spine Int] [out (Vec Int)]) Int
+(define [(p-copy-spine [p Prog] [spine Int] [out (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       0
@@ -1628,18 +1746,18 @@
 ;;; `out` keeps the order of first mention, which makes the capture order
 ;;; deterministic.
 
-(define (fv-has [vec (Vec Int)] [n Int] [v Int]) Int
+(define [(fv-has [vec (Vec Int)] [n Int] [v Int]) Int]
   (let loop (([i Int] 0))
     (if (>= i n) 0 (if (= (vec-at vec i) v) 1 (loop (+ i 1))))))
 
-(define (fv-add [p Prog] [bound (Vec Int)] [nb Int] [out (Vec Int)] [v Int]) Int
+(define [(fv-add [p Prog] [bound (Vec Int)] [nb Int] [out (Vec Int)] [v Int]) Int]
   (if (= (fv-has bound nb v) 1)
     0
     (if (= (fv-has out (vec-len out) v) 1)
       0
       (begin (vec-push! out v) 0))))
 
-(define (fv-node [p Prog] [node Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-node [p Prog] [node Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -1691,7 +1809,7 @@
               (fv-node p (p-b c node) bound nb out)))
           (else (fv-slots p node bound nb out)))))))
 
-(define (fv-slots [p Prog] [node Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-slots [p Prog] [node Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (let (([codes (Vec Int)] (np-slots p node)))
     (let loop (([i Int] 0))
       (if (>= i (vec-len codes))
@@ -1700,7 +1818,7 @@
           (fv-node p (np-child p node (vec-at codes i)) bound nb out)
           (loop (+ i 1)))))))
 
-(define (fv-spine [p Prog] [spine Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-spine [p Prog] [spine Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (if (< spine 0)
     0
     (let (([c Core] (. p core)))
@@ -1709,7 +1827,7 @@
         (fv-spine p (p-b c spine) bound nb out)))))
 
 ;;; Push one bound var id per item of a Core spine of helper nodes.
-(define (fv-bind-spine [p Prog] [spine Int] [bound (Vec Int)] [nb Int] [field Int]) Int
+(define [(fv-bind-spine [p Prog] [spine Int] [bound (Vec Int)] [nb Int] [field Int]) Int]
   (if (< spine 0)
     nb
     (let (([c Core] (. p core)))
@@ -1717,7 +1835,7 @@
         (vec-push! bound (np-field c (p-a c spine) field))
         (fv-bind-spine p (p-b c spine) bound (+ nb 1) field)))))
 
-(define (fv-bindings [p Prog] [spine Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-bindings [p Prog] [spine Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (if (< spine 0)
     0
     (let (([c Core] (. p core)))
@@ -1725,7 +1843,7 @@
         (fv-node p (p-b c (p-a c spine)) bound nb out)
         (fv-bindings p (p-b c spine) bound nb out)))))
 
-(define (fv-wrappers [p Prog] [spine Int] [field Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-wrappers [p Prog] [spine Int] [field Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (if (< spine 0)
     0
     (let (([c Core] (. p core)))
@@ -1733,7 +1851,7 @@
         (fv-node p (np-field c (p-a c spine) field) bound nb out)
         (fv-wrappers p (p-b c spine) field bound nb out)))))
 
-(define (fv-clauses [p Prog] [clauses Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-clauses [p Prog] [clauses Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (if (< clauses 0)
     0
     (let (([c Core] (. p core)))
@@ -1743,25 +1861,34 @@
             (fv-bind-spine p (p-b c clause) bound nb 0) out)
           (fv-clauses p (p-b c clauses) bound nb out))))))
 
-(define (fv-jrec [p Prog] [clauses Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+;;; Push the raw var id of every cell of a joinrec clause's parameter spine.
+(define [(fv-bind-varspine [p Prog] [spine Int] [bound (Vec Int)] [nb Int]) Int]
+  (if (< spine 0)
+    nb
+    (let (([c Core] (. p core)))
+      (begin
+        (vec-push! bound (p-a c spine))
+        (fv-bind-varspine p (p-b c spine) bound (+ nb 1))))))
+
+(define [(fv-jrec [p Prog] [clauses Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (if (< clauses 0)
     0
     (let (([c Core] (. p core)))
       (let (([clause Int] (p-a c clauses)))
         (begin
           (fv-node p (p-b c clause) bound
-            (fv-bind-spine p (p-a c clause) bound nb 0) out)
+            (fv-bind-varspine p (p-a c clause) bound nb) out)
           (fv-jrec p (p-b c clauses) bound nb out))))))
 
 ;;; The resumed-value clause of a perform: `kvar` is in scope in its body.
-(define (fv-perform-body [p Prog] [desc Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int
+(define [(fv-perform-body [p Prog] [desc Int] [bound (Vec Int)] [nb Int] [out (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (let (([kvar Int] (p-a c desc)))
       (begin
         (if (>= kvar 0) (begin (vec-push! bound kvar) 0) 0)
         (fv-node p (p-b c desc) bound (if (>= kvar 0) (+ nb 1) nb) out)))))
 
-(define (pass-free-vars [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-free-vars [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (= (p-op c node) 12)
       (let (([bound (Vec Int)] (vec-new))
@@ -1782,7 +1909,7 @@
 ;;; `(envget env i)` and an indirect call passes the closure itself as the
 ;;; environment.
 
-(define (cc-slot [p Prog] [map (Vec Int)] [v Int]) Int
+(define [(cc-slot [p Prog] [map (Vec Int)] [v Int]) Int]
   (let loop (([i Int] 0))
     (if (>= i (vec-len map))
       -1
@@ -1791,7 +1918,7 @@
 ;;; Replace captured `(local v)` nodes with `(envget env slot)`.  Variable ids
 ;;; are unique per binding site, so a flat substitution needs no shadowing
 ;;; logic.
-(define (cc-subst [p Prog] [node Int] [envv Int] [map (Vec Int)]) Int
+(define [(cc-subst [p Prog] [node Int] [envv Int] [map (Vec Int)]) Int]
   (if (< node 0)
     node
     (let (([c Core] (. p core)))
@@ -1800,7 +1927,7 @@
           (c-envget p (c-local p envv TY-HANDLE) slot (var-ty p (p-a c node)))
           (cc-subst-children p node envv map)))))))
 
-(define (cc-subst-children [p Prog] [node Int] [envv Int] [map (Vec Int)]) Int
+(define [(cc-subst-children [p Prog] [node Int] [envv Int] [map (Vec Int)]) Int]
   (let (([codes (Vec Int)] (np-slots p node)))
     (let loop (([i Int] 0))
       (if (>= i (vec-len codes))
@@ -1813,7 +1940,7 @@
             (loop (+ i 1)))))))))
 
 ;;; The parameter var ids of a `lambda` (they ride in its `OP-PARAM` spine).
-(define (cc-param-vars [p Prog] [spine Int] [out (Vec Int)]) Int
+(define [(cc-param-vars [p Prog] [spine Int] [out (Vec Int)]) Int]
   (if (< spine 0)
     0
     (let (([c Core] (. p core)))
@@ -1822,7 +1949,7 @@
         (cc-param-vars p (p-b c spine) out)))))
 
 ;;; Lift one `lambda` into a top-level function and return its closure value.
-(define (cc-lift [p Prog] [f Fuser] [node Int]) Int
+(define [(cc-lift [p Prog] [f Fuser] [node Int]) Int]
   (let (([c Core] (. p core))
       ([g Globals] (. p globals))
       ([tt Types] (. p types))) (let (([lamty Int] (p-ty c node))) (let (([body Int] (p-b c node))
@@ -1867,7 +1994,7 @@
             (cc-subst p body envv map))
           (c-closure p gid (c-list-of p caps) lamty)))))))))
 
-(define (pass-closure-convert [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-closure-convert [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (= (p-op c node) 12)
       (cc-lift p f node)
@@ -1878,7 +2005,7 @@
 ;;; ---------------------------------------------------------------------------
 
 ;;; `(rec-new 1)`, then store the initial value, then the cell itself.
-(define (ref-new [p Prog] [init Int] [ty Int]) Int
+(define [(ref-new [p Prog] [init Int] [ty Int]) Int]
   (let (([c Core] (. p core))
       ([hv Int] (var-new p (pass-name p "$cell") TY-HANDLE))) (let (([iv Int] (p-ty c init))) 
     (c-let p
@@ -1890,10 +2017,10 @@
         ty)
       ty))))
 
-(define (ref-get [p Prog] [cell Int] [ty Int]) Int
+(define [(ref-get [p Prog] [cell Int] [ty Int]) Int]
   (c-prim p PRIM-REC-GET (ps2 p cell (c-int p 0)) ty))
 
-(define (ref-set [p Prog] [cell Int] [val Int] [ty Int]) Int
+(define [(ref-set [p Prog] [cell Int] [val Int] [ty Int]) Int]
   (let (([c Core] (. p core))
       ([hv Int] (var-new p (pass-name p "$old") ty)))
     (c-let p
@@ -1904,7 +2031,7 @@
         ty)
       ty)))
 
-(define (pass-ref-lower [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-ref-lower [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (cond
       ((= (p-op c node) 21) (ref-new p (p-a c node) (p-ty c node)))
@@ -1937,21 +2064,21 @@
 ;;; perform site either continues in place or re-enters the dispatch loop of its
 ;;; `call/alg #:start`.
 
-(define (pl-list [p Prog] [items (Vec Int)]) Int (c-list-of p items))
+(define [(pl-list [p Prog] [items (Vec Int)]) Int] (c-list-of p items))
 
 ;;; `(ne e 0)`.
-(define (pl-nonzero [p Prog] [e Int]) Int
+(define [(pl-nonzero [p Prog] [e Int]) Int]
   (c-prim p PRIM-NE (ps2 p e (c-int p 0)) TY-BOOL))
 
-(define (pl-unit [p Prog]) Int (c-unit p))
+(define [(pl-unit [p Prog]) Int] (c-unit p))
 
 ;;; `(let ((v init)) body)` over a single binding.
-(define (pl-let1 [p Prog] [v Int] [init Int] [body Int] [ty Int]) Int
+(define [(pl-let1 [p Prog] [v Int] [init Int] [body Int] [ty Int]) Int]
   (c-let p (pl-list p (p1 (c-binding p v init))) body ty))
 
 ;;; The body path of a `with-alg`: restore the handler stack, then yield the
 ;;; body's value.
-(define (pl-withalg-body [p Prog] [body Int] [markv Int] [ctxv Int]) Int
+(define [(pl-withalg-body [p Prog] [body Int] [markv Int] [ctxv Int]) Int]
   (let (([c Core] (. p core))) (let (([bty Int] (p-ty c body))) 
     (if (= bty TY-BOT)
       body
@@ -1968,7 +2095,7 @@
                 bty))
             (pl-let1 p vv body (c-seq p (pl-list p items) bty) bty))))))))
 
-(define (pl-install [p Prog] [hs Int] [bindings (Vec Int)] [seqv (Vec Int)]) Int
+(define [(pl-install [p Prog] [hs Int] [bindings (Vec Int)] [seqv (Vec Int)]) Int]
   (if (< hs 0)
     0
     (let (([c Core] (. p core)))
@@ -1984,7 +2111,7 @@
               TY-UNIT))
           (pl-install p (p-b c hs) bindings seqv)))))))))
 
-(define (pl-withalg [p Prog] [node Int]) Int
+(define [(pl-withalg [p Prog] [node Int]) Int]
   (let (([c Core] (. p core)))
   (if (< (p-a c node) 0)
     ;; `#:mode #:flat` installed no handler, so there is no prompt to delimit:
@@ -2011,7 +2138,7 @@
       (c-let p (pl-list p bindings) (c-seq p (pl-list p seqv) ty) ty))))))
 
 ;;; The resumed value of a plain two-state effect.
-(define (pl-resumed [p Prog] [ctxv Int] [kvar Int] [body Int] [rty Int]) Int
+(define [(pl-resumed [p Prog] [ctxv Int] [kvar Int] [body Int] [rty Int]) Int]
   (let (([c Core] (. p core))
       ([value Int] (elab-unbox p (c-ctx-result p (c-local p ctxv TY-HANDLE)) rty)))
     (if (< kvar 0)
@@ -2020,7 +2147,7 @@
 
 ;;; A protocol action's resume: `{ state, payload }`, in place or back to the
 ;;; dispatch loop.
-(define (pl-resumed-proto [p Prog] [ctxv Int] [desc Int] [rty Int]) Int
+(define [(pl-resumed-proto [p Prog] [ctxv Int] [desc Int] [rty Int]) Int]
   (let (([c Core] (. p core))) (let (([kvar Int] (p-a c desc))) (let (([body Int] (p-b c desc))) (let (([loop Int] (p-c c desc))
       ([cellv Int] (var-new p (pass-name p "$cell") TY-HANDLE))) (let (([inplace Int] (if (< kvar 0)
                        (elab-unbox p (c-cell-of p (c-local p cellv TY-HANDLE)) rty)
@@ -2054,7 +2181,7 @@
 
 ;;; Call the innermost handler: `fn(env, op, args..., ctx)` and leave the
 ;;; `with-alg` with whatever it returns.
-(define (pl-escape [p Prog] [node Int] [ctxv Int]) Int
+(define [(pl-escape [p Prog] [node Int] [ctxv Int]) Int]
   (let (([c Core] (. p core))) (let (([ef Int] (p-a c node))
       ([hv Int] (var-new p (pass-name p "$hand") TY-HANDLE))
       ([fv Int] (var-new p (pass-name p "$fn") TY-HANDLE))
@@ -2076,7 +2203,7 @@
           TY-HANDLE)
         TY-HANDLE)))))
 
-(define (pl-perform [p Prog] [node Int]) Int
+(define [(pl-perform [p Prog] [node Int]) Int]
   (let (([c Core] (. p core))) (let (([ef Int] (p-a c node))) (let (([ty Int] (p-ty c node))) (let (([desc Int] (p-a c (p-c c node)))
       ([ctxv Int] (var-new p (pass-name p "$ctx") TY-HANDLE))) (let (([rty Int] (ef-rty p ef))) (let (([then Int] (if (= (ef-proto p ef) 1)
                     (pl-resumed-proto p ctxv desc rty)
@@ -2091,12 +2218,12 @@
 
 ;;; `(continue k selector value)` in a handler clause: resume the perform site,
 ;;; carrying a protocol cell when the action belongs to a bipartite protocol.
-(define (pl-continue [p Prog] [node Int]) Int
+(define [(pl-continue [p Prog] [node Int]) Int]
   (let (([c Core] (. p core))) (let (([code Int] (p-b c node))) (let (([spine Int] (p-c c node))) (let (([proto Int] (p-d c node))) (let (([v Int] (if (< spine 0) (c-unit p) (p-a c spine)))) (let (([boxed Int] (elab-box p v (p-ty c v)))) 
     (c-resume p (p-a c node)
       (if (= proto 1) (c-cell p code boxed) boxed)))))))))
 
-(define (pass-protocol-lower [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-protocol-lower [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (cond
       ((= (p-op c node) 18) (pl-withalg p node))
@@ -2120,7 +2247,7 @@
 ;;; so a dynamic dispatch is a `Vec` read plus the *same* handler ABI a static
 ;;; algebra installs: no interpreter loop and no pass outside this one.
 
-(define (pd-handler [p Prog] [node Int]) Int
+(define [(pd-handler [p Prog] [node Int]) Int]
   (let (([c Core] (. p core)))
     (let (([vt Int] (p-a c node))
       ([slot Int] (p-b c node))
@@ -2169,7 +2296,7 @@
           TY-HANDLE)
         (ty-fn p tys TY-HANDLE))))))
 
-(define (pass-dyn-lower [p Prog] [f Fuser] [node Int] [tail Int]) Int
+(define [(pass-dyn-lower [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let (([c Core] (. p core)))
     (if (= (p-op c node) OP-DYN)
       (pd-handler p node)

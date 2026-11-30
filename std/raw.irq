@@ -16,29 +16,29 @@
 
 ;;; Allocate `n` bytes.  The result is an uninitialised, untyped block: the
 ;;; caller must keep the length and use `raw-memcpy`/`raw-memset` to fill it.
-(define #:pub #:manual-proof (raw-alloc [n Int]) String
+(define #:pub #:manual-proof [(raw-alloc [n Int]) String]
   (manual-proof "malloc returns a live block of n bytes"
     (c-malloc n)))
 
 ;;; Grow or shrink a block allocated by `raw-alloc`.  `p` must not be used
 ;;; afterwards; the fresh block is returned even when it did not move.
-(define #:pub #:manual-proof (raw-realloc [p String] [n Int]) String
+(define #:pub #:manual-proof [(raw-realloc [p String] [n Int]) String]
   (manual-proof "realloc keeps p live until it returns"
     (c-realloc p n)))
 
 ;;; Release a block allocated by `raw-alloc`/`raw-realloc`.
-(define #:pub #:manual-proof (raw-dealloc [p String]) Unit
+(define #:pub #:manual-proof [(raw-dealloc [p String]) Unit]
   (manual-proof "p came from raw-alloc and is not used afterwards"
     (c-free p)))
 
 ;;; Copy `n` bytes between blocks.  Overlapping blocks are undefined, exactly
 ;;; like C `memcpy`.
-(define #:pub #:manual-proof (raw-memcpy [dst String] [src String] [n Int]) String
+(define #:pub #:manual-proof [(raw-memcpy [dst String] [src String] [n Int]) String]
   (manual-proof "both blocks are n bytes and do not overlap"
     (c-memcpy dst src n)))
 
 ;;; Fill `n` bytes of `dst` with `byte` (the low byte of the integer).
-(define #:pub #:manual-proof (raw-memset [dst String] [byte Int] [n Int]) String
+(define #:pub #:manual-proof [(raw-memset [dst String] [byte Int] [n Int]) String]
   (manual-proof "dst is a writable block of n bytes"
     (c-memset dst byte n)))
 
@@ -52,17 +52,17 @@
 ;;; `define #:manual-proof` is not one).
 
 ;;; Read the 64-bit word at `p`.
-(define #:pub #:manual-proof (raw-ptr-read [p String]) Int
+(define #:pub #:manual-proof [(raw-ptr-read [p String]) Int]
   (manual-proof "p is a live, aligned 64-bit word"
     (ptr-read-i64 p)))
 
 ;;; Write `v` into the 64-bit word at `p`.
-(define #:pub #:manual-proof (raw-ptr-write [p String] [v Int]) Unit
+(define #:pub #:manual-proof [(raw-ptr-write [p String] [v Int]) Unit]
   (manual-proof "p is a live, aligned 64-bit word"
     (ptr-write-i64 p v)))
 
 ;;; `p` advanced by `n` bytes.
-(define #:pub #:manual-proof (raw-ptr-offset [p String] [n Int]) String
+(define #:pub #:manual-proof [(raw-ptr-offset [p String] [n Int]) String]
   (manual-proof "the result stays inside the same allocation"
     (ptr-offset p n)))
 

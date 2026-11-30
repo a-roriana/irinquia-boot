@@ -39,6 +39,7 @@ use inkwell::{
     builder::{Builder, BuilderError},
     context::Context,
     module::Module,
+    passes::PassBuilderOptions,
     targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
     },
@@ -198,6 +199,8 @@ impl LlvmBackend {
         configure_target(&module)?;
         let builder = context.create_builder();
         self.lower_all(&context, &module, &builder)?;
+        let machine = target_machine(&module)?;
+        optimize_module(&machine, &module)?;
         if !module.write_bitcode_to_path(path.as_ref()) {
             return Err(LlvmError::Build("failed to write bitcode".to_string()));
         }
@@ -212,11 +215,35 @@ impl LlvmBackend {
         let builder = context.create_builder();
         self.lower_all(&context, &module, &builder)?;
         let machine = target_machine(&module)?;
+        optimize_module(&machine, &module)?;
         machine
             .write_to_file(&module, FileType::Object, path.as_ref())
             .map_err(|err| LlvmError::Build(err.to_string()))?;
         Ok(())
     }
+}
+
+/// Run the optimization pipeline over a fully lowered module.
+///
+/// Stage 0 lowers into mostly-unoptimized IR: every temporary of a by-value
+/// record (notably the 132-pointer `Prog` struct the self-hosted elaborator
+/// threads through every helper) stays in memory, so an unoptimized `stage1`
+/// gives `elab-type`/`elab-loop`/`elab-app-expr` frames of hundreds of KB and
+/// the self-compile blows the default 8 MB stack.  `default<O1>` promotes the
+/// scalar allocas (`mem2reg`/`sroa`), folds the resulting chains and runs the
+/// safe tail-call pass, which shrinks those frames by orders of magnitude.
+///
+/// It is safe around the effect machinery: `_setjmp` is declared
+/// `returns_twice`, so LLVM keeps its call, the branch on its result and every
+/// value live across it intact; `with-alg` escape frames and `irq_resume`
+/// contexts are address-taken allocas passed to the runtime, which pins them
+/// in memory across the passes.
+fn optimize_module(machine: &TargetMachine, module: &Module<'_>) -> Result<(), LlvmError> {
+    module
+        .run_passes("default<O1>", machine, PassBuilderOptions::create())
+        .map_err(|err| LlvmError::Build(err.to_string()))?;
+    module.verify().map_err(|err| LlvmError::Invalid(err.to_string()))?;
+    Ok(())
 }
 
 impl Backend for LlvmBackend {
@@ -272,7 +299,10 @@ fn target_machine(_module: &Module<'_>) -> Result<TargetMachine, LlvmError> {
             &triple,
             "generic",
             "",
-            OptimizationLevel::None,
+            // `default<O1>` above leaves the IR in good shape, but the code
+            // generator still needs a non-None level to allocate the promoted
+            // scalars into registers instead of one stack slot per SSA value.
+            OptimizationLevel::Less,
             RelocMode::PIC,
             CodeModel::Default,
         )

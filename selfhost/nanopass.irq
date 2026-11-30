@@ -56,12 +56,12 @@
 (import sexp)
 (import core)
 
-(define (np-direct [f Int]) Int (+ 100 f))
-(define (np-spine [f Int] [k Int]) Int (+ 10000 (+ (* f 100) k)))
-(define (np-wrap [f Int] [k Int] [g Int]) Int
+(define [(np-direct [f Int]) Int] (+ 100 f))
+(define [(np-spine [f Int] [k Int]) Int] (+ 10000 (+ (* f 100) k)))
+(define [(np-wrap [f Int] [k Int] [g Int]) Int]
   (+ 1000000 (+ (* f 10000) (+ (* k 100) g))))
 
-(define (np-spine-into [p Prog] [head Int] [f Int] [out (Vec Int)]) Int
+(define [(np-spine-into [p Prog] [head Int] [f Int] [out (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (let loop (([cur Int] head) ([k Int] 0))
       (if (< cur 0)
@@ -70,7 +70,7 @@
           (vec-push! out (np-spine f k))
           (loop (p-b c cur) (+ k 1)))))))
 
-(define (np-wrap-into [p Prog] [head Int] [f Int] [g Int] [out (Vec Int)]) Int
+(define [(np-wrap-into [p Prog] [head Int] [f Int] [g Int] [out (Vec Int)]) Int]
   (let (([c Core] (. p core)))
     (let loop (([cur Int] head) ([k Int] 0))
       (if (< cur 0)
@@ -79,12 +79,12 @@
           (vec-push! out (np-wrap f k g))
           (loop (p-b c cur) (+ k 1)))))))
 
-(define (np-push3 [out (Vec Int)] [a Int] [b Int] [c Int]) Int
+(define [(np-push3 [out (Vec Int)] [a Int] [b Int] [c Int]) Int]
   (begin (vec-push! out a) (vec-push! out b) (vec-push! out c) 0))
 
 ;;; The expression children of `node`, in source order.  Every branch returns
 ;;; `0` so the `cond` is uniformly typed (`Int`).
-(define (np-slots [p Prog] [node Int]) (Vec Int)
+(define [(np-slots [p Prog] [node Int]) (Vec Int)]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node))
         ([out (Vec Int)] (vec-new)))
@@ -212,7 +212,7 @@
 
 ;;; Is `code` a tail position of `node`?  Bodies, continuations and the last
 ;;; item of a `begin` are tails; everything else is a value position.
-(define (np-tail? [p Prog] [node Int] [code Int]) Int
+(define [(np-tail? [p Prog] [node Int] [code Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
     (cond
@@ -237,11 +237,11 @@
         (if (>= code 1000000) 1 (if (= code (np-direct 1)) 1 0)))
       (else 0)))))
 
-(define (np-spine-index [code Int]) Int
+(define [(np-spine-index [code Int]) Int]
   (rem (- code 10000) 100))
 
 ;;; Read / write one child slot.
-(define (np-child [p Prog] [node Int] [code Int]) Int
+(define [(np-child [p Prog] [node Int] [code Int]) Int]
   (let (([c Core] (. p core)))
     (cond
       ((>= code 1000000)
@@ -250,13 +250,13 @@
         (np-spine-get c node (- code 10000)))
       (else (np-field c node (- code 100))))))
 
-(define (np-spine-get [c Core] [node Int] [rest Int]) Int
+(define [(np-spine-get [c Core] [node Int] [rest Int]) Int]
   (let (([f Int] (/ rest 100)))
     (let (([k Int] (rem rest 100)))
       (let (([cur Int] (np-spine-node c (np-field c node f) k)))
         (if (< cur 0) -1 (p-a c cur))))))
 
-(define (np-wrap-get [c Core] [node Int] [rest Int]) Int
+(define [(np-wrap-get [c Core] [node Int] [rest Int]) Int]
   (let (([f Int] (/ rest 10000)))
     (let (([k Int] (/ (rem rest 10000) 100)))
       (let (([g Int] (rem rest 100)))
@@ -264,7 +264,7 @@
         (let (([cell Int] (np-spine-node c (np-field c node f) k)))
           (if (< cell 0) -1 (np-field c (p-a c cell) g)))))))
 
-(define (np-set-child [p Prog] [node Int] [code Int] [v Int]) Int
+(define [(np-set-child [p Prog] [node Int] [code Int] [v Int]) Int]
   (let (([c Core] (. p core)))
     (cond
       ((>= code 1000000) (np-wrap-set p node (- code 1000000) v))
@@ -274,11 +274,11 @@
 ;;; Replacing a child must never mutate a spine cell: `np-copy`-ed nodes share
 ;;; their spines with the original, so in-place writes would corrupt the other
 ;;; copy (this is how a back-edge argument silently turned into a constant).
-(define (np-spine-copy [p Prog] [head Int]) Int
+(define [(np-spine-copy [p Prog] [head Int]) Int]
   (let (([c Core] (. p core)))
     (if (< head 0) -1 (c-list p (p-a c head) (np-spine-copy p (p-b c head))))))
 
-(define (np-spine-replace [p Prog] [head Int] [k Int] [v Int]) Int
+(define [(np-spine-replace [p Prog] [head Int] [k Int] [v Int]) Int]
   (let (([c Core] (. p core)))
     (if (< head 0)
       -1
@@ -286,14 +286,14 @@
         (c-list p v (np-spine-copy p (p-b c head)))
         (c-list p (p-a c head) (np-spine-replace p (p-b c head) (- k 1) v))))))
 
-(define (np-spine-set [p Prog] [node Int] [rest Int] [v Int]) Int
+(define [(np-spine-set [p Prog] [node Int] [rest Int] [v Int]) Int]
   (let (([c Core] (. p core)))
     (let (([f Int] (/ rest 100)))
       (let (([k Int] (rem rest 100)))
         (np-field-set c node f
           (np-spine-replace p (np-field c node f) k v))))))
 
-(define (np-wrap-replace [p Prog] [head Int] [k Int] [g Int] [v Int]) Int
+(define [(np-wrap-replace [p Prog] [head Int] [k Int] [g Int] [v Int]) Int]
   (let (([c Core] (. p core)))
     (if (< head 0)
       -1
@@ -305,7 +305,7 @@
         (c-list p (p-a c head)
           (np-wrap-replace p (p-b c head) (- k 1) g v))))))
 
-(define (np-wrap-set [p Prog] [node Int] [rest Int] [v Int]) Int
+(define [(np-wrap-set [p Prog] [node Int] [rest Int] [v Int]) Int]
   (let (([c Core] (. p core)))
     (let (([f Int] (/ rest 10000)))
       (let (([k Int] (/ (rem rest 10000) 100)))
@@ -313,19 +313,19 @@
           (np-field-set c node f
             (np-wrap-replace p (np-field c node f) k g v)))))))
 
-(define (np-field [c Core] [node Int] [f Int]) Int
+(define [(np-field [c Core] [node Int] [f Int]) Int]
   (cond ((= f 0) (p-a c node)) ((= f 1) (p-b c node)) (else (p-c c node))))
 
-(define (np-field-set [c Core] [node Int] [f Int] [v Int]) Int
+(define [(np-field-set [c Core] [node Int] [f Int] [v Int]) Int]
   (cond ((= f 0) (p-set-a c node v)) ((= f 1) (p-set-b c node v)) (else (p-set-c c node v))))
 
-(define (np-spine-node [c Core] [head Int] [k Int]) Int
+(define [(np-spine-node [c Core] [head Int] [k Int]) Int]
   (if (< head 0)
     -1
     (if (<= k 0) head (np-spine-node c (p-b c head) (- k 1)))))
 
 ;;; Shallow copy of a node (children are shared; the copy is safe to mutate).
-(define (np-copy [p Prog] [node Int]) Int
+(define [(np-copy [p Prog] [node Int]) Int]
   (let (([c Core] (. p core)))
     (mk c (p-op c node) (p-a c node) (p-b c node) (p-c c node) (p-d c node)
       (p-ty c node))))
@@ -336,7 +336,7 @@
 ;;; continuation into the body of a `begin`/`let`, so a control node found there
 ;;; can still be routed to a join.  A `if`/`elim`/`join` is reported directly
 ;;; (`np-kind-of-child`); everything else counts only if it reaches one that way.
-(define (np-value-control [p Prog] [node Int] [kinds Int]) Int
+(define [(np-value-control [p Prog] [node Int] [kinds Int]) Int]
   (if (< node 0)
     0
     (let (([c Core] (. p core)))
@@ -351,7 +351,7 @@
           ((or (= op 10) (= op 11)) (np-value-control p (p-b c node) kinds))
           (else 0)))))))
 
-(define (np-spine-last [p Prog] [spine Int]) Int
+(define [(np-spine-last [p Prog] [spine Int]) Int]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       -1
@@ -368,7 +368,7 @@
 ;;; in an argument) is hoisted as well: wrapping the parent keeps the binding
 ;;; on the entry side, while wrapping the `let` itself would move the binding
 ;;; into the join body and leave the continuation reading an unbound variable.
-(define (np-control-slot [p Prog] [node Int] [kinds Int] [tail Int]) Int
+(define [(np-control-slot [p Prog] [node Int] [kinds Int] [tail Int]) Int]
   (let (([c Core] (. p core))
       ([slots (Vec Int)] (np-slots p node)))
     (let loop (([i Int] 0))
@@ -387,12 +387,12 @@
                   (loop (+ i 1)))))))))))
 
 ;;; Bit test: is control kind `k` (1 = if, 2 = elim, 4 = join) in `kinds`?
-(define (np-kind-in [kinds Int] [k Int]) Int
+(define [(np-kind-in [kinds Int] [k Int]) Int]
   (if (or (= k 0) (= kinds 0))
     0
     (if (= (/ (rem kinds (* 2 k)) k) 1) 1 0)))
 
-(define (np-kind-of-child [c Core] [kid Int]) Int
+(define [(np-kind-of-child [c Core] [kid Int]) Int]
   (if (< kid 0)
     0
     (let (([op Int] (p-op c kid)))
@@ -403,7 +403,7 @@
         (else 0)))))
 
 ;;; Replace every result leaf of the control node `node` with a jump to `join`.
-(define (np-to-jumps [p Prog] [node Int] [join Int]) Int
+(define [(np-to-jumps [p Prog] [node Int] [join Int]) Int]
   (let (([c Core] (. p core)))
     (let (([op Int] (p-op c node)))
     (cond
@@ -455,7 +455,7 @@
           node
           (c-jump p join (c-list p node -1))))))))
 
-(define (np-clauses-to-jumps [p Prog] [clauses Int] [join Int]) Int
+(define [(np-clauses-to-jumps [p Prog] [clauses Int] [join Int]) Int]
   (let (([c Core] (. p core)))
     (if (< clauses 0)
       -1
@@ -468,7 +468,7 @@
             next))))))
 
 ;;; Replace every clause body of a `joinrec` with a jump to `join`.
-(define (np-jrec-to-jumps [p Prog] [clauses Int] [join Int]) Int
+(define [(np-jrec-to-jumps [p Prog] [clauses Int] [join Int]) Int]
   (let (([c Core] (. p core)))
     (if (< clauses 0)
       -1
@@ -480,7 +480,7 @@
           next)))))
 
 ;;; Rewrite the last item of an expression spine into a jump.
-(define (np-last-to-jump [p Prog] [spine Int] [join Int]) Int
+(define [(np-last-to-jump [p Prog] [spine Int] [join Int]) Int]
   (let (([c Core] (. p core)))
     (if (< spine 0)
       -1
@@ -504,20 +504,20 @@
     [fu-st (Vec Int)]       ; scratch slots owned by the passes
     [fu-scratch (Vec Int)])) ; pass-private key/value pair stack
 
-(define (fu-new) Fuser
+(define [(fu-new) Fuser]
   (Fuser (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
-(define (fu-add [f Fuser] [p Prog] [kind Int] [name String]) Int
+(define [(fu-add [f Fuser] [p Prog] [kind Int] [name String]) Int]
   (begin
     (vec-push! (. f fu-kinds) kind)
     (vec-push! (. f fu-names) (add-node (. p arena) 0 name 0))
     (- (vec-len (. f fu-kinds)) 1)))
 
-(define (fu-barrier [f Fuser] [p Prog] [name String]) Int
+(define [(fu-barrier [f Fuser] [p Prog] [name String]) Int]
   (fu-add f p 0 name))
 
 ;;; `fu-count` with `kind = 0` counts every registered pass (barriers excluded).
-(define (fu-count [f Fuser] [kind Int]) Int
+(define [(fu-count [f Fuser] [kind Int]) Int]
   (let loop (([i Int] 0) ([n Int] 0))
     (if (>= i (vec-len (. f fu-kinds)))
       n
@@ -526,12 +526,12 @@
           (loop (+ i 1) n)
           (if (or (= kind 0) (= kind k)) (loop (+ i 1) (+ n 1)) (loop (+ i 1) n)))))))
 
-(define (fu-name [f Fuser] [p Prog] [id Int]) String
+(define [(fu-name [f Fuser] [p Prog] [id Int]) String]
   (node-text (. p arena) (vec-at (. f fu-names) id)))
 
 ;;; Group the registration order into traversals: adjacent passes of the same
 ;;; kind share one walk; a barrier (kind 0) or a change of kind starts a new one.
-(define (fu-flush [f Fuser] [lo Int] [hi Int] [kind Int] [walk Int]) Int
+(define [(fu-flush [f Fuser] [lo Int] [hi Int] [kind Int] [walk Int]) Int]
   (begin
     (vec-push! (. f fu-group) kind)
     (vec-push! (. f fu-group) lo)
@@ -540,7 +540,7 @@
     (vec-push! (. f fu-walk-n) (+ walk 1))
     0))
 
-(define (fu-plan [f Fuser]) Int
+(define [(fu-plan [f Fuser]) Int]
   (begin
     (let loop (([i Int] 0) ([lo Int] -1) ([kind Int] -1) ([walk Int] -1))
       (if (>= i (vec-len (. f fu-kinds)))
@@ -559,24 +559,24 @@
                 (if (>= lo 0) (fu-flush f lo (- i 1) kind walk) 0)
                 (loop (+ i 1) i k (if (< walk 0) 0 (+ walk 1)))))))))))
 
-(define (fu-groups [f Fuser]) Int (/ (vec-len (. f fu-group)) 3))
+(define [(fu-groups [f Fuser]) Int] (/ (vec-len (. f fu-group)) 3))
 
-(define (fu-group-kind [f Fuser] [g Int]) Int (vec-at (. f fu-group) (* g 3)))
+(define [(fu-group-kind [f Fuser] [g Int]) Int] (vec-at (. f fu-group) (* g 3)))
 
 ;;; How many traversals carry at least one pass of `kind` (the plan gives every
 ;;; group its own traversal, so this is exactly the number of walks the passes of
 ;;; that kind cost).
-(define (fu-count-walks [f Fuser] [kind Int]) Int
+(define [(fu-count-walks [f Fuser] [kind Int]) Int]
   (let (([n Int] (fu-groups f)))
     (let loop (([g Int] 0) ([w Int] 0))
       (if (>= g n)
         w
         (loop (+ g 1) (if (= (fu-group-kind f g) kind) (+ w 1) w))))))
-(define (fu-group-lo [f Fuser] [g Int]) Int (vec-at (. f fu-group) (+ (* g 3) 1)))
-(define (fu-group-hi [f Fuser] [g Int]) Int (vec-at (. f fu-group) (+ (* g 3) 2)))
+(define [(fu-group-lo [f Fuser] [g Int]) Int] (vec-at (. f fu-group) (+ (* g 3) 1)))
+(define [(fu-group-hi [f Fuser] [g Int]) Int] (vec-at (. f fu-group) (+ (* g 3) 2)))
 
 ;;; "registered N passes / M traversals" — the observable result of fusion.
-(define (fu-report [f Fuser] [p Prog]) Int
+(define [(fu-report [f Fuser] [p Prog]) Int]
   (let (([reg Int] (fu-count f 0))
       ([walks Int] (vec-len (. f fu-walk-n))))
     (begin
@@ -600,14 +600,14 @@
                                (str-concat (fu-group-names f p g) "")))))))
             (loop (+ g 1))))))))
 
-(define (fu-kind-label [kind Int]) String
+(define [(fu-kind-label [kind Int]) String]
   (cond
     ((= kind 1) "check")
     ((= kind 2) "rewrite-bottom-up")
     ((= kind 3) "rewrite-top-down")
     (else "barrier")))
 
-(define (fu-group-names [f Fuser] [p Prog] [g Int]) String
+(define [(fu-group-names [f Fuser] [p Prog] [g Int]) String]
   (let (([lo Int] (fu-group-lo f g))
       ([hi Int] (fu-group-hi f g)))
     (let loop (([i Int] lo) ([acc String] ""))
@@ -619,17 +619,17 @@
 
 ;;; Slot 0/1 of the scratch area hold the currently running group bounds, slot 2
 ;;; the walk kind; the remaining slots belong to the passes.
-(define (fu-st [f Fuser] [i Int]) Int (vec-at (. f fu-st) i))
-(define (fu-st-set [f Fuser] [i Int] [v Int]) Int
+(define [(fu-st [f Fuser] [i Int]) Int] (vec-at (. f fu-st) i))
+(define [(fu-st-set [f Fuser] [i Int] [v Int]) Int]
   (begin
     (let loop (([k Int] (vec-len (. f fu-st))))
       (if (> k i) 0 (begin (vec-push! (. f fu-st) 0) (loop (+ k 1)))))
     (vec-set! (. f fu-st) i v)
     0))
 
-(define (fu-st-push [f Fuser] [v Int]) Int
+(define [(fu-st-push [f Fuser] [v Int]) Int]
   (begin (vec-push! (. f fu-st) v) (- (vec-len (. f fu-st)) 1)))
-(define (fu-st-len [f Fuser]) Int (vec-len (. f fu-st)))
+(define [(fu-st-len [f Fuser]) Int] (vec-len (. f fu-st)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Fused traversals
@@ -654,13 +654,13 @@
 ;;; looked like "control in a tail position" to `pass-tail-check`, while the
 ;;; lowering evaluated it with `lc-val`, which yields a dummy constant for a
 ;;; control node.
-(define (np-tail-ctx [p Prog] [node Int] [code Int] [ptail Int]) Int
+(define [(np-tail-ctx [p Prog] [node Int] [code Int] [ptail Int]) Int]
   (if (not (= (np-tail? p node code) 1))
     0
     (let (([op Int] (p-op (. p core) node)))
       (if (or (= op 9) (= op 10) (= op 11) (= op 17) (= op 52)) ptail 1))))
 
-(define (np-apply [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int
+(define [(np-apply [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int]
   (let (([kind Int] (fu-st f 2)))
     (let loop (([i Int] lo) ([cur Int] node))
       (if (> i hi)
@@ -673,7 +673,7 @@
         (let (([r Int] (np-hook p f kind i cur (fu-st f 3))))
           (loop (+ i 1) (if (= kind 1) cur r)))))))
 
-(define (np-children [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int]) Int
+(define [(np-children [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int]) Int]
   (let (([slots (Vec Int)] (np-slots p node))
       ;; the node's own context (recursing overwrites scratch slot 3)
       ([ptail Int] (fu-st f 3)))
@@ -693,7 +693,7 @@
                 (loop (+ i 1)))))))
       node))))
 
-(define (np-walk1 [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int] [tail Int]) Int
+(define [(np-walk1 [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int] [tail Int]) Int]
   (begin
     (fu-st-set f 3 tail)
     (cond
@@ -703,7 +703,7 @@
       (else node))))
 
 ;;; Read-only analysis: run the fused hooks, then keep walking.
-(define (np-walk-check [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int
+(define [(np-walk-check [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int]
   (begin
     (np-apply p f lo hi node)
     (np-children p f 1 lo hi node)
@@ -714,7 +714,7 @@
 ;;; tail flags, so the node's own context is restored before the hooks run --
 ;;; otherwise a bottom-up pass would mistake the last child's tau-ness for the
 ;;; node's and leave control nodes sitting in value positions.
-(define (np-walk-bu [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int
+(define [(np-walk-bu [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int]
   (let (([tail Int] (fu-st f 3)))
     (begin
       (np-children p f 2 lo hi node)
@@ -723,12 +723,12 @@
 
 ;;; Rewrite, node first: run the fused hooks, then rebuild the result's
 ;;; children (a hook that returns a different node keeps the walk going).
-(define (np-walk-td [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int
+(define [(np-walk-td [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int]
   (let (([n0 Int] (np-apply p f lo hi node)))
     (np-children p f 3 lo hi n0)))
 
 ;;; Execute the whole plan.
-(define (np-run [p Prog] [f Fuser] [root Int]) Int
+(define [(np-run [p Prog] [f Fuser] [root Int]) Int]
   (let (([n Int] (fu-groups f)))
     (let loop (([g Int] 0) ([cur Int] root))
       (if (>= g n)
@@ -750,7 +750,7 @@
 ;;; group 6 verify the *normalised* tree (every `if`/`elim`/`join` in tail
 ;;; position), which only the commuting rewrites produce, so running them on the
 ;;; raw Core IR would report control nodes that are about to be hoisted.
-(define (np-run-checks [p Prog] [f Fuser] [root Int]) Int
+(define [(np-run-checks [p Prog] [f Fuser] [root Int]) Int]
   (let (([n Int] (fu-groups f)))
     (let loop (([g Int] 0) ([cur Int] root))
       (if (>= g n)
@@ -767,7 +767,7 @@
             cur))))))
 
 ;;; TEMPORARY (debug): run the plan group by group, reporting each result.
-(define (np-run-step [p Prog] [f Fuser] [root Int] [g Int]) Int
+(define [(np-run-step [p Prog] [f Fuser] [root Int] [g Int]) Int]
   (let (([kind Int] (fu-group-kind f g))
       ([lo Int] (fu-group-lo f g))
       ([hi Int] (fu-group-hi f g)))

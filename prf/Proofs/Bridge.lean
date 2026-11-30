@@ -1,3 +1,4 @@
+import BridgeSpec
 import Typing
 import Semantics
 import Runtime
@@ -5,12 +6,18 @@ import Proofs.Soundness
 import Proofs.MainSoundness
 
 /-!
-# Layer 2 → Layer 1: the single unified erasure bridge
+# Layer 2 → Layer 1: the single unified erasure bridge (metatheory)
 
 This module is the *only* bridge from the source calculus (`Syntax`/`Typing`) to the runtime
 calculus (`Semantics`/`Runtime`).  It replaces the three earlier, largely duplicated bridges
 (reference-free, mutable-reference and prompt-parameterized) by one translation and one
 fragment.
+
+**The specification lives in `BridgeSpec.lean`** — `rtOf`/`rtCtx`, `rtOf1`/`rtCtx1`,
+`rtOfP`/`rtCtxP`/`promptOf`, their side conditions `EnvBound`/`noPromptB`/`NoPromptRef`/
+`noRef`/`TyPlain`/`CtxPlain`, the source initial store `srcST`/`srcS`, and the fragment
+`BridgeFrag` itself.  This file contains *no definition at all*: only theorems about that
+specification.
 
 ## The translation
 
@@ -48,36 +55,13 @@ non-structural side conditions are the ones the translation genuinely needs:
 `bridge_erase_rtping` re-types the erasure of every fragment term at *every* store typing,
 every bound `≥ 1` and every prompt environment.  `bridge_coverAll`/`bridge_contOcc` show that
 such an erasure is branch-covered and mentions no continuation handle, so the configuration
-invariant `ConfigTypingLinCov` of `Proofs.MainSoundness` is satisfied at the single-root
+invariant `ConfigTypingLinCov` of `LinearSpec` is satisfied at the single-root
 initial configuration (`bridge_init_typed`).  The end-to-end statements are
 `source_type_safety_no_trap` and its refinements `source_no_dangled`, `source_no_reentered`,
 `source_no_leaked`.
 -/
 
-namespace Irinquia
-
-/-! ## 1. Runtime type translation -/
-
-/-- Erase a source type to a runtime type: all regions collapse to `0`, references and
-    dynamic/protocol types to `.unit`, `μ` and function arrows keep their shape. -/
-def rtOf : Ty tv d → RTy
-  | .var _              => .unit
-  | .unit               => .unit
-  | .bot                => .bot
-  | .prod a b           => .prod (rtOf a) (rtOf b)
-  | .sum a b            => .sum (rtOf a) (rtOf b)
-  | .mu body            => .mu (rtOf body)
-  | .arrow _ _ a b      => .arrow 0 (rtOf a) (rtOf b)
-  | .forallTy _ body    => rtOf body
-  | .forallReg _ _ _ a  => rtOf a
-  | .forallMod _ _ a    => rtOf a
-  | .forallSig _ a      => rtOf a
-  | .algPass _ _ _ _    => .algPass .unit
-  | .algAct _ _ _ ret _ => .algAct (rtOf ret)
-  | .dyn _ _            => .unit
-  | .ref _ _ _          => .unit
-  | .contP _ _ _ _      => .unit
-  | .contD _ _ _ _ _    => .unit
+namespace Irinquia.Proofs
 
 /-- Every `rtOf` type is droppable (`l0`): the bridge fragment contains no linear
     capability or continuation-handle type, so all `BinderOK` premises are discharged by
@@ -103,13 +87,6 @@ theorem rtOf_l0 {tv d : Nat} (a : Ty tv d) : (rtOf a).modality.lower = .l0 := by
   | ref _ _ _ => rfl
   | contP _ _ _ _ => rfl
   | contD _ _ _ _ _ => rfl
-
-/-- Erase a source context to a runtime context (every binding becomes `some`). -/
-def rtCtx : {tv d n : Nat} → Ctx tv d n → RCtx n
-  | _, _, _, .empty => RCtx.empty
-  | _, _, _, .extend b Γ => RCtx.extend (rtOf b.ty) (rtCtx Γ)
-
-namespace Proofs
 
 /-! ## 2. Translation invariants -/
 
@@ -344,75 +321,6 @@ theorem rtCtx_empty : rtCtx (Ctx.empty (tv := 0) (d := 0)) = RCtx.empty := by
   funext x
   exact Fin.elim0 x
 
-end Proofs
-
-/-! ## 3. Fragment: no allocation / protocols / `fix`
-
-The predicate is *sound only in the positive direction*: `noRef t = true` certifies that the
-erasure of `t` is typeable at runtime bound `0`, not that `t` avoids every reference.  The
-pure view operations `reborrow`, `reborrowNested` and `toDyn` are admitted: their erasure is
-`.val (erase v)`, and both the operand and the result type erase to `.unit`, so the erased
-`rVal` step is immediate.  `fix`, `refNew` and the store-access forms are rejected for the
-reasons documented in the module header. -/
-
-/-- Fragment predicate over source terms: `false` on the forms whose erasure needs the
-    layer-1.5 (region tracking / continuation cells). -/
-def noRef {s : TermSort} {tv d n : Nat} : Term s tv d n → Bool
-  | .var _                 => true
-  | .unit                  => true
-  | .loc _ _               => false
-  | .lam _ _ _ body        => noRef body
-  | .pair v1 v2            => noRef v1 && noRef v2
-  | .inl v                 => noRef v
-  | .inr v                 => noRef v
-  | .roll _                => false
-  /- The algebra value tokens are typed by `vAlgPass`/`vAlgAct`; the pure closure-body fragment
-     leaves them out (they are bridged by the unified fragment of `Proofs.Bridge`). -/
-  | .algPass _ _ _ _       => false
-  | .algAct _ _ _ _ _      => false
-  | .val v                 => noRef v
-  | .app v1 v2             => noRef v1 && noRef v2
-  | .letIn e1 e2           => noRef e1 && noRef e2
-  | .split v body          => noRef v && noRef body
-  | .case v e1 e2          => noRef v && noRef e1 && noRef e2
-  | .unroll _ _            => false
-  | .fix _                 => false
-  | .absurd v              => noRef v
-  | .borrowLocal _ _ _     => false
-  | .borrowOuter _ _ _ _   => false
-  | .endReg _ body         => noRef body
-  | .refNew _ _            => false
-  | .get _                 => false
-  | .replace _ _           => false
-  | .reborrow _ _ v        => noRef v
-  | .reborrowNested _ _ v  => noRef v
-  | .toDyn _ v             => noRef v
-  | .projRef _ _           => false
-  | .splitRef _ _          => false
-  | .caseRef _ _ _         => false
-  | .withAlgPass _ vAlg b  => noRef vAlg && noRef b
-  | .withAlgAct _ _ _      => false
-  | .resume _ _ _          => false
-
-def rtOf1 : Ty tv d → RTy
-  | .var _              => .unit
-  | .unit               => .unit
-  | .bot                => .bot
-  | .prod a b           => .prod (rtOf1 a) (rtOf1 b)
-  | .sum a b            => .sum (rtOf1 a) (rtOf1 b)
-  | .mu body            => .mu (rtOf1 body)
-  | .arrow _ _ a b      => .arrow 0 (rtOf a) (rtOf b)
-  | .forallTy _ body    => rtOf1 body
-  | .forallReg _ _ _ a  => rtOf1 a
-  | .forallMod _ _ a    => rtOf1 a
-  | .forallSig _ a      => rtOf1 a
-  | .algPass _ _ _ _    => .algPass .unit
-  | .algAct _ _ _ ret _ => .algAct (rtOf1 ret)
-  | .dyn _ _            => .algPass .unit
-  | .ref _ _ a          => .ref 0 (rtOf1 a)
-  | .contP _ _ _ _      => .unit
-  | .contD _ _ _ _ _    => .unit
-
 /-- Every `rtOf1` type is droppable (`l0`): references are droppable, `.arrow 0 · ·` is
     droppable, and products/sums/`μ` inherit droppability from their parts. -/
 theorem rtOf1_l0 {tv d : Nat} (a : Ty tv d) : (rtOf1 a).modality.lower = .l0 := by
@@ -436,13 +344,6 @@ theorem rtOf1_l0 {tv d : Nat} (a : Ty tv d) : (rtOf1 a).modality.lower = .l0 := 
   | ref _ _ _ => rfl
   | contP _ _ _ _ => rfl
   | contD _ _ _ _ _ => rfl
-
-/-- Erase a source context to a runtime context at bound `1` (every binding becomes `some`). -/
-def rtCtx1 : {tv d n : Nat} → Ctx tv d n → RCtx n
-  | _, _, _, .empty => RCtx.empty
-  | _, _, _, .extend b Γ => RCtx.extend (rtOf1 b.ty) (rtCtx1 Γ)
-
-namespace Proofs
 
 /-! ## 2. Translation invariants -/
 
@@ -659,10 +560,6 @@ theorem rtCtx1_empty : rtCtx1 (Ctx.empty (tv := 0) (d := 0)) = RCtx.empty := by
   funext x
   exact Fin.elim0 x
 
-end Proofs
-
-namespace Proofs
-
 /-! ## 5. The bridged fragment runs in the empty store
 
 The erased program of a reference-free source term lives in the empty store, where every
@@ -752,10 +649,6 @@ theorem stackObligs_store_nil : ∀ (F : List Frame), stackObligs ([] : Store) F
       simp only [stackObligs, exprObligs_store_nil, stackObligs_store_nil F, List.nil_append]
   | .letMark _ :: F => stackObligs_store_nil F
   | .prompt _ :: F => stackObligs_store_nil F
-
-end Proofs
-
-namespace Proofs
 
 /-! ## 6. Linear obligations in a cell-free store
 
@@ -880,20 +773,6 @@ theorem storeCoverAll_of_emptyCells {S : Store}
   rw [hS _ _ hj] at hc
   simp at hc
 
-/-! ## 7. The single-root initial configuration
-
-The bridge's initial state: store typing `[.active []]`, store `[.active []]`, region bound `1`.
-Its single live region is the machine's one address space — exactly the region every source
-region is erased to — and it starts empty, so `refNew` can allocate into it (`rRefNew` and
-`Step.refNewOk` both fix region `0`).
--/
-
-/-- Store typing of the single-root initial configuration: one active, empty region `0`. -/
-def srcST : StoreTy := [RegTy.active []]
-
-/-- Store of the single-root initial configuration: region `0` with no cells. -/
-def srcS : Store := [RegionState.active []]
-
 theorem srcST_zero : srcST[0]? = some (.active []) := rfl
 
 theorem srcS_zero : srcS[0]? = some (.active []) := rfl
@@ -926,48 +805,6 @@ theorem src_accounting : LinAccounting srcS ([] : List Loc) :=
 
 theorem src_storeCover : StoreCoverAll srcS :=
   storeCoverAll_of_emptyCells srcS_emptyCells
-
-end Proofs
-
-namespace Proofs
-
-/-! ## 10. Plainness: closures and applications at bound `0`
-
-A source closure erases to a *bound-`0`* closure (`rtOf`), so its typing context must be
-well-formed at bound `0`, where neither a reference nor a prompt type is well-formed.  The same
-holds for the argument of an application, which `rApp` retypes at the arrow's erased domain.
-This section supplies the *plainness* machinery that makes both side conditions expressible:
-`BridgeFrag.lam` carries `CtxPlain` and `BridgeFrag.app` carries `TyPlain`.
-
-A source type is *plain* when it mentions no `.ref`, `.contP` or `.contD`.  On plain types the
-positive-bound erasure `rtOf1` and the bound-`0` erasure `rtOf` coincide
-(`rtOf1_eq_rtOf_of_plain`), which is what makes an arrow's domain and codomain translatable at
-either bound.
--/
-
-/-- A source type is *plain* when it mentions no reference, no prompt and no continuation
-    handle: exactly the types that are well-formed at runtime bound `0`. -/
-def TyPlain : {tv d : Nat} → Ty tv d → Bool
-  | _, _, .var _              => true
-  | _, _, .unit               => true
-  | _, _, .bot                => true
-  | _, _, .prod a b           => TyPlain a && TyPlain b
-  | _, _, .sum a b            => TyPlain a && TyPlain b
-  | _, _, .mu body            => TyPlain body
-  | _, _, .arrow _ _ a b      => TyPlain a && TyPlain b
-  | _, _, .forallTy _ body    => TyPlain body
-  | _, _, .forallReg _ _ _ a  => TyPlain a
-  | _, _, .forallMod _ _ a    => TyPlain a
-  | _, _, .forallSig _ a      => TyPlain a
-  | _, _, .algPass _ _ _ _    => true
-  | _, _, .algAct _ _ _ ret _ => TyPlain ret
-  | _, _, .dyn _ _            => false
-  | _, _, .ref _ _ _          => false
-  | _, _, .contP _ _ _ _      => false
-  | _, _, .contD _ _ _ _ _    => false
-
-/-- A context is *plain* when every binding type is plain. -/
-def CtxPlain {tv d n : Nat} (Γ : Ctx tv d n) : Prop := ∀ x : Fin n, TyPlain (Γ.get x).ty = true
 
 
 theorem tyPlain_prod {tv d : Nat} {a b : Ty tv d}
@@ -1192,10 +1029,6 @@ theorem ctxPlain_cut : {tv d n : Nat} → (k : Fin d) → (Γ : Ctx tv d n) → 
       refine ctxPlain_extend ?_ (ctxPlain_cut k Γ (fun x => h x.succ))
       split <;> exact h 0
 
-end Proofs
-
-namespace Proofs
-
 /-! ## 12. Erasure facts shared by every fragment
 
 The erased term never mentions a continuation handle, so the single-shot budget `ContAccounting`
@@ -1316,67 +1149,10 @@ theorem typing_erase_rtping_any {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n :
   | tToDyn _ ih => intro hno ST; exact .rVal (ih hno ST)
   | _ => intro hno; simp [noRef] at hno
 
-end Proofs
-
-def promptOf {d : Nat} (σ : Fin d → Nat) : Reg d → Nat
-  | .local i => σ i
-  | .topReg  => 0
-
 theorem promptOf_local {d : Nat} (σ : Fin d → Nat) (i : Fin d) :
     promptOf σ (.local i) = σ i := rfl
 
 theorem promptOf_topReg {d : Nat} (σ : Fin d → Nat) : promptOf σ (.topReg : Reg d) = 0 := rfl
-
-/-- Prompt-parameterized erasure of a source type: prompt types are rendered at the runtime
-    prompt `promptOf σ r`, references point into the single runtime region `0` with the
-    prompt-erasing payload `rtOf1 a`, and everything else keeps the shape of `rtOf1`. -/
-def rtOfP {tv d : Nat} (σ : Fin d → Nat) : Ty tv d → RTy
-  | .var _              => .unit
-  | .unit               => .unit
-  | .bot                => .bot
-  | .prod a b           => .prod (rtOfP σ a) (rtOfP σ b)
-  | .sum a b            => .sum (rtOfP σ a) (rtOfP σ b)
-  | .mu body            => .mu (rtOfP σ body)
-  | .arrow _ _ a b      => .arrow 0 (rtOf a) (rtOf b)
-  | .forallTy _ body    => rtOfP σ body
-  | .forallReg _ _ _ a  => rtOfP σ a
-  | .forallMod _ _ a    => rtOfP σ a
-  | .forallSig _ a      => rtOfP σ a
-  | .algPass _ _ _ _    => .algPass .unit
-  | .algAct _ _ _ ret _ => .algAct (rtOfP σ ret)
-  | .dyn _ _            => .algPass .unit
-  | .ref _ _ a          => .ref 0 (rtOf1 a)
-  | .contP r _ _ _      => .contP (promptOf σ r)
-  | .contD _ _ _ _ _    => .unit
-
-/-- `σ` maps every source region strictly below the runtime bound.  This is the only side
-    condition the well-formedness lemma `rtOfP_wfB` needs. -/
-def EnvBound {d : Nat} (σ : Fin d → Nat) (bound : Nat) : Prop := ∀ i, σ i < bound
-
-/-- Decidable "the type mentions no prompt at all".  This is the side condition attached to the
-    reference payloads: `RTy.wfB` requires the payload of `.ref 0 a` to be well formed at the
-    interior bound `1`, which no rendered prompt satisfies. -/
-def noPromptB {tv d : Nat} : Ty tv d → Bool
-  | .var _              => true
-  | .unit               => true
-  | .bot                => true
-  | .prod a b           => noPromptB a && noPromptB b
-  | .sum a b            => noPromptB a && noPromptB b
-  | .mu body            => noPromptB body
-  | .arrow _ _ a b      => noPromptB a && noPromptB b
-  | .forallTy _ body    => noPromptB body
-  | .forallReg _ _ _ a  => noPromptB a
-  | .forallMod _ _ a    => noPromptB a
-  | .forallSig _ a      => noPromptB a
-  | .algPass _ _ _ _    => true
-  | .algAct _ _ _ ret _ => noPromptB ret
-  | .dyn _ a            => noPromptB a
-  | .ref _ _ a          => noPromptB a
-  | .contP _ _ _ _      => false
-  | .contD _ _ _ _ a    => noPromptB a
-
-
-namespace Proofs
 
 /-! ## 1. Translation invariants -/
 
@@ -2048,23 +1824,8 @@ theorem noPromptB_strengthen : {tv d : Nat} → {a : Ty tv (d + 1)} → {b : Ty 
               subst h
               simp [noPromptB, noPromptB_strengthen h1]
 
-/-! ## 2. The prompt-parameterized context translation -/
-
-end Proofs
-
-/-- The side condition attached to reference payloads: a `.ref _ _ a` whose payload `a` mentions
-    no prompt (so that `.ref 0 (rtOf1 a)` is well formed at the interior bound `1`). -/
-abbrev NoPromptRef {tv d : Nat} (a : Ty tv d) : Prop := noPromptB a = true
-
 theorem noPromptRef_iff {tv d : Nat} (a : Ty tv d) : NoPromptRef a ↔ noPromptB a = true :=
   Iff.rfl
-
-/-- Translate a source context at the prompt environment `σ`. -/
-def rtCtxP {tv d n : Nat} (σ : Fin d → Nat) : Ctx tv d n → RCtx n
-  | .empty => RCtx.empty
-  | .extend b Γ => RCtx.extend (rtOfP σ b.ty) (rtCtxP σ Γ)
-
-namespace Proofs
 
 /-- Context translation commutes with pushing a binding. -/
 theorem rtCtxP_extend {tv d n : Nat} (σ : Fin d → Nat) (b : Binding tv d) (Γ : Ctx tv d n) :
@@ -2114,146 +1875,6 @@ theorem rtCtxP_empty {tv : Nat} :
     rtCtxP (σ := fun i => Fin.elim0 i) (Ctx.empty (tv := tv) (d := 0)) = RCtx.empty := by
   funext x
   exact Fin.elim0 x
-
-end Proofs
-
-/-! ## 3. The unified fragment
-
-`BridgeFrag` is a usage-free typing fragment for the unified bridge: one constructor per source
-rule the bridge accepts, plus exactly the side conditions the translation needs.  Being
-usage-free (and independent of the `Typing` derivation) keeps the fragment a *structural*
-object: the witness of `Proofs.Witnesses` §4 is built bottom-up, while its Layer 2 `Typing`
-derivation — including every usage side condition — is constructed separately.
-
-The genuinely type-dependent side conditions are
-
-* the prompt-freeness requirements `noPromptB a` on the payload of a reference (`tNew`, `tGet`,
-  `tReplace`): `RTy.wfB` requires the payload of `.ref 0 ·` to be well formed at the interior
-  bound `1`, which no rendered prompt satisfies;
-* `CtxPlain`/`noRef` on a closure body and `TyPlain` on an arrow's domain and codomain
-  (`lam`/`app`), whose erasure is re-typed at bound `0`;
-* `Ty.muFlat` for the iso-recursive `roll`/`unroll`;
-* the two obligation-flow clauses of `CoverAll` for `case`.
--/
-
-inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSort} →
-    Term s tv d n → Ty tv d → Prop where
-  | var {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} (x : Fin n) :
-      BridgeFrag Γ (.var x) (Γ.get x).ty
-  | unit {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} :
-      BridgeFrag Γ (.unit : Term .val tv d n) .unit
-  | pair {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v1 v2 : Val tv d n} {a b : Ty tv d} :
-      BridgeFrag Γ v1 a → BridgeFrag Γ v2 b → BridgeFrag Γ (.pair v1 v2) (.prod a b)
-  | inl {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d} :
-      BridgeFrag Γ v a → BridgeFrag Γ (.inl v) (.sum a b)
-  | inr {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d} :
-      BridgeFrag Γ v b → BridgeFrag Γ (.inr v) (.sum a b)
-  /-- The passive algebra token. -/
-  | algPass {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality} {sig : SigId}
-      {aid : AlgId} : BridgeFrag Γ (.algPass r m sig aid) (.algPass r m sig aid)
-  /-- The active algebra token. -/
-  | algAct {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality}
-      {g : ProtoId} {ret : Ty tv d} {aid : AlgId} :
-      BridgeFrag Γ (.algAct r m g ret aid) (.algAct r m g ret aid)
-  | val {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v a → BridgeFrag Γ (.val v) a
-  | letIn {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {e1 : Expr tv d n}
-      {e2 : Expr tv (d + 1) (n + 1)} {a : Ty tv d} {bBody : Ty tv (d + 1)} {b : Ty tv d}
-      {m : Modality} :
-      BridgeFrag Γ e1 a → BridgeFrag (Ctx.extend ⟨a.shiftR, m, []⟩ Γ.shiftR) e2 bBody →
-      bBody.strengthen = some b → BridgeFrag Γ (.letIn e1 e2) b
-  | split {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {e : Expr tv d (n + 2)}
-      {a1 a2 b : Ty tv d} {m1 m2 : Modality} :
-      BridgeFrag Γ v (.prod a1 a2) →
-      BridgeFrag (Ctx.extend ⟨a2, m2, []⟩ (Ctx.extend ⟨a1, m1, []⟩ Γ)) e b →
-      BridgeFrag Γ (.split v e) b
-  | absurd {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v .bot → BridgeFrag Γ (.absurd v) a
-  | endReg {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {k : Fin d} {e : Expr tv d n}
-      {b : Ty tv d} : BridgeFrag (Ctx.cut k Γ) e b → BridgeFrag Γ (.endReg k e) b
-  /-- Mutable-reference allocation.  The payload is stored behind `.ref 0 ·`, which requires it
-      to be prompt-free (`hno`). -/
-  | new {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v a → noPromptB a = true → BridgeFrag Γ (.refNew r v) (.ref r Modality.aff a)
-  /-- Reading through a reference exposes the payload type, so it must be prompt-free. -/
-  | get {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {mRef : Modality}
-      {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v (.ref r mRef a) → noPromptB a = true → BridgeFrag Γ (.get v) a
-  /-- Writing through a reference exposes the payload type on both sides. -/
-  | replace {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v1 v2 : Val tv d n}
-      {a : Ty tv d} :
-      BridgeFrag Γ v1 (.ref r Modality.aff a) → BridgeFrag Γ v2 a → noPromptB a = true →
-      BridgeFrag Γ (.replace v1 v2) a
-  | reborrow {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r r' : Reg d} {m m' : Modality}
-      {v : Val tv d n} {a : Ty tv d} :
-      BridgeFrag Γ v (.ref r m a) → BridgeFrag Γ (.reborrow r' m' v) (.ref r' m' a)
-  | toDyn {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality} {sig : SigId}
-      {aid : AlgId} {v : Val tv d n} {bRet : Ty tv d} :
-      BridgeFrag Γ v (.ref r m (.algPass r m sig aid)) →
-      BridgeFrag Γ (.toDyn sig v) (.ref r m (.dyn sig bRet))
-  | withAlgPass {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r rAlg : Reg d} {m0 : Modality}
-      {sig : SigId} {aid : AlgId} {vAlg : Val tv d n} {e : Expr tv d (n + 1)}
-      {bRet : Ty tv d} :
-      BridgeFrag Γ vAlg (.algPass rAlg m0 sig aid) →
-      BridgeFrag (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ) e bRet →
-      BridgeFrag Γ (.withAlgPass r vAlg e) bRet
-  /-- **Active algebra scoping.**  The body is typed under the prompt binder
-      `.contP (.local 0) …`, which the translation renders as the runtime prompt the machine
-      allocates; `rtOfP_shiftR`/`rtCtxP_promptBinder` transport the body's typing to the
-      extended environment `Fin.cases p σ`. -/
-  | withAlgAct {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r rAlg : Reg d} {m0 : Modality}
-      {g : ProtoId} {q : StateId} {aid : AlgId} {vAlg : Val tv d n}
-      {e : Expr tv (d + 1) (n + 1)} {bBody : Ty tv (d + 1)} {bRet : Ty tv d} :
-      BridgeFrag Γ vAlg (.algAct rAlg m0 g bRet aid) →
-      BridgeFrag (Ctx.extend ⟨.contP (.local 0) m0 g q, m0, []⟩ Γ.shiftR) e bBody →
-      bBody.strengthen = some bRet → BridgeFrag Γ (.withAlgAct r vAlg e) bRet
-  /-- **Closures.**  A source closure erases to a *bound-`0`* closure, so its body must live in
-      the reference- and prompt-free fragment (`noRef`), which is typed at bound `0` with the
-      prompt-erasing context translation; `CtxPlain` makes the two translations of the ambient
-      context agree (`rtCtxP_eq_rtCtx1_of_plain`). -/
-  | lam {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality}
-      {a b : Ty tv d} {e : Expr tv d (n + 1)} {Ω : Usage d (n + 1)}
-      {hbody : Typing Δ (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ) e b Ω}
-      (hplain : Proofs.CtxPlain Γ) (hnoref : noRef e = true)
-      (hcov : ∀ S : Store, Proofs.CoverAll S (erase e))
-      (hcont : ∀ k : ContId, Proofs.contOcc k (erase e) = 0) :
-      BridgeFrag Γ (.lam r m a e) (.arrow r m a b)
-  /-- **Application.**  `rApp` types the argument at the arrow's erased domain, so the domain and
-      codomain must be *plain* for the prompt translation to coincide with the arrow's erasure. -/
-  | app {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v1 v2 : Val tv d n} {r : Reg d}
-      {m : Modality} {a b : Ty tv d} :
-      BridgeFrag Γ v1 (.arrow r m a b) → BridgeFrag Γ v2 a →
-      Proofs.TyPlain a = true → Proofs.TyPlain b = true → BridgeFrag Γ (.app v1 v2) b
-  /-- **Branching.**  `rCase` needs only `l0` binder checks, which every translated type
-      satisfies.  The assignment-free branch cover is *not* generated structurally, so the two
-      obligation-flow conditions of `CoverAll`'s `case` clause are carried by the rule (exactly
-      the conditions `Proofs.MainSoundness.CoverAll` asks for). -/
-  | case {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {e1 e2 : Expr tv d (n + 1)}
-      {a1 a2 b : Ty tv d} {m1 m2 : Modality} :
-      BridgeFrag Γ v (.sum a1 a2) → BridgeFrag (Ctx.extend ⟨a1, m1, []⟩ Γ) e1 b →
-      BridgeFrag (Ctx.extend ⟨a2, m2, []⟩ Γ) e2 b →
-      (∀ (S' : Store) (σ' : Fin n → List Loc) (l : Loc),
-        l ∈ Proofs.termObligsσ S' (Proofs.liftOblig σ') (erase e1) →
-          l ∈ Proofs.termObligsσ S' σ' (erase v) ++ Proofs.termObligsσ S' (Proofs.liftOblig σ') (erase e2)) →
-      (∀ (S' : Store) (σ' : Fin n → List Loc) (l : Loc),
-        l ∈ Proofs.termObligsσ S' (Proofs.liftOblig σ') (erase e2) →
-          l ∈ Proofs.termObligsσ S' σ' (erase v) ++ Proofs.termObligsσ S' (Proofs.liftOblig σ') (erase e1)) →
-      BridgeFrag Γ (.case v e1 e2) b
-  /-- **Isomorphic recursion introduction** (`vRoll`).  Bridgeable only for a `μ`-body that does
-      not mention its own type variable (`Ty.muFlat`), so that the one-step unfolding erases to
-      the body itself (`rtOfP_instTV_eq`) and `rRoll` applies. -/
-  | roll {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v : Val tv d n}
-      {body : Ty (tv + 1) d} :
-      BridgeFrag Γ v (body.instTV (.mu body)) → Ty.muFlat body = true →
-      BridgeFrag Γ (.roll v) (.mu body)
-  /-- **Isomorphic recursion elimination** (`tUnroll`), under the same non-recursiveness
-      side condition. -/
-  | unroll {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {body : Ty (tv + 1) d}
-      {e : Expr tv d (n + 1)} {b : Ty tv d} {m : Modality} :
-      BridgeFrag Γ v (.mu body) → BridgeFrag (Ctx.extend ⟨body.instTV (.mu body), m, []⟩ Γ) e b →
-      Ty.muFlat body = true → BridgeFrag Γ (.unroll v e) b
-
-namespace Proofs
 
 /-! ## 4. Environment and context transport lemmas for the bridge -/
 
@@ -2321,10 +1942,6 @@ theorem exists_active_zero_of_cellsLe {ST ST' : StoreTy} {bound : Nat}
       cases e with
       | active tys' => exact ⟨tys', rfl⟩
       | freed => simp [CellListLe, h'] at h
-
-end Proofs
-
-namespace Proofs
 
 /-! ## 5. The bridge: the fragment erases to runtime typings at any prompt environment -/
 
@@ -2602,7 +2219,4 @@ theorem source_no_leaked {tv : Nat} {e : Expr tv 0 0} {a : Ty tv 0}
     ¬ ∃ st', StepStar (.running (erase e) [] srcS []) st' ∧ st' = .trapped .leaked := by
   rintro ⟨st', hstar, hEq⟩
   exact source_type_safety_no_trap hp ⟨st', hstar, by rw [hEq]; trivial⟩
-
-end Proofs
-
-end Irinquia
+end Irinquia.Proofs

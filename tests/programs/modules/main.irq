@@ -1,6 +1,6 @@
 (import util)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (pair-sum (Pair 20 22))))
     (println (repeat-str "ab" 3))

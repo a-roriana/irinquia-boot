@@ -96,6 +96,26 @@ def shiftR {tv d : Nat} : Ty tv d → Ty tv (d + 1)
   | .contP r m g q      => .contP r.shift m g q
   | .contD r m g q b    => .contD r.shift m g q b.shiftR
 
+/-- Region-index renaming along `ρ : Fin d → Fin d'`. -/
+def renR {tv d d' : Nat} (ρ : Fin d → Fin d') : Ty tv d → Ty tv d'
+  | .var i              => .var i
+  | .unit               => .unit
+  | .bot                => .bot
+  | .prod a b           => .prod (renR ρ a) (renR ρ b)
+  | .sum a b            => .sum (renR ρ a) (renR ρ b)
+  | .mu body            => .mu (renR ρ body)
+  | .arrow r m a b      => .arrow (r.ren ρ) m (renR ρ a) (renR ρ b)
+  | .forallTy k body    => .forallTy k (renR ρ body)
+  | .forallReg r m b a  => .forallReg (r.ren ρ) m (b.ren ρ) (renR ρ a)
+  | .forallMod m1 m2 a  => .forallMod m1 m2 (renR ρ a)
+  | .forallSig s a      => .forallSig s (renR ρ a)
+  | .algPass r m s aid  => .algPass (r.ren ρ) m s aid
+  | .algAct r m g b aid => .algAct (r.ren ρ) m g (renR ρ b) aid
+  | .dyn s b            => .dyn s (renR ρ b)
+  | .ref r m a          => .ref (r.ren ρ) m (renR ρ a)
+  | .contP r m g q      => .contP (r.ren ρ) m g q
+  | .contD r m g q b    => .contD (r.ren ρ) m g q (renR ρ b)
+
 /-- Lift type variables `Ty tv d → Ty (tv + 1) d` under a binder. -/
 def shiftTV {tv d : Nat} : Ty tv d → Ty (tv + 1) d
   | .var i              => .var i.succ

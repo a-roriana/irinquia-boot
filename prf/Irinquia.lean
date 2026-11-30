@@ -1,12 +1,17 @@
 import Modality
 import Region
 import Protocol
+import ProtocolSpec
+import LinearSpec
+import BridgeSpec
+import WitnessSpec
 import Types
 import Usage
 import Syntax
 import Typing
 import Semantics
 import Runtime
+import Proofs.Runtime
 import Proofs.Modality
 import Proofs.Region
 import Proofs.Types

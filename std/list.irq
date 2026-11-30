@@ -9,30 +9,30 @@
   (Nil)
   (Cons [head T] [tail (List T)]))
 
-(define #:pub #:forall (T) (list-new) (List T)
+(define #:pub #:forall (T) [(list-new) (List T)]
   (Nil))
 
-(define #:pub #:forall (T) (list-cons [x T] [xs (List T)]) (List T)
+(define #:pub #:forall (T) [(list-cons [x T] [xs (List T)]) (List T)]
   (Cons x xs))
 
-(define #:pub #:forall (T) (list-len [xs (List T)]) Int
+(define #:pub #:forall (T) [(list-len [xs (List T)]) Int]
   (let loop (([l (List T)] xs) ([n Int] 0))
     (elim l
       ((Nil) n)
       ((Cons h t) (loop t (+ n 1))))))
 
-(define #:pub #:forall (T) (list-rev [xs (List T)]) (List T)
+(define #:pub #:forall (T) [(list-rev [xs (List T)]) (List T)]
   (let loop (([l (List T)] xs) ([acc (List T)] (Nil)))
     (elim l
       ((Nil) acc)
       ((Cons h t) (loop t (Cons h acc))))))
 
-(define #:pub #:forall (T U) (list-map [xs (List T)] [f (fn T U)]) (List U)
+(define #:pub #:forall (T U) [(list-map [xs (List T)] [f (fn T U)]) (List U)]
   (elim xs
     ((Nil) (Nil))
     ((Cons h t) (Cons (f h) (list-map t f)))))
 
-(define #:pub #:forall (T) (list-filter [xs (List T)] [keep (fn T Bool)]) (List T)
+(define #:pub #:forall (T) [(list-filter [xs (List T)] [keep (fn T Bool)]) (List T)]
   (elim xs
     ((Nil) (Nil))
     ((Cons h t)
@@ -40,7 +40,7 @@
           (Cons h (list-filter t keep))
           (list-filter t keep)))))
 
-(define #:pub #:forall (T A) (list-foldl [xs (List T)] [init A] [f (fn A T A)]) A
+(define #:pub #:forall (T A) [(list-foldl [xs (List T)] [init A] [f (fn A T A)]) A]
   (elim xs
     ((Nil) init)
     ((Cons h t) (list-foldl t (f init h) f))))

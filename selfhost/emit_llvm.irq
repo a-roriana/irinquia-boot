@@ -54,6 +54,7 @@
   [(irq_llvm_unreachable [b Int]) Unit]
   [(irq_llvm_call [b Int] [fnty Int] [fn Int]) Int]
   [(irq_llvm_call_indirect [b Int] [fn Int] [ret_ty Int]) Int]
+  [(irq_llvm_tail [val Int]) Int]
   [(irq_llvm_setjmp [b Int] [ctx Int]) Int]
   [(irq_llvm_ptr_off [b Int] [ptr Int] [bytes Int]) Int]
   [(irq_llvm_ty_ctx [ctx Int]) Int]
@@ -83,7 +84,7 @@
     [em-bstart (Vec Int)]   ; function -> first CG block (n+1 entries)
     [em-istart (Vec Int)])) ; function -> first CG instruction (n+1 entries)
 
-(define (em-new [cg Cg] [ctx Int] [m Int] [b Int]) Em
+(define [(em-new [cg Cg] [ctx Int] [m Int] [b Int]) Em]
   (let (([vals (Vec Int)] (vec-new))
       ([cur (Vec Int)] (vec-new)))
     (begin
@@ -97,7 +98,7 @@
           (vec-new) (vec-new) (vec-new) vals (vec-new)
           (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))))
 
-(define (em-llvm-repr [em Em] [r Int]) Int
+(define [(em-llvm-repr [em Em] [r Int]) Int]
   (manual-proof (let (([ctx Int] (. em em-ctx)))
     (cond
       ((= r 1) (irq_llvm_ty_i1 ctx))
@@ -106,7 +107,7 @@
       ((= r 5) (irq_llvm_ty_ctx ctx))
       (else (irq_llvm_ty_i64 ctx))))))
 
-(define (em-fnty [em Em] [tags (Vec Int)] [rr Int]) Int
+(define [(em-fnty [em Em] [tags (Vec Int)] [rr Int]) Int]
   (manual-proof (begin
     (irq_llvm_sig_reset)
     (let loop (([i Int] 0))
@@ -117,17 +118,17 @@
           (loop (+ i 1)))))
     (irq_llvm_fn_type (em-llvm-repr em rr) 0))))
 
-(define (em-name-node [em Em] [text String]) Int
+(define [(em-name-node [em Em] [text String]) Int]
   (add-node (. (. em em-cg) cg-arena) 0 text 0))
 
 ;;; Register one callable (name + LLVM function type).
-(define (em-callee-add [em Em] [cname Int] [fty Int]) Int
+(define [(em-callee-add [em Em] [cname Int] [fty Int]) Int]
   (begin
     (vec-push! (. em em-cname) cname)
     (vec-push! (. em em-cfty) fty)
     0))
 
-(define (em-callee [em Em] [name String]) Int
+(define [(em-callee [em Em] [name String]) Int]
   (let (([a Arena] (. (. em em-cg) cg-arena)))
     (let loop (([i Int] (- (vec-len (. em em-cname)) 1)))
       (if (< i 0)
@@ -136,7 +137,7 @@
           (vec-at (. em em-cfty) i)
           (loop (- i 1)))))))
 
-(define (em-fn-index [em Em] [cname Int]) Int
+(define [(em-fn-index [em Em] [cname Int]) Int]
   (let (([a Arena] (. (. em em-cg) cg-arena)))
     (let (([text String] (node-text a cname))
         ([names (Vec Int)] (. (. em em-cg) cg-fn-names)))
@@ -149,14 +150,14 @@
 ;;; The runtime ABI (`runtime/irq_runtime.c`)
 ;; ---------------------------------------------------------------------------
 
-(define (em-rt [em Em] [name String] [tags (Vec Int)] [rr Int]) Int
+(define [(em-rt [em Em] [name String] [tags (Vec Int)] [rr Int]) Int]
   (manual-proof (let (([fnty Int] (em-fnty em tags rr)))
     (begin
       (irq_llvm_add_function (. em em-mod) name fnty)
       (em-callee-add em (em-name-node em name) fnty)
       0))))
 
-(define (em-declare-runtime [em Em]) Int
+(define [(em-declare-runtime [em Em]) Int]
   (begin
     (em-rt em "irq_exit" (v1 0) 3)
     (em-rt em "irq_abort" (v1 2) 3)
@@ -208,11 +209,11 @@
     (em-rt em "irq_ptr_offset" (v2 2 0) 2)
     0))
 
-(define (v0) (Vec Int) (vec-new))
-(define (v1 [a Int]) (Vec Int) (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) v)))
-(define (v2 [a Int] [b Int]) (Vec Int)
+(define [(v0) (Vec Int)] (vec-new))
+(define [(v1 [a Int]) (Vec Int)] (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) v)))
+(define [(v2 [a Int] [b Int]) (Vec Int)]
   (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) (vec-push! v b) v)))
-(define (v3 [a Int] [b Int] [c Int]) (Vec Int)
+(define [(v3 [a Int] [b Int] [c Int]) (Vec Int)]
   (let (([v (Vec Int)] (vec-new)))
     (begin (vec-push! v a) (vec-push! v b) (vec-push! v c) v)))
 
@@ -224,7 +225,7 @@
 ;;; owns one contiguous range; `em-starts` turns the owner column into the
 ;;; `n+1` start offsets, which makes the emit pass a single linear scan instead
 ;;; of "for every function, scan everything".
-(define (em-starts [owners (Vec Int)] [n Int]) (Vec Int)
+(define [(em-starts [owners (Vec Int)] [n Int]) (Vec Int)]
   (let (([starts (Vec Int)] (vec-new))
       ([m Int] (vec-len owners)))
     (begin
@@ -239,14 +240,14 @@
                 (loop (+ f 1) j)))))))))
 
 ;;; Grow `v` to `n` slots.
-(define (em-ensure [v (Vec Int)] [n Int]) Int
+(define [(em-ensure [v (Vec Int)] [n Int]) Int]
   (begin
     (let loop (([k Int] (vec-len v)))
       (if (>= k n) 0 (begin (vec-push! v 0) (loop (+ k 1)))))
     0))
 
 ;;; Copy `src` into `dst` (both sized by `em-ensure` first).
-(define (em-fill-starts [dst (Vec Int)] [src (Vec Int)]) Int
+(define [(em-fill-starts [dst (Vec Int)] [src (Vec Int)]) Int]
   (begin
     (em-ensure dst (vec-len src))
     (let loop (([i Int] 0))
@@ -255,7 +256,7 @@
         (begin (vec-set! dst i (vec-at src i)) (loop (+ i 1)))))))
 
 ;;; The owning function of every CG instruction (blocks carry it directly).
-(define (cg-owners [cg Cg]) (Vec Int)
+(define [(cg-owners [cg Cg]) (Vec Int)]
   (let (([out (Vec Int)] (vec-new)))
     (begin
       (let loop (([i Int] 0))
@@ -268,7 +269,7 @@
 
 ;;; Declare every CG function (program instances and externs) with its recorded
 ;;; signature; remember the LLVM handle and type so bodies and calls find it.
-(define (em-declare-fns [em0 Em]) Int
+(define [(em-declare-fns [em0 Em]) Int]
   (manual-proof (let (([cg Cg] (. em0 em-cg)))
     (let (([n Int] (vec-len (. cg cg-fn-names))))
     (let loop (([i Int] 0))
@@ -296,7 +297,7 @@
 ;;; Instruction emission
 ;; ---------------------------------------------------------------------------
 
-(define (em-unquote [text String]) String
+(define [(em-unquote [text String]) String]
   (let (([len Int] (str-len text)))
     (if (< len 2)
       ""
@@ -316,9 +317,9 @@
                     (else (loop (+ i 2) (str-concat acc (str-sub text (+ i 1) 1))))))
                 (loop (+ i 1) (str-concat acc (str-sub text i 1)))))))))))
 
-(define (em-value [em Em] [i Int]) Int (vec-at (. em em-val) i))
+(define [(em-value [em Em] [i Int]) Int] (vec-at (. em em-val) i))
 
-(define (em-ins [em Em] [i Int]) Int
+(define [(em-ins [em Em] [i Int]) Int]
   (manual-proof (let (([cg Cg] (. em em-cg)))
     (let (([ctx Int] (. em em-ctx))
         ([b Int] (. em em-b))
@@ -367,7 +368,7 @@
 
 ;;; A call through a value: the callee arrives as an `i64` (its address), so the
 ;;; pending arguments' own types rebuild the function type at the call site.
-(define (em-call-indirect [em Em] [i Int]) Int
+(define [(em-call-indirect [em Em] [i Int]) Int]
   (manual-proof (let (([cg Cg] (. em em-cg))
       ([ctx Int] (. em em-ctx))
       ([b Int] (. em em-b))) (let (([start Int] (cg-args-start cg i))) (let (([n Int] (cg-args-count cg i))) 
@@ -378,7 +379,7 @@
         (em-llvm-repr em (cg-repr cg i)))))))))
 
 ;;; A call: push the (already converted) arguments, then call by name.
-(define (em-call [em Em] [i Int]) Int
+(define [(em-call [em Em] [i Int]) Int]
   (manual-proof (let (([cg Cg] (. em em-cg)))
     (let (([cid Int] (cg-a cg i)))
     (let (([fn Int] (vec-at (. em em-cfn) cid))
@@ -390,7 +391,7 @@
         (irq_llvm_call (. em em-b) fnty fn)))))))
 
 ;;; Push `n` already-emitted argument values onto the pending call.
-(define (em-push-args [em Em] [start Int] [n Int]) Int
+(define [(em-push-args [em Em] [start Int] [n Int]) Int]
   (manual-proof (let (([cg Cg] (. em em-cg)))
     (let loop (([k Int] 0))
       (if (>= k n)
@@ -402,7 +403,44 @@
 ;;; Blocks and functions
 ;; ---------------------------------------------------------------------------
 
-(define (em-fn [em0 Em] [f Int]) Int
+;;; 1 when `f`'s own frame holds nothing the runtime can jump back into: no
+;;; `_setjmp` context and no continuation-context record (`alloca` repr 5),
+;;; i.e. neither a perform site nor a `with-alg`.  Such a frame must survive
+;;; for as long as the context is reachable, so a tail call that dismantles it
+;;; would leave a dangling `jmp_buf`; every other function's frame is dead as
+;;; soon as it tail-calls.
+(define [(em-tail-safe [cg Cg] [is Int] [ie Int]) Int]
+  (let loop (([i Int] is))
+    (if (>= i ie)
+      1
+      (let (([op Int] (cg-op cg i))
+          ([r Int] (cg-repr cg i)))
+        (if (or (= op 20) (and (= op 15) (= r 5)))
+          0
+          (loop (+ i 1)))))))
+
+;;; The last instruction emitted into `blk` (`ie` counts down to `is`), or -1
+;;; when the block has none.
+(define [(em-last-ins [cg Cg] [blk Int] [is Int] [ie Int]) Int]
+  (let loop (([i Int] (- ie 1)))
+    (if (< i is)
+      -1
+      (if (= (cg-ins-blk cg i) blk) i (loop (- i 1))))))
+
+;;; Mark the call this block's terminator returns (or the last call before a
+;;; `ret void`) as a tail call, so the callee reuses this frame instead of
+;;; growing the stack.  `safe` gates it: a frame owning a setjmp context is
+;;; never dismantled.
+(define [(em-tail-mark [em Em] [i Int] [safe Int]) Int]
+  (if (or (< i 0) (= safe 0))
+    0
+    (manual-proof (let (([cg Cg] (. em em-cg)))
+      (let (([op Int] (cg-op cg i)))
+        (if (or (= op 18) (= op 23))
+          (irq_llvm_tail (em-value em i))
+          0))))))
+
+(define [(em-fn [em0 Em] [f Int]) Int]
   (manual-proof (let (([cg Cg] (. em0 em-cg)))
     (if (= (vec-at (. cg cg-fn-extern) f) 1)
       0
@@ -433,22 +471,23 @@
                 (em-ins (em-position em0 (cg-ins-blk cg i)) i)
                 (loop2 (+ i 1)))))
           ;; terminate the blocks
-          (let loop3 (([i Int] bs))
-            (if (>= i be)
-              0
-              (begin (em-term em0 i) (loop3 (+ i 1)))))
+          (let (([safe Int] (em-tail-safe cg is ie)))
+            (let loop3 (([i Int] bs))
+              (if (>= i be)
+                0
+                (begin (em-term em0 i safe is ie) (loop3 (+ i 1))))))
           0))))))
 
-(define (em-position [em Em] [blk Int]) Em
+(define [(em-position [em Em] [blk Int]) Em]
   (manual-proof (let (([b Int] (. em em-b)))
     (begin
       (irq_llvm_position_end b (vec-at (. em em-blk) blk))
       em))))
 
-(define (em-blk [em Em] [blk Int]) Int (vec-at (. em em-blk) blk))
+(define [(em-blk [em Em] [blk Int]) Int] (vec-at (. em em-blk) blk))
 
 ;;; Build, verify and print the module for `cg`.
-(define (emit-llvm-cg [cg Cg]) String
+(define [(emit-llvm-cg [cg Cg]) String]
   (manual-proof (let (([e Em] (em-build cg)))
     (if (= (irq_llvm_verify (. e em-mod)) 0)
       (begin
@@ -457,7 +496,7 @@
         "")
       (irq_llvm_print_module (. e em-mod))))))
 
-(define (emit-object-cg [cg Cg] [path String]) Int
+(define [(emit-object-cg [cg Cg] [path String]) Int]
   (manual-proof (let (([e Em] (em-build cg)))
     (if (= (irq_llvm_verify (. e em-mod)) 0)
       0
@@ -465,7 +504,7 @@
 
 ;;; Resolve every interned callee (name -> LLVM function + its type) exactly
 ;;; once, so a call instruction is two table reads.
-(define (em-resolve-callees [em0 Em]) Int
+(define [(em-resolve-callees [em0 Em]) Int]
   (manual-proof (let (([cg Cg] (. em0 em-cg)))
     (let (([n Int] (vec-len (. cg cg-callees))))
     (let loop (([i Int] 0))
@@ -485,7 +524,7 @@
             (loop (+ i 1))))))))))
 
 ;;; Precompute the per-function block/instruction ranges.
-(define (em-index [em Em]) Int
+(define [(em-index [em Em]) Int]
   (let (([cg Cg] (. em em-cg)))
     (let (([n Int] (vec-len (. cg cg-fn-names))))
     (begin
@@ -493,7 +532,7 @@
       (em-fill-starts (. em em-istart) (em-starts (cg-owners cg) n))
       0))))
 
-(define (em-build [cg Cg]) Em
+(define [(em-build [cg Cg]) Em]
   (manual-proof (let (([ctx Int] (irq_llvm_context)))
     (let (([m Int] (irq_llvm_module ctx "selfhost")))
       (let (([b Int] (irq_llvm_builder ctx)))
@@ -509,7 +548,10 @@
                 (begin (em-fn em f) (loop (+ f 1)))))
             em)))))))
 
-(define (em-term [em Em] [blk Int]) Int
+;;; `safe` says whether this function's frame may be dismantled by a tail
+;;; call; `is`/`ie` delimit its instructions so a `ret void` can find the call
+;;; it directly follows.
+(define [(em-term [em Em] [blk Int] [safe Int] [is Int] [ie Int]) Int]
   (manual-proof (let (([cg Cg] (. em em-cg)))
     (let (([b Int] (. em em-b))
         ([kind Int] (cg-term-kind cg blk)))
@@ -524,8 +566,17 @@
               (em-blk em (cg-term-b cg blk)) (em-blk em (cg-term-c cg blk)))
             0))
         ((= kind 3)
-          (begin (irq_llvm_ret b (em-value em (cg-term-a cg blk))) 0))
-        ((= kind 4) (begin (irq_llvm_ret_void b) 0))
+          (begin
+            (let (([v Int] (cg-term-a cg blk)))
+              (begin
+                (irq_llvm_ret b (em-value em v))
+                (em-tail-mark em v safe)))
+            0))
+        ((= kind 4)
+          (begin
+            (irq_llvm_ret_void b)
+            (em-tail-mark em (em-last-ins cg blk is ie) safe)
+            0))
         ((= kind 5) (begin (irq_llvm_unreachable b) 0))
         (else 0))
       0)))))

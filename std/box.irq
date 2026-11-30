@@ -24,14 +24,14 @@
   (ByteBuf [ptr String] [bytes Int]))
 
 ;;; Bytes owned by the box.  The block is exactly this large and zeroed.
-(define #:pub (intbox-bytes [b IntBox]) Int
+(define #:pub [(intbox-bytes [b IntBox]) Int]
   (. b bytes))
 
 ;;; The raw start of the block.  Valid until the box is dropped.
-(define #:pub (intbox-ptr [b IntBox]) String
+(define #:pub [(intbox-ptr [b IntBox]) String]
   (. b ptr))
 
-(define #:pub (intbox-new [bytes Int]) IntBox
+(define #:pub [(intbox-new [bytes Int]) IntBox]
   (manual-proof
     (if (< bytes 0)
         (abort-process "intbox-new: negative size")
@@ -39,14 +39,14 @@
           (let (([zeroed String] (raw-memset p 0 bytes)))
             (IntBox p bytes))))))
 
-(define #:pub (intbox-zero! [b IntBox]) Unit
+(define #:pub [(intbox-zero! [b IntBox]) Unit]
   (manual-proof
     (let (([filled String] (raw-memset (intbox-ptr b) 0 (intbox-bytes b))))
       ())))
 
 ;;; Copy the first `n` bytes of `src` into the box.  A request larger than the
 ;;; box is ignored instead of overrunning the block.
-(define #:pub (intbox-copy-from-string! [b IntBox] [src String] [n Int]) Unit
+(define #:pub [(intbox-copy-from-string! [b IntBox] [src String] [n Int]) Unit]
   (if (and (>= n 0) (<= n (intbox-bytes b)))
       (manual-proof
         (let (([copied String] (raw-memcpy (intbox-ptr b) src n)))
@@ -54,35 +54,35 @@
       ()))
 
 ;;; In-range check for the `i`-th 64-bit word of a box.
-(define (intbox-word-in? [b IntBox] [i Int]) Bool
+(define [(intbox-word-in? [b IntBox] [i Int]) Bool]
   (and (>= i 0) (<= (* (+ i 1) 8) (intbox-bytes b))))
 
 ;;; The `i`-th heap word of the box, as an `Int`.  Out of range reads 0.
-(define #:pub (intbox-read-i64 [b IntBox] [i Int]) Int
+(define #:pub [(intbox-read-i64 [b IntBox] [i Int]) Int]
   (if (intbox-word-in? b i)
       (manual-proof (raw-ptr-read (raw-ptr-offset (intbox-ptr b) (* i 8))))
       0))
 
 ;;; Write `v` into the `i`-th heap word; `#f` when `i` is out of range.
-(define #:pub (intbox-write-i64 [b IntBox] [i Int] [v Int]) Bool
+(define #:pub [(intbox-write-i64 [b IntBox] [i Int] [v Int]) Bool]
   (if (intbox-word-in? b i)
       (begin
         (manual-proof (raw-ptr-write (raw-ptr-offset (intbox-ptr b) (* i 8)) v))
         #t)
       #f))
 
-(define (intbox-release [b IntBox]) Unit
+(define [(intbox-release [b IntBox]) Unit]
   (manual-proof (raw-dealloc (intbox-ptr b))))
 
 ;;; --- the second linear resource -----------------------------------------
 
-(define #:pub (bytebuf-bytes [b ByteBuf]) Int
+(define #:pub [(bytebuf-bytes [b ByteBuf]) Int]
   (. b bytes))
 
-(define #:pub (bytebuf-ptr [b ByteBuf]) String
+(define #:pub [(bytebuf-ptr [b ByteBuf]) String]
   (. b ptr))
 
-(define #:pub (bytebuf-new [bytes Int]) ByteBuf
+(define #:pub [(bytebuf-new [bytes Int]) ByteBuf]
   (manual-proof
     (if (< bytes 0)
         (abort-process "bytebuf-new: negative size")
@@ -90,7 +90,7 @@
           (let (([zeroed String] (raw-memset p 0 bytes)))
             (ByteBuf p bytes))))))
 
-(define (bytebuf-release [b ByteBuf]) Unit
+(define [(bytebuf-release [b ByteBuf]) Unit]
   (manual-proof (raw-dealloc (bytebuf-ptr b))))
 
 ;;; --- the `std:Drop` instances -------------------------------------------
@@ -103,17 +103,17 @@
 ;;; that).
 
 (define-alg #:pub (std:Drop IntBox) #:as intbox-drop-logged
-  (define (drop [b IntBox]) Unit
+  (define [(drop [b IntBox]) Unit]
     (begin
       (intbox-release b)
       (println (str-concat "intbox freed " (int->str (intbox-bytes b)))))))
 
 (define-alg #:pub (std:Drop ByteBuf) #:as bytebuf-drop
-  (define (drop [b ByteBuf]) Unit
+  (define [(drop [b ByteBuf]) Unit]
     (begin
       (println (str-concat "bytebuf freed " (int->str (bytebuf-bytes b))))
       (bytebuf-release b))))
 
 (define-alg #:pub (std:Drop IntBox) #:as intbox-drop
-  (define (drop [b IntBox]) Unit
+  (define [(drop [b IntBox]) Unit]
     (intbox-release b)))

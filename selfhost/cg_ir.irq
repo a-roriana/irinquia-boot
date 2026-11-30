@@ -62,7 +62,7 @@
     ;; interned callee names: call instructions carry this index, not a name
     [cg-callees (Vec Int)]))
 
-(define (cg-new [a Arena]) Cg
+(define [(cg-new [a Arena]) Cg]
   (Cg a
     ;; functions: names, returns, param counts, first param repr, extern, entry
     ;; block, parameter reprs
@@ -80,7 +80,7 @@
 ;;; Functions and blocks
 ;; ---------------------------------------------------------------------------
 
-(define (cg-fn-add [cg Cg] [name Int] [ret Int] [nparams Int] [extern Int]) Int
+(define [(cg-fn-add [cg Cg] [name Int] [ret Int] [nparams Int] [extern Int]) Int]
   (begin
     (vec-push! (. cg cg-fn-names) name)
     (vec-push! (. cg cg-fn-rets) ret)
@@ -91,16 +91,16 @@
     (- (vec-len (. cg cg-fn-names)) 1)))
 
 ;;; Append one parameter representation to the function being built.
-(define (cg-param-add [cg Cg] [repr Int]) Int
+(define [(cg-param-add [cg Cg] [repr Int]) Int]
   (begin (vec-push! (. cg cg-fn-ptags) repr) 0))
 
-(define (cg-fn-ptag [cg Cg] [f Int] [k Int]) Int
+(define [(cg-fn-ptag [cg Cg] [f Int] [k Int]) Int]
   (vec-at (. cg cg-fn-ptags) (+ (vec-at (. cg cg-fn-pfirst) f) k)))
 
-(define (cg-fn-name [cg Cg] [f Int]) String
+(define [(cg-fn-name [cg Cg] [f Int]) String]
   (node-text (. cg cg-arena) (vec-at (. cg cg-fn-names) f)))
 
-(define (cg-blk-add [cg Cg] [fn Int] [label String]) Int
+(define [(cg-blk-add [cg Cg] [fn Int] [label String]) Int]
   (begin
     (vec-push! (. cg cg-blk-fn) fn)
     (vec-push! (. cg cg-blk-labels) (add-node (. cg cg-arena) 0 label 0))
@@ -116,14 +116,14 @@
           b)
         b))))
 
-(define (cg-blk-label [cg Cg] [b Int]) String
+(define [(cg-blk-label [cg Cg] [b Int]) String]
   (node-text (. cg cg-arena) (vec-at (. cg cg-blk-labels) b)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Instructions and terminators
 ;; ---------------------------------------------------------------------------
 
-(define (cg-emit [cg Cg] [blk Int] [op Int] [a Int] [b Int] [c Int] [repr Int]) Int
+(define [(cg-emit [cg Cg] [blk Int] [op Int] [a Int] [b Int] [c Int] [repr Int]) Int]
   (begin
     (vec-push! (. cg cg-ins-blk) blk)
     (vec-push! (. cg cg-ins-op) op)
@@ -133,21 +133,21 @@
     (vec-push! (. cg cg-ins-repr) repr)
     (- (vec-len (. cg cg-ins-op)) 1)))
 
-(define (cg-op [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-op) i))
-(define (cg-a [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-a) i))
-(define (cg-b [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-b) i))
-(define (cg-c [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-c) i))
-(define (cg-ins-blk [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-blk) i))
-(define (cg-repr [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-repr) i))
+(define [(cg-op [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-op) i))
+(define [(cg-a [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-a) i))
+(define [(cg-b [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-b) i))
+(define [(cg-c [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-c) i))
+(define [(cg-ins-blk [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-blk) i))
+(define [(cg-repr [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-repr) i))
 
-(define (cg-args-start [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-b) i))
-(define (cg-args-count [cg Cg] [i Int]) Int (vec-at (. cg cg-ins-c) i))
-(define (cg-arg-at [cg Cg] [start Int] [k Int]) Int
+(define [(cg-args-start [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-b) i))
+(define [(cg-args-count [cg Cg] [i Int]) Int] (vec-at (. cg cg-ins-c) i))
+(define [(cg-arg-at [cg Cg] [start Int] [k Int]) Int]
   (vec-at (. cg cg-args) (+ start k)))
 
 ;;; Intern a callee name: the index is what a `call` instruction stores, so the
 ;;; emitter resolves each distinct callee exactly once.
-(define (cg-callee [cg Cg] [name String]) Int
+(define [(cg-callee [cg Cg] [name String]) Int]
   (let (([a Arena] (. cg cg-arena)))
     (let loop (([i Int] 0))
       (if (>= i (vec-len (. cg cg-callees)))
@@ -158,10 +158,10 @@
           i
           (loop (+ i 1)))))))
 
-(define (cg-callee-name [cg Cg] [id Int]) String
+(define [(cg-callee-name [cg Cg] [id Int]) String]
   (node-text (. cg cg-arena) (vec-at (. cg cg-callees) id)))
 
-(define (cg-args-begin [cg Cg] [vals (Vec Int)]) Int
+(define [(cg-args-begin [cg Cg] [vals (Vec Int)]) Int]
   (let (([start Int] (vec-len (. cg cg-args))))
     (begin
       (let loop (([k Int] 0))
@@ -170,7 +170,7 @@
           (begin (vec-push! (. cg cg-args) (vec-at vals k)) (loop (+ k 1)))))
       start)))
 
-(define (cg-term [cg Cg] [blk Int] [kind Int] [a Int] [b Int] [c Int]) Int
+(define [(cg-term [cg Cg] [blk Int] [kind Int] [a Int] [b Int] [c Int]) Int]
   (begin
     (vec-set! (. cg cg-t-kind) blk kind)
     (vec-set! (. cg cg-t-a) blk a)
@@ -178,7 +178,7 @@
     (vec-set! (. cg cg-t-c) blk c)
     0))
 
-(define (cg-term-kind [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-kind) blk))
-(define (cg-term-a [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-a) blk))
-(define (cg-term-b [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-b) blk))
-(define (cg-term-c [cg Cg] [blk Int]) Int (vec-at (. cg cg-t-c) blk))
+(define [(cg-term-kind [cg Cg] [blk Int]) Int] (vec-at (. cg cg-t-kind) blk))
+(define [(cg-term-a [cg Cg] [blk Int]) Int] (vec-at (. cg cg-t-a) blk))
+(define [(cg-term-b [cg Cg] [blk Int]) Int] (vec-at (. cg cg-t-b) blk))
+(define [(cg-term-c [cg Cg] [blk Int]) Int] (vec-at (. cg cg-t-c) blk))

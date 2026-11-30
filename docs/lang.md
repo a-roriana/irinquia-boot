@@ -36,10 +36,10 @@ Type annotations are optional for GC backend, but necessary for public items in 
 (define #:pub #:forall (T) #:row ((Ord T) (Eq T T) (Num T) (Div T T))
     [(gcd [a T] [b T]) T]
   (let loop (([a T] (max a b)) (b (min a b)))
-    (if (= b 1) a (loop b (rem a b)))))
+    (if (= b 0) a (loop b (rem a b)))))
 ```
 
-Types are always annotated with `[name Type]`, or omitting to be `name` or `[Type]`. The case is a convention, following Rust.
+Types are always annotated with `[name Type]`, or omitting to be `name` or `[Type]`, with the same rule applied to the function definitions, in which the name is the calling form header. The case is a convention, following Rust.
 
 Items can be made public with `#:pub` kwarg, which adds it to the export list of the current module. The parent modules should re-export them with `(export names...)` to make the items visible to further items.
 
@@ -139,7 +139,7 @@ Formally all signatures are bipartite protocols, but since the case of collectio
 
 ### Modality and region
 
-Formally, modality for values is a pair of lower bound and upper bound limiting the usages of the value: the lower bound uses $\{0, 1\}$, and the upper bound uses $\{0, \varepsilon, 1, \omega\}$, in which $\varepsilon$ is for the references.
+Formally, modality for values is a pair of lower bound and upper bound limiting the usages of the value: the lower bound uses $\{0, 1\}$, and the upper bound uses $\{0, 1, \omega\}$.
 
 Normally types get their deduced modalities, i.e. get the usage bounds composed. But for raw resource that wraps C/system ones, there's no way but manually annotate the modality for the types.
 
@@ -147,9 +147,9 @@ An explicit primitive `(&* value)` is used to reborrow the value, applying the s
 
 For tail calls, the related regions are defined to end at the point after evaluating the arguments of the call, before performing the call: thus the stack frame for the regions can be disposed. Note that this changes the intuituion that a region always ends at its ending paren. And anything within the region that tries to live in the evaluated arguments would be treated as out of region and error.
 
-Currently in the base language, references are produced by borrowing from values, as coalgebraic optics to the value, suspending the usage of the value with usage upper bound $\varepsilon$ (for shared refs) or $0$ (for exclusive refs), and bounded by the region. Since the references never escape, they always have lower bound 0, and the requirement for cleanup is left for the values, which are algebraic.
+Currently in the base language, references are produced by borrowing from values, as coalgebraic optics to the value, freezing the value by applying a borrow tag in the typing context, and bounded by the region. Since the references never escape, they always have lower bound 0, and the requirement for cleanup is left for the values, which are algebraic.
 
-The mutability of the reference is decided by its usage: $\omega$ for read-only, and 1 for mutable. Borrowing from a value sets a borrow tag on it, depriving its upper bound according to the borrow, and returning the modality after the reference goes out of its region.
+The mutability of the reference is decided by its usage: $\omega$ for read-only, and 1 for mutable. Borrowing from a value sets a borrow tag on it, and removing the borrow tag after the reference goes out of its region.
 
 `(min-reg reg...)` can be used to get the minimal region among the regions, omitting the regions for the minimal region in the current site, which is the minimal enclosing parentheses, and is useful in the default values of the bounds. While `(global-reg)` is used for the global allocation region, which is only used for GC-allocated values, and raw allocations, whose safety should be proved manually. When a borrow needs to end before its enclosing lexical scope finishes, `(end-reg r expr+)` cuts all local regions up through `r` explicitly and restores host permissions immediately.
 
@@ -188,7 +188,7 @@ Signatures in its use site can be refined with `#:with ((AssocTy RefineTy)...)` 
 
 To avoid extra complexity on the type system, irinquia has no ad-hoc polymorphism. Instead, an ML-like signature–algebra system is used: functions declare the explicit requirements in the row (or infer them locally), algebras are installed into the row via `with-alg`, and calls query the algebras from the active row. Conceptually an implicit dictionary / handler tag is passed for each row entry, though native backends monomorphize or inline them away.
 
-An active handler may have affine usage like closures, reflected on its tag (unavailable after single-shot consumption). The branch agreement rule rejects conditional branches that leave the row in different protocol states. Within the same `with-alg` layer, shape-indexed `(Sig, Type*)` entries must be disjoint; across nested scopes, innermost wins and subsumed outer entries are temporarily deprived to `Dep` and restored on exit.
+An active handler may have affine usage like closures, reflected on its tag (unavailable after single-shot consumption). The branch agreement rule rejects conditional branches that leave the row in different protocol states. Within the same `with-alg` layer, shape-indexed `(Sig, Type*)` entries must be disjoint; across nested scopes, innermost wins and subsumed outer entries are temporarily deprived and restored on exit.
 
 `#:id` can be used on an algebra installation to key it by `(id, Sig)` in the row, instead of the normal row key. Like `#:as`, `#:ambient` can be used to restore the default behavior. When the row is active, the id can also be used as namespace to index elements in the algebra.
 

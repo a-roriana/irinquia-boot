@@ -1,15 +1,15 @@
 (define-sig Logger
   [#:effect (log [msg String]) Unit])
 
-(define (note [msg String]) Unit
+(define [(note [msg String]) Unit]
   (call/alg (log msg) ((k) ())))
 
-(define (nested [msg String]) Unit
+(define [(nested [msg String]) Unit]
   (begin
     (note (str-concat msg " (a)"))
     (note (str-concat msg " (b)"))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (with-alg ((algebra (Logger)
                  (define #:effect (log [msg String] #:cont k)

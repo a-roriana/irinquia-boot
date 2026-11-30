@@ -1,118 +1,30 @@
 import Runtime
+import LinearSpec
 import Proofs.ObligFn
+import Proofs.Runtime
 
 /-!
-# Layer 1: single-shot continuation linearity, and the branch-cover predicates
+# Layer 1: single-shot continuation linearity, and the branch-cover predicates (metatheory)
 
-This module owns the operational bookkeeping of the continuation layer of `Runtime.lean`:
+This module proves the operational bookkeeping facts of the continuation layer of
+`Runtime.lean`.  **All of its judgments live in `LinearSpec.lean`** — the occurrence counts
+`contOcc` / `stackContOcc` / `cellsContOcc` / `contOccCfg` and their `finSum` plumbing, the
+stack-slice invariants `ContSliceCtx` / `ContSliceOk`, the table invariant `ContTableOk`, the
+single-shot accounting invariant `ContAccounting`, and the three branch-cover predicates
+`CoverAll` / `StackCoverAll` / `CoverCfgAll` / `StoreCoverAll`.  This file therefore defines
+nothing and contains only proofs:
 
-* the occurrence counts `contOcc` / `stackContOcc` / `cellsContOcc` / `contOccCfg` and their
-  `finSum` plumbing, together with substitution and renaming lemmas;
-* the stack-slice invariants `ContSliceCtx` / `ContSliceOk`, the table invariant `ContTableOk`
-  and the single-shot accounting invariant `ContAccounting`;
+* substitution and renaming lemmas for the occurrence counts;
 * the marking/allocating lemmas `contUsedFlag_mark_*`, `cellsContOcc_mark`,
   `contTableOk_markUsed`, `contTableOk_alloc` and the unreachability of the `.reentered` and
   `.dangled` traps.
 
-The continuation-table invariant quantifies over the assignment-free branch-cover predicate
-`StackCoverAll`, so the three cover predicates (`CoverAll`, `StackCoverAll`,
-`StoreCoverAll`) are *defined* here, in the first Layer-1 module that mentions them.  Their
-entire theory — store-irrelevance, renaming/substitution transport, region-exit transport and
-the branch projections feeding the linear accounting — lives in `Proofs.MainSoundness`, which
-imports this module.
+The entire theory of the cover predicates — store-irrelevance, renaming/substitution
+transport, region-exit transport and the branch projections feeding the linear accounting —
+lives in `Proofs.MainSoundness`, which imports this module.
 -/
 
 namespace Irinquia.Proofs
-
-/-! ## 0. The branch-cover predicates
-
-Defined here because `ContSliceOk` / `ContTableOk` quantify over `StackCoverAll`; the theory
-is in `Proofs.MainSoundness` §§11.5–11.16.
--/
-
-/-- **Assignment- and store-free branch cover.**  Every `.case` in `t` may select a branch
-    only if the discarded branch's obligations are owned by the scrutinee and by the kept
-    branch, for *every* obligation assignment at the node's own level **and every store**.
-
-    Quantifying the store inside the clause (rather than reading it off the ambient
-    parameter `S`) makes the predicate *store-uniform*: `CoverAll S t` and `CoverAll S' t`
-    are definitionally equal, so every store-changing transition — `storeFree`,
-    `storeUpdate`, `storeAllocLinear`, `storeConsumeLinear` — transports it by the identity,
-    while the `.case` step instantiates the universally quantified store at the current one
-    when it hands the clause to `linAccounting_caseInl_of_cover`. -/
-def CoverAll (S : Store) : {n : Nat} → {s : TermSort} → ETerm s n → Prop
-  | _, _, .var _        => True
-  | _, _, .unit         => True
-  | _, _, .loc _        => True
-  | _, _, .lam e        => CoverAll S e
-  | _, _, .recLam e     => CoverAll S e
-  | _, _, .pair v1 v2   => CoverAll S v1 ∧ CoverAll S v2
-  | _, _, .inl v        => CoverAll S v
-  | _, _, .inr v        => CoverAll S v
-  | _, _, .roll v       => CoverAll S v
-  | _, _, .algPass      => True
-  | _, _, .algAct       => True
-  | _, _, .contP _      => True
-  | _, _, .contD _      => True
-  | _, _, .capture       => True
-  | _, _, .val v        => CoverAll S v
-  | _, _, .app v1 v2    => CoverAll S v1 ∧ CoverAll S v2
-  | _, _, .letReg e1 e2 => CoverAll S e1 ∧ CoverAll S e2
-  | _, _, .split v e    => CoverAll S v ∧ CoverAll S e
-  | n, _, .case v e1 e2 =>
-      CoverAll S v ∧ CoverAll S e1 ∧ CoverAll S e2 ∧
-      (∀ (S' : Store) (σ : Fin n → List Loc) (l : Loc),
-        l ∈ termObligsσ S' (liftOblig σ) e1 →
-          l ∈ termObligsσ S' σ v ++ termObligsσ S' (liftOblig σ) e2) ∧
-      (∀ (S' : Store) (σ : Fin n → List Loc) (l : Loc),
-        l ∈ termObligsσ S' (liftOblig σ) e2 →
-          l ∈ termObligsσ S' σ v ++ termObligsσ S' (liftOblig σ) e1)
-  | _, _, .unroll v e   => CoverAll S v ∧ CoverAll S e
-  | _, _, .fix v        => CoverAll S v
-  | _, _, .absurd v     => CoverAll S v
-  | _, _, .borReg _ e   => CoverAll S e
-  | _, _, .refNew v     => CoverAll S v
-  | _, _, .get v        => CoverAll S v
-  | _, _, .replace v1 v2 => CoverAll S v1 ∧ CoverAll S v2
-  | _, _, .projRef _ v  => CoverAll S v
-  | _, _, .withAlgPass v e => CoverAll S v ∧ CoverAll S e
-  | _, _, .withAlgAct v e  => CoverAll S v ∧ CoverAll S e
-  | _, _, .resume vK _ v => CoverAll S vK ∧ CoverAll S v
-  | _, _, .allocLin _   => True
-  | _, _, .consumeLin v => CoverAll S v
-
-/-- The stack-level form: every suspended `let` body is covered, in the full assignment-free
-    sense, which is what `Step.letBind` needs when it substitutes an arbitrary value. -/
-def StackCoverAll (S : Store) : List Frame → Prop
-  | []                => True
-  | .letCont e2 :: F  => CoverAll S e2 ∧ StackCoverAll S F
-  | .letMark _ :: F   => StackCoverAll S F
-  | .prompt _ :: F    => StackCoverAll S F
-
-/-! ### 11.9b Single-shot continuation handles: occurrences and table invariants
-
-The operational semantics of the continuation layer is unrestricted: `capture` splits the stack
-at the innermost prompt into a fresh `ContCell`, `resumeContD` splices that cell's slice back in
-front of the current stack and flips the cell's `used` flag, `resumeReentered` traps on a second
-resumption and `resumeDangled` traps on a handle that names no cell.
-
-The runtime typing `RTyping` is *table-free*: it cannot inspect the continuation table, so the
-single-shot discipline lives in the configuration invariants, exactly like the linear-resource
-accounting:
-
-* `ContTableOk S K` — every cell's slice is a `unit`-context in *every* store and at *every*
-  region bound, and is covered.  The store/bound polymorphism is what lets the invariant survive
-  region entry, region exit and every store operation without re-typing the slices.
-* `ContAccounting e F K` — while the cell `k` is unused the handle `.contD k` occurs exactly once
-  in the running configuration (control expression, pending frames and the slices of the
-  still-unused cells); once the cell is marked used it occurs nowhere.  A duplicated handle is
-  therefore impossible, which is what rules out `.reentered`.
--/
-
-/-- Sum of a `Fin n`-indexed family of naturals, by recursion on the index bound. -/
-def finSum : (n : Nat) → (Fin n → Nat) → Nat
-  | 0, _ => 0
-  | n + 1, f => f 0 + finSum n (fun i => f i.succ)
 
 theorem finSum_congr {n : Nat} {f g : Fin n → Nat} (h : ∀ i, f i = g i) :
     finSum n f = finSum n g := by
@@ -199,62 +111,6 @@ theorem finSum_delta_beq {n : Nat} (y : Fin n) (c : Fin n → Nat) :
   refine (finSum_congr (fun z => ?_)).trans (finSum_delta y c)
   rw [bit_beq_fin]
 
-/-- Syntactic count of the `.contD k` handles occurring in a term.  The count ignores binders
-    (it counts *constructors*, not variables) and counts nothing inside a recursive closure,
-    whose body is typed at region bound `0` and therefore cannot mention a handle at all. -/
-def contOcc (k : ContId) : {n : Nat} → {s : TermSort} → ETerm s n → Nat
-  | _, _, .var _        => 0
-  | _, _, .unit         => 0
-  | _, _, .loc _        => 0
-  | _, _, .lam e        => contOcc k e
-  | _, _, .recLam _     => 0
-  | _, _, .capture      => 0
-  | _, _, .pair v1 v2   => contOcc k v1 + contOcc k v2
-  | _, _, .inl v        => contOcc k v
-  | _, _, .inr v        => contOcc k v
-  | _, _, .roll v       => contOcc k v
-  | _, _, .algPass      => 0
-  | _, _, .algAct       => 0
-  | _, _, .contP _      => 0
-  | _, _, .contD j      => if j = k then 1 else 0
-  | _, _, .val v        => contOcc k v
-  | _, _, .app v1 v2    => contOcc k v1 + contOcc k v2
-  | _, _, .letReg e1 e2 => contOcc k e1 + contOcc k e2
-  | _, _, .split v e    => contOcc k v + contOcc k e
-  | _, _, .case v e1 e2 => contOcc k v + contOcc k e1 + contOcc k e2
-  | _, _, .unroll v e   => contOcc k v + contOcc k e
-  | _, _, .fix v        => contOcc k v
-  | _, _, .absurd v     => contOcc k v
-  | _, _, .borReg _ e   => contOcc k e
-  | _, _, .refNew v     => contOcc k v
-  | _, _, .get v        => contOcc k v
-  | _, _, .replace v1 v2 => contOcc k v1 + contOcc k v2
-  | _, _, .projRef _ v  => contOcc k v
-  | _, _, .withAlgPass v e => contOcc k v + contOcc k e
-  | _, _, .withAlgAct v e  => contOcc k v + contOcc k e
-  | _, _, .resume vK _ v => contOcc k vK + contOcc k v
-  | _, _, .allocLin _   => 0
-  | _, _, .consumeLin v => contOcc k v
-
-/-- The handles pending in the evaluation stack (only `letCont` frames carry code). -/
-def stackContOcc (k : ContId) : List Frame → Nat
-  | []                => 0
-  | .letCont e2 :: F  => contOcc k e2 + stackContOcc k F
-  | .letMark _ :: F   => stackContOcc k F
-  | .prompt _ :: F    => stackContOcc k F
-
-/-- The handles parked inside the slices of the *not yet resumed* continuation cells. -/
-def cellsContOcc (k : ContId) : List ContCell → Nat
-  | []           => 0
-  | cell :: rest =>
-      (match cell.used with
-       | true  => 0
-       | false => stackContOcc k cell.slice) + cellsContOcc k rest
-
-/-- Every handle occurrence of a running configuration. -/
-def contOccCfg (k : ContId) (e : EExpr 0) (F : List Frame) (K : List ContCell) : Nat :=
-  contOcc k e + stackContOcc k F + cellsContOcc k K
-
 theorem contOcc_ren (k : ContId) {n m : Nat} (ρ : Fin n → Fin m) :
     ∀ {s : TermSort} (e : ETerm s n), contOcc k (renETerm ρ e) = contOcc k e
   | _, .var _ => rfl
@@ -287,7 +143,7 @@ theorem contOcc_ren (k : ContId) {n m : Nat} (ρ : Fin n → Fin m) :
   | _, .fix v => contOcc_ren k ρ v
   | _, .absurd v => contOcc_ren k ρ v
   | _, .borReg _ e => contOcc_ren k (liftRen ρ) e
-  | _, .refNew v => contOcc_ren k ρ v
+  | _, .refNew _ v => contOcc_ren k ρ v
   | _, .get v => contOcc_ren k ρ v
   | _, .replace v1 v2 => by
       simp only [renETerm, contOcc, contOcc_ren k ρ v1, contOcc_ren k ρ v2]
@@ -449,7 +305,7 @@ theorem contOcc_subETerm (k : ContId) {n m : Nat} (σ : Fin n → EVal m) :
       have h3 := finSum_delta_beq y (fun z => contOcc k (σ z))
       simp only [subETerm, contOcc, oblCount]
       omega
-  | _, .refNew v => contOcc_subETerm k σ v
+  | _, .refNew _ v => contOcc_subETerm k σ v
   | _, .get v => contOcc_subETerm k σ v
   | _, .replace v1 v2 => by
       have h1 := contOcc_subETerm k σ v1
@@ -597,32 +453,6 @@ theorem contSplit_append : ∀ F : List Frame, (contSplit F).1 ++ (contSplit F).
           rw [hsp] at ih
           simp only [contSplit, hsp, List.cons_append, ih]
 
-/-- A captured slice behaves as a `unit`-context in *every* store and at *every* region bound:
-    splicing it in front of any stack that accepts a `unit` yields a stack that accepts a
-    `unit` with the same result type.  The store/bound polymorphism is what makes the invariant
-    survive region entry, region exit and every store operation without re-typing the slices. -/
-def ContSliceCtx (slice : List Frame) : Prop :=
-  ∀ (ST : StoreTy) (bound : Nat) (G : List Frame) (c : RTy),
-    StackTyping ST bound G .unit c → StackTyping ST bound (slice ++ G) .unit c
-
-/-- A captured slice is fully well-formed: it is a polymorphic `unit`-context, it is covered in
-    every store, and it owns no linear location in any store.  These are exactly the three
-    fields of `ContTableOk` for the freshly allocated cell. -/
-def ContSliceOk (slice : List Frame) : Prop :=
-  ContSliceCtx slice ∧ (∀ S : Store, StackCoverAll S slice) ∧
-    (∀ S : Store, stackObligs S slice = [])
-
-/-- The continuation table is well typed: every cell's slice is a polymorphic `unit`-context and
-    is covered.  `used` cells keep their (now dead) slice, so the requirement is uniform. -/
-class ContTableOk (K : outParam (List ContCell)) : Prop where
-  slice : ∀ (k : ContId) (cell : ContCell), K[k]? = some cell → ContSliceCtx cell.slice
-  cover : ∀ (S : Store) (k : ContId) (cell : ContCell), K[k]? = some cell →
-    StackCoverAll S cell.slice
-  /-- A parked slice owns no linear location, in *any* store: splicing it back adds nothing to
-      the linear accounting. -/
-  lin : ∀ (S : Store) (k : ContId) (cell : ContCell), K[k]? = some cell →
-    stackObligs S cell.slice = []
-
 /-- The canonical captured slice (witness 3 of `Proofs.Witnesses`): one `let`-continuation that
     rebinds the payload.  It is
     a `unit`-context in every store and at every bound, so it inhabits `ContSliceCtx`. -/
@@ -632,16 +462,6 @@ theorem contSliceCtx_letCont_val_var : ContSliceCtx [.letCont (.val (.var 0))] :
     (by simp [RTy.wf, RTy.wfB]) (by simp [RTy.wf, RTy.wfB])
     (.rVal (.rVar (by rfl) (by simp [RTy.wf, RTy.wfB]))) (Or.inl rfl) ?_
   simpa [StackTyping, List.nil_append] using hG
-
-/-- The number of handles a table still owes: one per unused cell, none for a used one. -/
-def contUsedFlag (K : List ContCell) (k : ContId) : Nat :=
-  match K[k]? with
-  | some cell => (if cell.used then 0 else 1)
-  | none => 0
-
-instance contTableOk_nil : ContTableOk ([] : List ContCell) :=
-  ⟨fun k cell h => by simp at h, fun S k cell h => by simp at h,
-   fun S k cell h => by simp at h⟩
 
 theorem stackObligs_append (S : Store) : ∀ (A B : List Frame),
     stackObligs S (A ++ B) = stackObligs S A ++ stackObligs S B
@@ -707,7 +527,7 @@ theorem contMarkUsed_exists {K : List ContCell} {k j : ContId} {cell : ContCell}
 
 theorem contTableOk_markUsed {K : List ContCell} (h : ContTableOk K) (k : ContId) :
     ContTableOk (contMarkUsed K k) := by
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro j cell hj
     obtain ⟨c, hc, hsl⟩ := contMarkUsed_exists hj
     rw [← hsl]
@@ -720,27 +540,14 @@ theorem contTableOk_markUsed {K : List ContCell} (h : ContTableOk K) (k : ContId
     obtain ⟨c, hc, hsl⟩ := contMarkUsed_exists hj
     rw [← hsl]
     exact h.lin S j c hc
-
-/-- **Single-shot accounting.**  Every handle occurrence in a running configuration is
-    charged to a still-unused cell: the number of `.contD k` occurrences in the control
-    expression, the pending frames and the slices of the still-unused cells is bounded by the
-    cell's `used` flag (one while unused, zero once marked).  The bound is deliberately an
-    *upper* bound: discarding a `case` branch or a `replace`d value may drop occurrences, which
-    is harmless, while duplicating a handle would push the count above the flag.  In particular
-    a used cell has flag `0`, so `.resume (.contD k) _ _` (which contributes at least one
-    occurrence) cannot occur in an accounted configuration; this is what rules out
-    `.reentered`. -/
-class ContAccounting (e : EExpr 0) (F : List Frame) (K : List ContCell) : Prop where
-  budget : ∀ k : ContId, contOccCfg k e F K ≤ contUsedFlag K k
-
-theorem ContAccounting.of_le {e e' : EExpr 0} {F F' : List Frame} {K K' : List ContCell}
-    (hsrc : ContAccounting e F K)
-    (h : ∀ k, contOccCfg k e' F' K' ≤ contOccCfg k e F K)
-    (hK : ∀ k, contUsedFlag K' k = contUsedFlag K k) : ContAccounting e' F' K' :=
-  ⟨fun k => by
-    have hle : contOccCfg k e' F' K' ≤ contUsedFlag K k :=
-      Nat.le_trans (h k) (hsrc.budget k)
-    rwa [← hK k] at hle⟩
+  · intro S j cell hj
+    obtain ⟨c, hc, hsl⟩ := contMarkUsed_exists hj
+    rw [← hsl]
+    exact h.freshLoc S j c hc
+  · intro j cell hj
+    obtain ⟨c, hc, hsl⟩ := contMarkUsed_exists hj
+    rw [← hsl]
+    exact h.noPrompt j c hc
 
 theorem contUsedFlag_mark_self {K : List ContCell} {k : ContId} {cell : ContCell}
     (h : K[k]? = some cell) : contUsedFlag (contMarkUsed K k) k = 0 := by
@@ -880,9 +687,9 @@ theorem contUsedFlag_alloc_ne (K : List ContCell) (slice : List Frame) {j : Cont
 /-- Appending a fully well-formed captured slice preserves table well-typedness. -/
 theorem contTableOk_alloc {K : List ContCell} (h : ContTableOk K) {slice : List Frame}
     (hs : ContSliceOk slice) : ContTableOk (contAlloc K slice) := by
-  obtain ⟨hctx, hcov, hlin⟩ := hs
+  obtain ⟨hctx, hcov, hlin, hfresh, hnp⟩ := hs
   have hlen : (contAlloc K slice).length = K.length + 1 := by simp [contAlloc]
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro j cell hj
     by_cases hlt : j < K.length
     · have hne : j ≠ K.length := Nat.ne_of_lt hlt
@@ -922,6 +729,32 @@ theorem contTableOk_alloc {K : List ContCell} (h : ContTableOk K) {slice : List 
       rw [contAlloc_getElem?_self] at hj
       cases hj
       exact hlin S
+  · intro S j cell hj
+    by_cases hlt : j < K.length
+    · have hne : j ≠ K.length := Nat.ne_of_lt hlt
+      rw [contAlloc_getElem?_ne K slice hne] at hj
+      exact h.freshLoc S j cell hj
+    · have hjlen : j = K.length := by
+        have hlt' := list_getElem?_some_lt hj
+        rw [hlen] at hlt'
+        exact Nat.le_antisymm (Nat.lt_succ_iff.mp hlt') (Nat.le_of_not_lt hlt)
+      subst hjlen
+      rw [contAlloc_getElem?_self] at hj
+      cases hj
+      exact hfresh S
+  · intro j cell hj
+    by_cases hlt : j < K.length
+    · have hne : j ≠ K.length := Nat.ne_of_lt hlt
+      rw [contAlloc_getElem?_ne K slice hne] at hj
+      exact h.noPrompt j cell hj
+    · have hjlen : j = K.length := by
+        have hlt' := list_getElem?_some_lt hj
+        rw [hlen] at hlt'
+        exact Nat.le_antisymm (Nat.lt_succ_iff.mp hlt') (Nat.le_of_not_lt hlt)
+      subst hjlen
+      rw [contAlloc_getElem?_self] at hj
+      cases hj
+      exact hnp
 
 /-- A term typed at region bound `0` mentions no continuation handle at all: handles need a
     positive bound (`rContD`), and the only way a bound-`0` term can reach a later bound is
@@ -1085,5 +918,15 @@ theorem contOcc_subst00_eq {ST : StoreTy} {bound : Nat} {a1 a2 : RTy} {e : EExpr
   rw [subst00]
   rcases e0 with h | h <;> rcases e1 with h' | h' <;> rw [h, h'] at hgen <;> omega
 
+/-- `ContAccounting` is upward closed in the occurrence budget: a derivation for a
+    smaller `contOccCfg` bound implies one for a larger bound with the same flags. -/
+theorem ContAccounting.of_le {e e' : EExpr 0} {F F' : List Frame} {K K' : List ContCell}
+    (hsrc : ContAccounting e F K)
+    (h : ∀ k, contOccCfg k e' F' K' ≤ contOccCfg k e F K)
+    (hK : ∀ k, contUsedFlag K' k = contUsedFlag K k) : ContAccounting e' F' K' :=
+  ⟨fun k => by
+    have hle : contOccCfg k e' F' K' ≤ contUsedFlag K k :=
+      Nat.le_trans (h k) (hsrc.budget k)
+    rwa [← hK k] at hle⟩
 
 end Irinquia.Proofs

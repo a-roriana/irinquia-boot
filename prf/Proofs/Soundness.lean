@@ -1,6 +1,7 @@
 import Runtime
 import Proofs.CellsMono
 import Proofs.LevelUsage
+import Proofs.Runtime
 
 namespace Irinquia.Proofs
 
@@ -1211,20 +1212,6 @@ theorem list_getElem?_append_singleton_none {α : Type} {l : List α} {a : α} {
   rw [List.getElem?_append_right (by omega)]
   exact List.getElem?_eq_none (by simp; omega)
 
-/-! ### 4.2 Cell-level well-formedness of a store (`StoreOk`, unfolded) -/
-
-/-- One `StoreOk` index clause, as a standalone predicate (definitionally equal to
-    the corresponding `match` inside `StoreOk`). -/
-def CellOk (ST : StoreTy) (S : Store) (j : Nat) : Prop :=
-  match ST[j]?, S[j]? with
-  | none, none => True
-  | some RegTy.freed, some RegionState.freed => True
-  | some (RegTy.active tys), some (RegionState.active cells) =>
-      cells.length = tys.length ∧
-      ∀ (c : Nat) (a : RTy) (cell : RCell), tys[c]? = some a → cells[c]? = some cell →
-        RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty cell.val a.payloadTy
-  | _, _ => False
-
 theorem storeOk_iff {ST : StoreTy} {S : Store} :
     StoreOk ST S ↔ S.length = ST.length ∧ ∀ j, CellOk ST S j :=
   Iff.rfl
@@ -1686,11 +1673,12 @@ theorem rtyping_empty_recLam {ST : StoreTy} {bound : Nat} {v : EVal 0} {a : RTy}
   | rRecLam _ _ hrec _ _ => rw [hrec] at hno; exact absurd hno (by simp)
 
 theorem rtyping_empty_lam {ST : StoreTy} {bound : Nat} {v : EVal 0} {r : Nat} {a b : RTy}
-    (h : RTyping ST bound RCtx.empty v (.arrow r a b)) : ∃ e, v = .lam e := by
+    (h : RTyping ST bound RCtx.empty v (.arrow r a b)) :
+    (∃ e, v = .lam e) ∨ (∃ e, v = .recLam e) := by
   cases h with
   | rVar hx _ => exact absurd hx rctx_empty_ne
-  | rLam _ _ _ _ => exact ⟨_, rfl⟩
-  | rRecLam _ _ hrec _ _ => simp [RTy.recOk] at hrec
+  | rLam _ _ _ _ => exact Or.inl ⟨_, rfl⟩
+  | rRecLam _ _ _ _ _ => exact Or.inr ⟨_, rfl⟩
 
 theorem rtyping_empty_pair {ST : StoreTy} {bound : Nat} {v : EVal 0} {a b : RTy}
     (h : RTyping ST bound RCtx.empty v (.prod a b)) : ∃ v1 v2, v = .pair v1 v2 := by

@@ -1,16 +1,16 @@
 (define-type Point (Point [x Int] [y Int]))
 (define-type Shape (Circle [r Int]) (Rect [w Int] [h Int]))
 
-(define (area [s Shape]) Int
+(define [(area [s Shape]) Int]
   (elim s
     ((Circle r) (* r r 3))
     ((Rect w h) (* w h))))
 
-(define (sum-to [n Int]) Int
+(define [(sum-to [n Int]) Int]
   (let loop (([i Int] n) ([acc Int] 0))
     (if (= i 0) acc (loop (- i 1) (+ acc i)))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (area (Circle 2))))
     (println (int->str (area (Rect 3 4))))
@@ -23,5 +23,5 @@
         (println (p->str p))))
     (exit 0)))
 
-(define (p->str [p Point]) String
+(define [(p->str [p Point]) String]
   (str-concat (str-concat (int->str (. p x)) ",") (int->str (. p y))))

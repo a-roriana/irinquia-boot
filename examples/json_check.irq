@@ -40,7 +40,7 @@
 
 ;;; --- statistics board (std/vec) ----------------------------------------
 
-(define (stats-new) IntVec
+(define [(stats-new) IntVec]
   (let (([st IntVec] (intvec-new)))
     (begin
       (let loop (([i Int] 0))
@@ -49,15 +49,15 @@
             (begin (intvec-push! st 0) (loop (+ i 1)))))
       st)))
 
-(define (stat-get [st IntVec] [i Int]) Int
+(define [(stat-get [st IntVec] [i Int]) Int]
   (opt-unwrap-or (intvec-get st i) 0))
 
-(define (stat-bump! [st IntVec] [i Int]) Unit
+(define [(stat-bump! [st IntVec] [i Int]) Unit]
   (let (([n Int] (stat-get st i)))
     (let (([updated Bool] (intvec-lease-set! st i (+ n 1))))
       ())))
 
-(define (stat-max! [st IntVec] [depth Int]) Unit
+(define [(stat-max! [st IntVec] [depth Int]) Unit]
   (let (([n Int] (stat-get st STAT-DEPTH)))
     (if (> depth n)
         (let (([updated Bool] (intvec-lease-set! st STAT-DEPTH depth)))
@@ -66,22 +66,22 @@
 
 ;;; --- errors -------------------------------------------------------------
 
-(define (jfail [at Int] [msg String]) (Result Int JsonError)
+(define [(jfail [at Int] [msg String]) (Result Int JsonError)]
   (Err (JsonError at msg)))
 
-(define (jerror-at [e JsonError]) Int
+(define [(jerror-at [e JsonError]) Int]
   (. e at))
 
-(define (jerror-msg [e JsonError]) String
+(define [(jerror-msg [e JsonError]) String]
   (. e msg))
 
 ;;; --- character classes (std/ord) ---------------------------------------
 
-(define (digit? [c Int]) Bool
+(define [(digit? [c Int]) Bool]
   (and (>= c 48) (<= c 57)))
 
 ;;; The sorted table of JSON `\uXXXX` digits, searched with `ord-bsearch`.
-(define (hex-digit? [c Int]) Bool
+(define [(hex-digit? [c Int]) Bool]
   (let (([digits (Vec Int)] (vec-new)))
     (begin
       (vec-push! digits 48) (vec-push! digits 49) (vec-push! digits 50)
@@ -97,7 +97,7 @@
 ;;; --- strings ------------------------------------------------------------
 
 ;;; `parse-escape` is called with `j` on the backslash.
-(define (parse-unicode-escape [s String] [e Int]) (Result Int JsonError)
+(define [(parse-unicode-escape [s String] [e Int]) (Result Int JsonError)]
   (let loop (([k Int] 1) ([at Int] (+ e 1)))
     (if (> k 4)
         (Ok (+ e 5))
@@ -107,7 +107,7 @@
                 (loop (+ k 1) (+ at 1))
                 (jfail at "invalid \\u digit"))))))
 
-(define (parse-escape [s String] [j Int]) (Result Int JsonError)
+(define [(parse-escape [s String] [j Int]) (Result Int JsonError)]
   (let (([e Int] (+ j 1)))
     (if (>= e (str-len s))
         (jfail j "unterminated escape")
@@ -121,7 +121,7 @@
 
 ;;; `i` is the offset of the opening quote; the result is the offset just past
 ;;; the closing quote.
-(define (parse-string-end [s String] [i Int]) (Result Int JsonError)
+(define [(parse-string-end [s String] [i Int]) (Result Int JsonError)]
   (let loop (([j Int] (+ i 1)))
     (if (>= j (str-len s))
         (jfail i "unterminated string")
@@ -135,7 +135,7 @@
             ((< c 32) (jfail j "control character in string"))
             (else (loop (+ j 1))))))))
 
-(define (parse-string [s String] [i Int] [st IntVec]) (Result Int JsonError)
+(define [(parse-string [s String] [i Int] [st IntVec]) (Result Int JsonError)]
   (elim (parse-string-end s i)
     ((Ok end) (begin (stat-bump! st STAT-STR) (Ok end)))
     ((Err err) (Err err))))
@@ -147,7 +147,7 @@
 ;;; runs without allocating; the state machine enforces JSON's strict shape
 ;;; (`0` alone, no leading `+`, a digit on both sides of `.`/`e`).
 
-(define (scan-number [s String] [j Int] [state Int]) (Result Int JsonError)
+(define [(scan-number [s String] [j Int] [state Int]) (Result Int JsonError)]
   (let (([end Int] (bs-scan-digits s j)))
     (cond
       ((= state 0)
@@ -165,7 +165,7 @@
             (jfail j "expected a digit in the exponent")
             (Ok end))))))
 
-(define (scan-exp [s String] [k Int]) (Result Int JsonError)
+(define [(scan-exp [s String] [k Int]) (Result Int JsonError)]
   (if (>= k (str-len s))
       (jfail k "expected exponent digits")
       (let (([c Int] (str-at s k)))
@@ -173,7 +173,7 @@
             (scan-number s (+ k 1) 3)
             (scan-number s k 3)))))
 
-(define (scan-after-frac [s String] [end Int]) (Result Int JsonError)
+(define [(scan-after-frac [s String] [end Int]) (Result Int JsonError)]
   (if (>= end (str-len s))
       (Ok end)
       (let (([c Int] (str-at s end)))
@@ -181,7 +181,7 @@
             (scan-exp s (+ end 1))
             (Ok end)))))
 
-(define (scan-after-int [s String] [end Int]) (Result Int JsonError)
+(define [(scan-after-int [s String] [end Int]) (Result Int JsonError)]
   (if (>= end (str-len s))
       (Ok end)
       (let (([c Int] (str-at s end)))
@@ -190,7 +190,7 @@
           ((or (= c 101) (= c 69)) (scan-exp s (+ end 1)))
           (else (Ok end))))))
 
-(define (parse-number [s String] [i Int] [st IntVec]) (Result Int JsonError)
+(define [(parse-number [s String] [i Int] [st IntVec]) (Result Int JsonError)]
   (let (([j0 Int] (if (and (< i (str-len s)) (= (str-at s i) 45)) (+ i 1) i)))
     (elim (scan-number s j0 0)
       ((Ok end) (begin (stat-bump! st STAT-NUM) (Ok end)))
@@ -198,8 +198,8 @@
 
 ;;; --- literals -----------------------------------------------------------
 
-(define (parse-literal [s String] [i Int] [word String] [which Int]
-                       [st IntVec]) (Result Int JsonError)
+(define [(parse-literal [s String] [i Int] [word String] [which Int]
+                       [st IntVec]) (Result Int JsonError)]
   (if (bs-match s i word)
       (begin
         (stat-bump! st which)
@@ -208,8 +208,8 @@
 
 ;;; --- values -------------------------------------------------------------
 
-(define (parse-object-member [s String] [j Int] [depth Int]
-                             [st IntVec]) (Result Int JsonError)
+(define [(parse-object-member [s String] [j Int] [depth Int]
+                             [st IntVec]) (Result Int JsonError)]
   (if (and (< j (str-len s)) (= (str-at s j) 34))
       (elim (parse-string-end s j)
         ((Ok after-key)
@@ -225,8 +225,8 @@
         ((Err err) (Err err)))
       (jfail j "object key must be a string")))
 
-(define (parse-object-tail [s String] [e Int] [depth Int]
-                           [st IntVec]) (Result Int JsonError)
+(define [(parse-object-tail [s String] [e Int] [depth Int]
+                           [st IntVec]) (Result Int JsonError)]
   (let (([k Int] (bs-skip-ws s e)))
     (if (>= k (str-len s))
         (jfail k "unterminated object")
@@ -237,8 +237,8 @@
               (parse-object-member s (bs-skip-ws s (+ k 1)) depth st))
             (else (jfail k "expected ',' or '}'")))))))
 
-(define (parse-object [s String] [i Int] [depth Int] [st IntVec])
-    (Result Int JsonError)
+(define [(parse-object [s String] [i Int] [depth Int] [st IntVec])
+    (Result Int JsonError)]
   (begin
     (stat-bump! st STAT-OBJ)
     (stat-max! st (+ depth 1))
@@ -247,8 +247,8 @@
           (Ok (+ j 1))
           (parse-object-member s j (+ depth 1) st)))))
 
-(define (parse-array-tail [s String] [e Int] [depth Int]
-                          [st IntVec]) (Result Int JsonError)
+(define [(parse-array-tail [s String] [e Int] [depth Int]
+                          [st IntVec]) (Result Int JsonError)]
   (let (([k Int] (bs-skip-ws s e)))
     (if (>= k (str-len s))
         (jfail k "unterminated array")
@@ -262,8 +262,8 @@
                   ((Err err) (Err err)))))
             (else (jfail k "expected ',' or ']'")))))))
 
-(define (parse-array [s String] [i Int] [depth Int] [st IntVec])
-    (Result Int JsonError)
+(define [(parse-array [s String] [i Int] [depth Int] [st IntVec])
+    (Result Int JsonError)]
   (begin
     (stat-bump! st STAT-ARR)
     (stat-max! st (+ depth 1))
@@ -274,8 +274,8 @@
             ((Ok end) (parse-array-tail s end (+ depth 1) st))
             ((Err err) (Err err)))))))
 
-(define (parse-value [s String] [i Int] [depth Int] [st IntVec])
-    (Result Int JsonError)
+(define [(parse-value [s String] [i Int] [depth Int] [st IntVec])
+    (Result Int JsonError)]
   (let (([j Int] (bs-skip-ws s i)))
     (if (> depth 64)
         (jfail j "nesting too deep")
@@ -295,7 +295,7 @@
                   (else (jfail j "unexpected character")))))))))
 
 ;;; A document is one value plus trailing whitespace only.
-(define (parse-document [doc String] [st IntVec]) (Result Int JsonError)
+(define [(parse-document [doc String] [st IntVec]) (Result Int JsonError)]
   (elim (parse-value doc 0 0 st)
     ((Ok end)
       (let (([k Int] (bs-skip-ws doc end)))
@@ -306,7 +306,7 @@
 
 ;;; --- report -------------------------------------------------------------
 
-(define (stat-line [st IntVec]) String
+(define [(stat-line [st IntVec]) String]
   (str-concat "ok objects="
     (str-concat (int-show (stat-get st STAT-OBJ))
       (str-concat " arrays="
@@ -326,12 +326,12 @@
                                   (str-concat " depth="
                                     (int-show (stat-get st STAT-DEPTH))))))))))))))))))))
 
-(define (jerror-line [e JsonError]) String
+(define [(jerror-line [e JsonError]) String]
   (str-concat "error: "
     (str-concat (jerror-msg e)
       (str-concat " at " (int-show (jerror-at e))))))
 
-(define (report [st IntVec] [r (Result Int JsonError)]) Int
+(define [(report [st IntVec] [r (Result Int JsonError)]) Int]
   (elim (res-map r (lambda ([end Int]) end))
     ((Ok end) (begin (println (stat-line st)) 0))
     ((Err e) (begin (println (jerror-line e)) 1))))
@@ -341,7 +341,7 @@
 ;;; `check-doc` copies the document into an `IntBox` (zero-filled, so the copy
 ;;; is NUL-terminated) and parses the owned copy.  The `#:mod rel` binding is
 ;;; transferred to the silent `intbox-drop` algebra at scope exit.
-(define (check-doc [doc String]) Int
+(define [(check-doc [doc String]) Int]
   (let (([st IntVec] (stats-new)))
     (let (([words Int] (+ (/ (str-len doc) 8) 2)))
       (with-alg (intbox-drop)
@@ -351,7 +351,7 @@
             (let (([owned-doc String] (intbox-ptr owned)))
               (report st (parse-document owned-doc st)))))))))
 
-(define (check-file [path String]) Int
+(define [(check-file [path String]) Int]
   (let (([doc String] (read-file path)))
     (if (= 0 (str-len doc))
         (begin
@@ -359,7 +359,7 @@
           1)
         (check-doc doc))))
 
-(define (main) Int
+(define [(main) Int]
   (if (>= (argc) 2)
       (exit (check-file (argv 1)))
       (begin

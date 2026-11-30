@@ -42,7 +42,7 @@ Identifiers are sequences of Unicode alphanumeric characters and punctuation sym
 
 ### Keywords and Tags
 
-Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:manual-proof`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 8 modality names (`zero`, `bor`, `aff`, `any`, `dep`, `deg`, `lin`, `rel`) use lowercase.
+Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:manual-proof`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 6 modality names (`zero`, `aff`, `any`, `dep`, `lin`, `rel`) use lowercase.
 
 ### Literals
 
@@ -71,13 +71,13 @@ Top-level `(define [name Type] expr)` value bindings in the native backend evalu
 Function definitions allow optional rank-1 universal quantifications (`#:forall`), open capability row annotations (`#:row`), explicit parameter type annotations, and explicit return type annotations:
 
 ```scheme
-;; 1. Standard monomorphic function
-(define (add [a Int] [b Int]) Int
+;; 1. Standard monomorphic function (unified [(f params...) Ret] header)
+(define [(add [a Int] [b Int]) Int]
   (+ a b))
 
 ;; 2. Monomorphic function consuming an ambient Signature capability (open Row)
 (define #:row ((State Int))
-    (increment-counter) Unit
+    [(increment-counter) Unit]
   (set-state (+ (get-state) 1)))
 
 ;; 3. Parameterized / generic function with pure #:forall quantifiers and open #:row capabilities
@@ -103,7 +103,8 @@ Function definitions allow optional rank-1 universal quantifications (`#:forall`
   (with-alg (ord) (sort xs)))
 ```
 
-- **Type Inference & Native Completeness**: `irinquia` supports Rank-1 polymorphism together with higher-rank `forall` over **erasable quantifiers** (`Region`, `Modal`, `SigRow`, and $u_0$ erased types, checked bidirectionally from explicit annotations). In Native mode, exported (`#:pub`) top-level `define` declarations specify complete explicit signatures (parameter/return types, `#:forall` quantifiers, and explicit `#:row` requirements) for stable module interfaces; module-private top-level `define`s, local `define` / `letrec` / `lambda` definitions, and GC Image mode may omit annotations and infer Rank-1 types, capability rows, modalities, regions, and `Type <: Unsized` kinds within a single module under the **Value Restriction** (only syntactic functions/values generalize, with required signatures generalized into `#:row`). In Native mode, every expression must statically resolve either to a generalized Rank-1 scheme or to a concrete type: unsolved ambiguous type variables (`(Ord:compare (default) (default))`), unresolved `.` target types, unknown `Cont` states in `continue`, and ambiguous omitted `(ref:dyn ...)` or `(call/alg ...)` headers are static errors.
+- **Evaluation Order & Unit Value**: Function arguments, tuple/constructor fields, and `let` initializers always evaluate strictly **left-to-right**, independent of platform calling conventions (including `#:abi C`). Bare `()` is **not** a valid expression literal; use the standard library `(Unit)` constructor when a `Unit` value is required.
+- **Type Inference & Native Completeness**: `irinquia` supports Rank-1 polymorphism together with higher-rank `forall` over **erasable quantifiers** (`Region`, `Modal`, `SigRow`, and $u_0$ erased types, checked bidirectionally from explicit annotations). In Native mode, exported (`#:pub`) top-level `define` declarations specify complete explicit signatures (`[(name params...) Ret]`, `#:forall` quantifiers, and explicit `#:row` requirements) for stable module interfaces; local `let` bindings are always **monomorphic** (no implicit `let`-generalization), and `letrec` bindings generalize only when explicitly annotated with `#:forall`. In Native mode, every expression must statically resolve either to a generalized Rank-1 scheme or to a concrete type: unsolved ambiguous type variables (`(Ord:compare (default) (default))`), unresolved `.` target types, unknown `Cont` states in `continue`, and ambiguous omitted `(ref:dyn ...)` or `(call/alg ...)` headers are static errors.
 - **Value Keyword Arguments (`[#:kw Type]`, `[#:kw Type default]`)**: Required value kwargs omit the default expression; optional value kwargs evaluate `default` in the callee's body prologue when omitted at the call site. Rules: (1) `default` expressions may not consume preceding `lin`/`aff` parameters so both supplied and omitted branches enter the body with identical parameter modalities; (2) defaults on `define-sig` methods are fixed in the `define-sig` header; and (3) `define` functions carrying value `#:kw` parameters are wrapped explicitly in `(lambda ...)` when passed to higher-order `Fn` positions. Keyword parameters (`#:kw Type` and `#:kw #:row`) appear exclusively on named `define` and `define-sig` method headers.
 - **Row-Capability Keyword Arguments (`[#:kw #:row RowField]`)**: Capability kwargs merge into the function's `#:row`; `(f args... #:kw alg)` evaluates positional arguments in the outer `Row` first, then installs `alg` via a call-scoped `with-alg`.
 - **Single-Method Algebra Sugar (`SAM`)**: When a signature declares a single passive method, `define-alg`, `(alg ...)`, and inline `with-alg` signature blocks support two concise forms: an inline parameter list and body `(alg (Ord Int) (a b) (Ord:compare b a))`, or explicit function wrapping `(alg (Ord Int) #:fn rev-cmp)` / `(define-alg (Ord Int) #:as rev-ord #:fn rev-cmp)`. Passing a function at a signature position always uses one of these explicit algebra forms; if the signature includes `(#:type ...)` declarations, SAM requires those associated types to be unambiguously determined from the body, `#:fn` expression, or context.
@@ -251,22 +252,20 @@ Resource scoping and control abstractions (such as `with-state`) are expressed a
 
 ## 3. Types, Modalities & Regions
 
-### The $2 \times 4 = 8$ Modality Contract Lattice
+### The $2 \times 3 = 6$ Modality Contract Lattice
 
-Every value, closure capture, reference, and continuation is governed by a modality contract $m = (l, u)$ pairing lower obligation $l \in \{l_0, l_1\}$ with upper permission bound $u \in \{u_0, u_\varepsilon, u_1, u_\omega\}$:
+Every value, closure capture, reference, and continuation is governed by a modality contract $m = (l, u)$ pairing lower obligation $l \in \{l_0, l_1\}$ with upper permission bound $u \in \{u_0, u_1, u_\omega\}$:
 
 | Alias | $(l, u)$ | Notation | Semantic Contract |
 | :---: | :---: | :---: | :--- |
 | `zero` | $(l_0, u_0)$ | $0$ | Erased / moved / consumed. No obligation, no permission. |
-| `bor` | $(l_0, u_\varepsilon)$ | $\varepsilon$ | Shared read borrow. Fractional read share, droppable. |
 | `aff` | $(l_0, u_1)$ | $1$ | Affine. At most once, exclusive access, droppable. |
 | `any` | $(l_0, u_\omega)$ | $\omega$ | Unrestricted. Copyable, duplicable, shared access. |
-| `dep` | $(l_1, u_0)$ | $l_1 u_0$ | Deprived linear. Suspended linear obligation during exclusive lease. |
-| `deg` | $(l_1, u_\varepsilon)$ | $l_1 u_\varepsilon$ | Degraded linear. Suspended linear obligation during shared view. |
+| `dep` | $(l_1, u_0)$ | $l_1 u_0$ | Unfulfilled obligation with zero remaining permission. |
 | `lin` | $(l_1, u_1)$ | $l_1 u_1$ | Strict linear. Must be consumed exactly once. |
 | `rel` | $(l_1, u_\omega)$ | $l_1 u_\omega$ | Relevant. Must be consumed at least once; copyable. |
 
-Contract satisfaction preorder:
+Borrow freezing is tracked orthogonally via lexical borrow tags (`loans`) in the typing context rather than extra modality elements. Contract satisfaction preorder:
 $$(l_1, u_1) \sqsubseteq (l_2, u_2) \iff (l_2 \le_L l_1) \land (u_1 \le_U u_2)$$
 
 ### Type Expressions
@@ -330,7 +329,7 @@ Regions represent lexical lifetimes ordered by nesting depth:
 - **Omitted region / `(min-reg)`**: Evaluates to the innermost enclosing `let` or local borrow frame in expressions, or a shared implicit call-site entry region $\rho_{\text{call}}$ in `define`/`lambda`/`define-sig` signatures; `(min-reg r1 r2 ...)` yields the region lattice meet ($r_1 \cap r_2 \cap \dots$).
 - **`(global-reg)`**: The non-exiting static lifetime.
 - **Named Regions (`[r (Region ...)]`) & `(reg-of x)`**: Bind explicit region parameters (with optional `<=` bounds) and refer to the region of an existing lexical binding `x`.
-- **Explicit Region Cut (`(end-reg RegionExpr Expr+)`)**: Terminates all local lexical regions up through `RegionExpr` (such as `(min-reg)` or `(reg-of anchor)`) uniformly for the duration of `Expr+`, restoring both shared (`any`/`bor`) and exclusive (`aff`) host permissions immediately while revoking aliases, packed ADTs, closures, and protocol continuations referencing any cut region.
+- **Explicit Region Cut (`(end-reg RegionExpr Expr+)`)**: Terminates all local lexical regions up through `RegionExpr` (such as `(min-reg)` or `(reg-of anchor)`) uniformly for the duration of `Expr+`, popping both shared (`any`) and exclusive (`aff`) borrow tags on host bindings immediately while revoking aliases, packed ADTs, closures, and protocol continuations referencing any cut region.
 - **`#:escape` & Handler `#:reg`**: Marks escaping closures (`lambda #:escape`), continuations (`#:cont #:escape k`), and handlers (`with-alg (... #:escape)` / `#:reg r`) permitted to outlive the enclosing local frame.
 
 Generics parameterize over regions, modalities, and signatures (including associated-type sharing equations via `#:with`):
@@ -352,32 +351,26 @@ Generics parameterize over regions, modalities, and signatures (including associ
 ```
 Conditions evaluate to `Bool` (`#t` or `#f`). Non-`Bot` branches must produce unified types and matching capability row states. (Derived control-flow forms `when`, `unless`, `cond`, `and`, and `or` live in `std:prelude`, see Section 7.)
 
-### Local Bindings (`let`, `letrec`, Internal `define`)
+### Local Bindings (`let`, `letrec`)
 
 ```scheme
-;; 1. Standard parallel let (RHS checked left-to-right; pushes lexical region 0 for its body)
+;; 1. Sequential let (let* semantics: left-to-right, monomorphic, body required)
 (let (([x Int] 10)
-      (y 20))
+      (y (+ x 20)))
   (+ x y))
 
-;; 2. Internal define in expression blocks (desugars sequentially to nested let / letrec)
-(begin
-  (define [a Int] 10)
-  (define (helper [k Int]) (+ a k))
-  (helper 5))
-
-;; 3. Named let (tail-recursive multi-exit loop -> with-alg_0 + fix)
+;; 2. Named let (tail-recursive multi-exit loop -> with-alg_0 + fix)
 (let loop ((count 10) (acc 0))
   (if (= count 0)
       acc
       (loop (- count 1) (+ acc count))))
 
-;; 4. Mutually recursive local join blocks (non-first-class, tail-call only -> pure CFG blocks)
-(letrec (((even? [n Int]) (if (= n 0) #t (odd? (- n 1))))
-         ((odd?  [n Int]) (if (= n 0) #f (even? (- n 1)))))
+;; 3. Mutually recursive local join blocks (non-first-class, tail-call only -> pure CFG blocks)
+(letrec (([(even? [n Int]) Bool] (if (= n 0) #t (odd? (- n 1))))
+         ([(odd?  [n Int]) Bool] (if (= n 0) #f (even? (- n 1)))))
   (even? 10))
 ```
-Inside any multi-expression block (`BlockBody`), internal value bindings `(define pat expr)` (or `(define [x T] expr)`) scope sequentially as nested `(let ((pat expr)) rest...)` over the remaining statements (forbidden as the trailing form of a block), while internal function definitions `(define (f ...) ...)` behave identically to `letrec` join points (tail-call only; bind `(lambda ...)` in `define` or `let` for first-class closures). Both `named let` and `letrec` are local tail-call jump loops with early tail-call borrow cutoff, and `letrec` supports Rank-1 `let`-generalization across its body (mutual recursion stays monomorphic unless explicitly annotated with `#:forall`). Parallel `(let ((a e1) (b e2)) body...)` evaluates right-hand sides left-to-right before binding into `body...`.
+`(let ((p1 e1) (p2 e2) ...) body...)` is **sequential (`let*`)**: it desugars to right-folded nested single-binding `let`s (equivalently nested IIFEs `((lambda (p1) ((lambda (p2) body...) e2)) e1)` lowered directly to join points without closure allocation), evaluating initializers strictly left-to-right and pushing a fresh LIFO lexical region per binding. A `let` form always requires at least one body expression, and local `let` bindings are always **monomorphic** (no implicit `let`-generalization). Both `named let` and `letrec` are local tail-call jump loops with early tail-call borrow cutoff; `letrec` bindings generalize only when explicitly annotated with `#:forall`.
 
 ### Pattern Matching (`elim`) & Reference Framing (Destructuring)
 
@@ -397,7 +390,7 @@ Coproducts, single-constructor products, and scalar literals are destructured th
 (let (((Point rx ry) (.&! p)))
   (swap! rx ry))
 ```
-When applied to `(Ref r m ADT)` (with `[m (Modal >= bor <= any)]`), `elim` / `let` destructuring consumes the parent `Ref` and distributes `(Ref r m ...)` pointwise across constructor fields in the **same region `r` and modality `m`** (respecting `#:opaque` / `#:priv` encapsulation; omitted sub-references drop trivially since `Ref` has lower obligation $l_0$).
+When applied to `(Ref r m ADT)` (with `[m (Modal >= aff <= any)]`), `elim` / `let` destructuring consumes the parent `Ref` and distributes `(Ref r m ...)` pointwise across constructor fields in the **same region `r` and modality `m`** (respecting `#:opaque` / `#:priv` encapsulation; omitted sub-references drop trivially since `Ref` has lower obligation $l_0$).
 
 ### Type Annotations (`:`), Lambdas, and Contextual Application Typing
 
@@ -433,16 +426,16 @@ Evaluates to `Bot` and terminates execution immediately (stopping the isolated m
 ### 1. Borrowing Primitives (`.&`, `.&!`, `.*`, `&*`, `ref:proj`, `ref:dyn`)
 
 Creating a reference from an existing binding or place path `(. target field ...)` is always explicit:
-- `(.& [#:reg r] val)` (alias `(& [#:reg r] val)`): Shared read-only borrow (`view`) in region `r` (defaulting to `(min-reg)`). Generates `(Ref r any T)`. The source variable's permission is suspended to `deg` $(l_1, u_\varepsilon)$ or scaled by `bor` $(l_0, u_\varepsilon)$.
-- `(.&! [#:reg r] val)` (alias `(&! [#:reg r] val)`): Exclusive mutable borrow (`lease`) in region `r` (defaulting to `(min-reg)`). Generates `(Ref r aff T)`. The source variable's permission is suspended to `dep` $(l_1, u_0)$.
+- `(.& [#:reg r] val)` (alias `(& [#:reg r] val)`): Shared read-only borrow (`view`) in region `r` (defaulting to `(min-reg)`). Generates `(Ref r any T)`. Attaches a `.shared` borrow tag in region `r` to the source binding (freezing by-value moves and `.excl` borrows while still permitting further `.shared` borrows).
+- `(.&! [#:reg r] val)` (alias `(&! [#:reg r] val)`): Exclusive mutable borrow (`lease`) in region `r` (defaulting to `(min-reg)`). Generates `(Ref r aff T)`. Attaches an `.excl` borrow tag in region `r` to the source binding (freezing all access and further borrows until region `r` exits).
 - `(ref:proj ref field)`: Consumes/narrows an existing `(Ref r m Struct)` to `(Ref r m Field)` while **preserving its outer region `r` and modality `m`** (unlike `(.& ...)` / `(.&! ...)`, which allocate a fresh borrow in `(min-reg)` unless `#:reg r` is specified).
 - `(ref:dyn [SigExpr] ref-expr)`: Casts `(Ref r m ConcreteAlg)` to `(Ref r m (dyn Sig))` while preserving `r` and `m`.
 - `(.* ref)` (alias `(get ref)`): Privileged dereference.
 - `(&* val)`: Syntactic reborrow coercion. Narrows region lifetime ($r_{\text{dst}} \le_F r_{\text{src}}$) and/or freezes mutability (`aff` to `any`), traversing trivially-expandable composite structures fieldwise.
-- **Borrow Region, Tail-Call Cutoff & Early Region Cut (`end-reg`)**: `(.& val)` and `(.&! val)` create references (always lower bound $l_0$, leaving cleanup obligations on the host value) scoped at the type level to `(min-reg)`—the innermost enclosing `let` or local borrow frame—unless a wider enclosing region is supplied explicitly via `#:reg r`. For **tail calls**, argument-evaluation and local borrow regions terminate *after evaluating the call's arguments and before performing the tail jump*, freeing those local frames early and rejecting any escape into the evaluated arguments. Borrow restoration obeys one uniform lexical mechanism across both shared (`any`/`bor`) and exclusive (`aff`) borrows:
-  1. **Natural `let`-Region Exit**: Borrows scoped to `(min-reg)` restore their host binding automatically upon exiting the enclosing `let` or local borrow region. Explicit outer `#:reg r` borrows additionally require $r \le_F \text{reg\_def}(x)$ (ensuring the borrowed binding outlives `r`) and keep $x$ suspended for the remainder of target region `r`.
-  2. **Explicit Early Region Cut (`(end-reg r expr+)`)**: Wrapping the remainder of a scope in `(end-reg r expr+)` terminates all local regions $\le_F r$ (such as `(min-reg)` or `(reg-of anchor)`) uniformly across both shared (`any`/`bor`) and exclusive (`aff`) loans: inside `expr+`, outer host bindings restore their permissions immediately while all aliases, packed ADTs, closures, tags, and continuations referencing any cut region are statically disabled. After a non-divergent `end-reg` branch reaches a merge point, any subsequent use of bindings whose types still mention the severed region(s) is statically rejected.
-  3. **Immobility & Suspended Protocol Frames**: While a binding is deprived ($\text{upper}(m) \le_U u_\varepsilon$), by-value `lin` moves are statically rejected. Protocol frames suspended across `call/alg` / `#:effect` points likewise deprive internal places ($u = 0$), while explicit self-referential structures are isolated via `manual-proof` constructors and safe `lease` scopes.
+- **Borrow Region, Tail-Call Cutoff & Early Region Cut (`end-reg`)**: `(.& val)` and `(.&! val)` create references (always lower bound $l_0$, leaving cleanup obligations on the host value) scoped at the type level to `(min-reg)`—the innermost enclosing `let` or local borrow frame—unless a wider enclosing region is supplied explicitly via `#:reg r`. For **tail calls**, argument-evaluation and local borrow regions terminate *after evaluating the call's arguments and before performing the tail jump*, freeing those local frames early and rejecting any escape into the evaluated arguments. Borrow restoration obeys one uniform lexical mechanism across both shared (`any`) and exclusive (`aff`) borrows:
+  1. **Natural `let`-Region Exit**: Borrows scoped to `(min-reg)` pop their borrow tags automatically upon exiting the enclosing `let` or local borrow region. Explicit outer `#:reg r` borrows additionally require $r \le_F \text{reg\_def}(x)$ (ensuring the borrowed binding outlives `r`) and keep the borrow tag active for the remainder of target region `r`.
+  2. **Explicit Early Region Cut (`(end-reg r expr+)`)**: Wrapping the remainder of a scope in `(end-reg r expr+)` terminates all local regions $\le_F r$ (such as `(min-reg)` or `(reg-of anchor)`) uniformly across both shared (`any`) and exclusive (`aff`) loans: inside `expr+`, outer host bindings pop their borrow tags immediately while all aliases, packed ADTs, closures, tags, and continuations referencing any cut region are statically disabled. After a non-divergent `end-reg` branch reaches a merge point, any subsequent use of bindings whose types still mention the severed region(s) is statically rejected.
+  3. **Immobility & Suspended Protocol Frames**: While a binding carries any active borrow tag, by-value moves on the binding are statically rejected. Protocol frames suspended across `call/alg` / `#:effect` points likewise freeze internal places, while explicit self-referential structures are isolated via `manual-proof` constructors and safe `lease` scopes.
 
 ### 2. Core Reference Operations (`get`, `replace`) & `manual-proof`
 
@@ -775,7 +768,7 @@ SharingEq       ::= "(" AssociatedType TypeExpr ")"
 RegionBound     ::= "<=" RegionExpr
 ModalConstraint ::= "(" "Modal" ModalBound+ ")"
 ModalBound      ::= ("<=" | ">=") ModalExpr
-ModalExpr       ::= "zero" | "bor" | "aff" | "any" | "dep" | "deg" | "lin" | "rel"
+ModalExpr       ::= "zero" | "aff" | "any" | "dep" | "lin" | "rel"
                   | "(" ("0" | "1") ("0" | "eps" | "1" | "omega") ")"
 RegionExpr      ::= RegionVar
                   | "(" "global-reg" ")"

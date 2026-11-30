@@ -19,28 +19,28 @@
     [(mk-lease) #:ret (Ref (global-reg) aff T)]
     [(commit) #:ret Unit]))
 
-(define (intvec-items [v IntVec]) (Vec Int)
+(define [(intvec-items [v IntVec]) (Vec Int)]
   (. v items))
 
-(define #:pub (intvec-new) IntVec
+(define #:pub [(intvec-new) IntVec]
   (IntVec (vec-new)))
 
-(define #:pub (intvec-len [v IntVec]) Int
+(define #:pub [(intvec-len [v IntVec]) Int]
   (vec-len (intvec-items v)))
 
-(define #:pub (intvec-push! [v IntVec] [x Int]) Unit
+(define #:pub [(intvec-push! [v IntVec] [x Int]) Unit]
   (vec-push! (intvec-items v) x))
 
-(define #:pub (intvec-in-bounds? [v IntVec] [i Int]) Bool
+(define #:pub [(intvec-in-bounds? [v IntVec] [i Int]) Bool]
   (and (>= i 0) (< i (intvec-len v))))
 
-(define #:pub (intvec-get [v IntVec] [i Int]) (Option Int)
+(define #:pub [(intvec-get [v IntVec] [i Int]) (Option Int)]
   (if (intvec-in-bounds? v i)
       (let (([x Int] (vec-at (intvec-items v) i)))
         (Some x))
       (None)))
 
-(define #:pub (intvec-set! [v IntVec] [i Int] [x Int]) Bool
+(define #:pub [(intvec-set! [v IntVec] [i Int] [x Int]) Bool]
   (if (intvec-in-bounds? v i)
       (begin
         (vec-set! (intvec-items v) i x)
@@ -49,7 +49,7 @@
 
 ;;; A bounds-checked lens write: stage the current element, `transit!` the new
 ;;; value, and let the algebra's `commit` edge store it back into the vector.
-(define #:pub (intvec-lease-set! [v IntVec] [i Int] [x Int]) Bool
+(define #:pub [(intvec-lease-set! [v IntVec] [i Int] [x Int]) Bool]
   (if (intvec-in-bounds? v i)
       (let (([cur Int] (vec-at (intvec-items v) i)))
         (let (([staged (Ref (global-reg) aff Int)] (.&! cur)))

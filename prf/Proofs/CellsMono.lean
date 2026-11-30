@@ -12,8 +12,7 @@ inductions consume (`stCellsLe_freed`, `stCellsLe_active`).
 -/
 import Runtime
 
-namespace Irinquia
-namespace Proofs
+namespace Irinquia.Proofs
 
 /-! ## 1. Reflexivity -/
 
@@ -214,6 +213,4 @@ theorem stCellsLe_appendCell (ST : StoreTy) (r : Nat) (ty : RTy) :
           rw [show storeTyAppendCell ST r ty = ST.set r (RegTy.active (tys ++ [ty])) from by
             simp only [storeTyAppendCell, hlt]]
           simp only [List.length_set]
-
-end Proofs
-end Irinquia
+end Irinquia.Proofs

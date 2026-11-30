@@ -35,15 +35,15 @@
   [(irq_system [command String]) Int]
   [(irq_getenv [name String]) String])
 
-(define (usage) Int
+(define [(usage) Int]
   (begin
     (println "usage: selfhost <source.irq> [--tokens|--parse|--roundtrip|--emit-llvm|--emit-obj|--build|--check|--passes] [-o <out>]")
     (exit 2)))
 
-(define (pick [i Int]) String
+(define [(pick [i Int]) String]
   (if (< i (argc)) (argv i) ""))
 
-(define (find-output-path) String
+(define [(find-output-path) String]
   (let loop (([i Int] 2))
     (if (>= (+ i 1) (argc))
         ""
@@ -51,13 +51,13 @@
             (argv (+ i 1))
             (loop (+ i 1))))))
 
-(define (path-dir [path String]) String
+(define [(path-dir [path String]) String]
   (let loop (([i Int] (- (str-len path) 1)))
     (if (< i 0)
         ""
         (if (= (str-at path i) 47) (str-sub path 0 i) (loop (- i 1))))))
 
-(define (path-join [dir String] [name String]) String
+(define [(path-join [dir String] [name String]) String]
   (if (= (str-len dir) 0)
       (str-concat name ".irq")
       (str-concat dir (str-concat "/" (str-concat name ".irq")))))
@@ -66,7 +66,7 @@
 ;;; Module loading: `(import name)` splices `name.irq` from the source directory
 ;;; ---------------------------------------------------------------------------
 
-(define (is-import [a Arena] [node Int]) Int
+(define [(is-import [a Arena] [node Int]) Int]
   (if (= (node-kind a node) KIND-LIST)
       (let (([head Int] (node-head a node)))
         (if (< head 0)
@@ -74,11 +74,11 @@
             (if (str= (node-text a head) "import") 1 0)))
       0))
 
-(define (import-name [a Arena] [node Int]) String
+(define [(import-name [a Arena] [node Int]) String]
   (let (([head Int] (node-head a node)))
     (if (< head 0) "" (node-text a (node-next a head)))))
 
-(define (seen? [seen (Vec String)] [path String]) Int
+(define [(seen? [seen (Vec String)] [path String]) Int]
   (let loop (([i Int] 0))
     (if (>= i (vec-len seen))
         0
@@ -87,7 +87,7 @@
 ;;; The base name of a source file (`demo:box` -> `demo:box`, `dir/util.irq` ->
 ;;; `util`): the name a leaf unit is known by and the name `(import ...)`
 ;;; matches against.
-(define (path-base [path String]) String
+(define [(path-base [path String]) String]
   (let (([n Int] (str-len path)))
     (let (([start Int] (let loop (([i Int] (- n 1)))
                         (if (< i 0) 0 (if (= (str-at path i) 47) (+ i 1) (loop (- i 1)))))))
@@ -97,19 +97,19 @@
         (str-sub path start (- stop start))))))
 
 ;;; Register a new leaf unit for `path` and return its id.
-(define (unit-add [a Arena] [path String]) Int
+(define [(unit-add [a Arena] [path String]) Int]
   (begin
     (vec-push! (ar-unames a) (add-node a 0 (path-base path) 0))
     (- (vec-len (ar-unames a)) 1)))
 
 ;;; Tag every root parsed from unit `uid` (the range that file contributed).
-(define (unit-fill [a Arena] [uid Int] [from Int] [to Int]) Int
+(define [(unit-fill [a Arena] [uid Int] [from Int] [to Int]) Int]
   (let loop (([i Int] from))
     (if (>= i to)
         0
         (begin (vec-push! (ar-units a) uid) (loop (+ i 1))))))
 
-(define (load-file [a Arena] [path String] [seen (Vec String)]) Int
+(define [(load-file [a Arena] [path String] [seen (Vec String)]) Int]
   (if (= (seen? seen path) 1)
       0
       (begin
@@ -135,7 +135,7 @@
                               (loop (+ i 1))))))))))))))
 
 ;;; One file, no imports (for the parse/token modes).
-(define (file-arena [path String]) Arena
+(define [(file-arena [path String]) Arena]
   (let (([a Arena] (new-arena)))
     (let (([src String] (read-file path)))
       (begin
@@ -148,7 +148,7 @@
         a))))
 
 ;;; A whole program: the file plus every transitively imported module.
-(define (module-arena [path String]) Arena
+(define [(module-arena [path String]) Arena]
   (let (([a Arena] (new-arena)))
     (begin
       (load-file a path (vec-new))
@@ -161,7 +161,7 @@
 ;;; Elaborate `<path>` (transitive imports included) and print one
 ;;; `selfhost: <path>: error: <form>: <message>` line per type diagnostic.
 ;;; Returns the diagnostic count: `0` means the module is well-typed.
-(define (report-elab [path String] [p Prog]) Int
+(define [(report-elab [path String] [p Prog]) Int]
   (let (([a Arena] (. p arena))
       ([d Diags] (. p diags)))
     (let loop (([i Int] 0))
@@ -178,7 +178,7 @@
 ;;; Run the nanopass pipeline and lower to the CG IR.  The local-control checks
 ;;; (`pass-join-wf`, `pass-tail-check`) append their own diagnostics, so a module
 ;;; that breaks join well-formedness aborts here instead of emitting IR.
-(define (lower-program-from [path String] [p Prog]) Cg
+(define [(lower-program-from [path String] [p Prog]) Cg]
   (begin
     (passes-run p)
     (if (> (report-elab path p) 0) (exit 1) 0)
@@ -188,7 +188,7 @@
 ;;; Reporting modes
 ;;; ---------------------------------------------------------------------------
 
-(define (report-tokens [path String]) Int
+(define [(report-tokens [path String]) Int]
   (let (([src String] (read-file path)))
     (if (= 0 (str-len src))
         (begin (println (str-concat "selfhost: cannot read " path)) (exit 1))
@@ -204,14 +204,14 @@
                                                                            (int->str (tok-stop toks i)))))))
                   (loop (+ i 1)))))))))
 
-(define (report-parse [path String]) Int
+(define [(report-parse [path String]) Int]
   (let (([a Arena] (file-arena path)))
     (begin
       (print (print-arena a))
       (println "")
       0)))
 
-(define (report-roundtrip [path String]) Int
+(define [(report-roundtrip [path String]) Int]
   (let (([a Arena] (file-arena path)))
     (let (([first String] (print-arena a)))
       (let (([toks2 Toks] (tokenize first))
@@ -223,7 +223,7 @@
                 (begin (println (str-concat "roundtrip ok: " (int->str (arena-size a)))) 0)
                 (begin (println "roundtrip MISMATCH") (exit 1)))))))))
 
-(define (report-emit-llvm [path String] [out-path String]) Int
+(define [(report-emit-llvm [path String] [out-path String]) Int]
   (let (([p Prog] (elab-check (module-arena path))))
     (if (> (report-elab path p) 0)
       (exit 1)
@@ -236,7 +236,7 @@
               0
               (begin (println (str-concat "selfhost: cannot write " out-path)) (exit 1)))))))))
 
-(define (report-emit-obj [path String] [out-path String]) Int
+(define [(report-emit-obj [path String] [out-path String]) Int]
   (if (= (str-len out-path) 0)
     (begin (println "selfhost: --emit-obj requires -o <out.o>") (exit 2))
     (let (([p Prog] (elab-check (module-arena path))))
@@ -248,7 +248,7 @@
 
 ;;; `cc -o <exe> <obj> <runtime.o> <extra>`; the runtime object and any extra
 ;;; link flags come from the environment so this file needs no build knowledge.
-(define (build-command [obj String] [out String]) String
+(define [(build-command [obj String] [out String]) String]
   (manual-proof (let (([rt String] (irq_getenv "IRQ_RUNTIME_O")))
     (let (([extra String] (irq_getenv "IRQ_LD_EXTRA")))
       (if (= 0 (str-len rt))
@@ -263,7 +263,7 @@
                                                                                     ""
                                                                                     (str-concat " " extra)))))))))))))
 
-(define (report-build [path String] [out String]) Int
+(define [(report-build [path String] [out String]) Int]
   (manual-proof (if (= 0 (str-len out))
     (begin (println "selfhost: --build requires -o <exe>") (exit 2))
     (let (([obj String] (str-concat out ".o")))
@@ -289,7 +289,7 @@
 ;;; read-only nanopass groups (the substructural checks of `docs/compiler.md`
 ;;; §5 and the local-control checks) run here too, so `--check` reports usage,
 ;;; borrow, region, drop and protocol violations without lowering anything.
-(define (report-check [path String]) Int
+(define [(report-check [path String]) Int]
   (let (([p Prog] (elab-check (module-arena path))))
     (begin
       (if (= (diag-count-of (. p diags)) 0)
@@ -303,7 +303,7 @@
 ;;; `--passes` reports the fusion ratio of the nanopass pipeline: how many
 ;;; single-concern passes are registered, how many barriers split them, and how
 ;;; many Core tree walks the fuser actually needs for them.
-(define (report-passes [path String]) Int
+(define [(report-passes [path String]) Int]
   (let (([p Prog] (elab-check (module-arena path))))
     (let (([f Fuser] (passes-register p)))
     (let (([n Int] (fu-count f 0))
@@ -323,7 +323,7 @@
         (fu-report f p)
         0)))))
 
-(define (run [path String] [mode String] [out-path String]) Int
+(define [(run [path String] [mode String] [out-path String]) Int]
   (cond
     ((str= mode "--tokens") (report-tokens path))
     ((str= mode "--parse") (report-parse path))
@@ -336,7 +336,7 @@
 
     (else (report-parse path))))
 
-(define (main) Int
+(define [(main) Int]
   (if (< (argc) 2)
       (usage)
       (run (argv 1) (pick 2) (find-output-path))))

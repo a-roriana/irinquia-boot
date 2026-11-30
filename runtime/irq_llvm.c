@@ -268,6 +268,23 @@ int64_t irq_llvm_call(int64_t b, int64_t fnty, int64_t fn) {
   return wrap_ptr(call);
 }
 
+/* Mark `value` as the tail of a call: the caller's frame is dismantled and the
+ * callee is entered with a jump, so unbounded self- and mutual recursion in
+ * tail position runs in constant stack.
+ *
+ * The Irinquia side only ever hands over a value it knows is a call in tail
+ * position (the value a block's `ret` returns, or the last call before a
+ * `ret void`), and only from a function that owns no `_setjmp` context and no
+ * continuation-context record (`selfhost/emit_llvm.irq`), so no live
+ * `jmp_buf` and no frame the runtime can jump back into is destroyed by the
+ * jump.  Anything else is returned untouched. */
+int64_t irq_llvm_tail(int64_t value) {
+  LLVMValueRef v = (LLVMValueRef)unwrap(value);
+  if (v && LLVMIsAInstruction(v) && LLVMGetInstructionOpcode(v) == LLVMCall)
+    LLVMSetTailCall(v, 1);
+  return value;
+}
+
 int64_t irq_llvm_phi(int64_t b, int64_t ty) {
   return wrap_ptr(
       LLVMBuildPhi((LLVMBuilderRef)unwrap(b), (LLVMTypeRef)unwrap(ty), "phi"));

@@ -1,8 +1,8 @@
 (define-type Pair (Pair [left Int] [right Int]))
 
-(define (pair-sum [p Pair]) Int
+(define [(pair-sum [p Pair]) Int]
   (+ (. p left) (. p right)))
 
-(define (repeat-str [s String] [n Int]) String
+(define [(repeat-str [s String] [n Int]) String]
   (let loop (([i Int] 0) ([acc String] ""))
     (if (= i n) acc (loop (+ i 1) (str-concat acc s)))))

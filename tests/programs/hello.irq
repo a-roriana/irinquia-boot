@@ -1,7 +1,7 @@
-(define (greet [name Int]) String
+(define [(greet [name Int]) String]
   (str-concat "hello, n=" (int->str name)))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (greet 41))
     (println "done")

@@ -114,8 +114,8 @@ Because `(continue k selector args...)` is syntactically distinct from `AppExpr`
 
 Because `wait-mvar` suspends and wakes sub-tasks out of lexical source order:
 - **`Elab` is strictly intuitionistic over `ValueType` and `Row` shapes.**
-- `Elab` leaves region (`r`) and modality (`m`) slots on `Ref` / `fn` / `Cont` as constraint variables/annotations and does **not** mutate substructural usage tuples `(U, K, B, C)` or `dep`/`deg` borrow states during `Elab`.
-- Only after `synthesizeMVars` empties all holes and produces a complete, resolved `Core IR` AST do the deterministic **Core Nanopasses** compute `(U, K, B, C)`, check borrow deprivation, `end-reg` cuts, and `with-alg_0`/`fix` join invariants, solve `(min-reg)` / `<=_F`, and verify explicit cleanup.
+- `Elab` leaves region (`r`) and modality (`m`) slots on `Ref` / `fn` / `Cont` as constraint variables/annotations and does **not** run substructural usage or borrow checking during `Elab`.
+- Only after `synthesizeMVars` empties all holes and produces a complete, resolved `Core IR` AST do the deterministic **Core Nanopasses** perform substructural usage/borrow checking, `end-reg` cuts, `with-alg_0`/`fix` join invariants, `(min-reg)` / `<=_F` solving, and explicit cleanup verification.
 
 ---
 
@@ -139,6 +139,6 @@ Built on `c-absurd` (`v : Bot ==> absurd(v)`) and `tyMod(Bot) = Any` from [forma
 
 Once `Elab` emits complete `Core IR`, the remaining frontend verification and lowering work decomposes into fine-grained single-concern Core nanopasses composed via **pass fusion**:
 
-- **Control-Flow & Substructural Verification**: tail-position & post-`Bot` dead-code checks, linear/affine `(U, K, B, C)` usage/borrow/cut verification (`L` borrow provenance, `end-reg`, `dep`/`deg` deprivation), and modality interval checks.
+- **Control-Flow & Substructural Verification**: tail-position & post-`Bot` dead-code checks, linear/affine leftover-modality & borrow-tag verification (`end-reg` cuts, active loan freezing), and modality interval checks.
 - **Regions, Cleanup & Coercions**: `(min-reg)` / $\rho_{\text{call}}$ / $\le_F$ verification (`StrengthenTy`, `CapturesWf`), `std:Drop` and `(&* ...)` insertion, and field copyability checks.
 - **Lowering & Erasure**: downward `#:return` escape lowering, protocol automaton lowering (`#:flat` / `#:hybrid` / `#:stacklet`), modality/region erasure (`lowerTy`, `lowerCtx`), and translation to [src/ir.rs](../src/ir.rs).

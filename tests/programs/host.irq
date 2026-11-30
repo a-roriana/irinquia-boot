@@ -7,10 +7,10 @@
       (println (str-concat "audit: " what))
       (continue k (str-len what)))))
 
-(define (checked [s String]) Int
+(define [(checked [s String]) Int]
   (call/alg (audit s) ((k len) (+ len 1))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let (([xs (Vec Int)] (vec-new)))
       (begin

@@ -158,10 +158,10 @@ fn runs_keyword_arguments_vectors_and_file_io_across_modules() {
 #[test]
 fn runs_multi_binding_let_with_block_opening_initializers() {
     let source = r#"
-        (define (pick [c Bool] [x String] [y String]) String
+        (define [(pick [c Bool] [x String] [y String]) String]
           (if c x y))
 
-        (define (main) Int
+        (define [(main) Int]
           (let (([a String] (if #t "AA" "XX"))
                 ([b String] (if #t "BB" "YY")))
             (print a) (print "|") (println b))

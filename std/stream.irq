@@ -16,7 +16,7 @@
     [(advance) #:ret Int]))
 
 ;;; Skip ASCII blanks and return the first non-blank offset.
-(define #:pub (bs-skip-ws [src String] [from Int]) Int
+(define #:pub [(bs-skip-ws [src String] [from Int]) Int]
   (with-alg (((alg (ByteStream)
                 (node ready
                   ((peek #:cont k) (continue k (str-at src pos)))
@@ -31,7 +31,7 @@
 
 ;;; Does the source spell `word` exactly at `from`?  Lookahead only: the cursor
 ;;; stops at the first mismatch, and the caller keeps `from` for backtracking.
-(define #:pub (bs-match [src String] [from Int] [word String]) Bool
+(define #:pub [(bs-match [src String] [from Int] [word String]) Bool]
   (with-alg (((alg (ByteStream)
                 (node ready
                   ((peek #:cont k) (continue k (str-at src pos)))
@@ -48,7 +48,7 @@
 
 ;;; The end of the run of ASCII digits starting at `from` (which may be `from`
 ;;; itself).  Peek first, advance only on a digit, and never allocate.
-(define #:pub (bs-scan-digits [src String] [from Int]) Int
+(define #:pub [(bs-scan-digits [src String] [from Int]) Int]
   (with-alg (((alg (ByteStream)
                 (node ready
                   ((peek #:cont k) (continue k (str-at src pos)))

@@ -44,12 +44,12 @@
   (define #:effect (fail [at Int] #:cont k)
     (Err (- 0 at))))
 
-(define #:forall (T) (or-else [value (Option T)] [fallback T]) T
+(define #:forall (T) [(or-else [value (Option T)] [fallback T]) T]
   (elim value
     ((None) fallback)
     ((Some v) v)))
 
-(define (scan [src String]) (Result Int Int)
+(define [(scan [src String]) (Result Int Int)]
   (with-alg (parse-alg)
     (call/alg Parse #:start (ready src)
       (node (ready [text String])
@@ -57,17 +57,17 @@
       (node (wrapping [size Int])
         (call/alg (wrap size) ((v) (continue k #:fin v)))))))
 
-(define (scan-safe [src String]) (Result Int Int)
+(define [(scan-safe [src String]) (Result Int Int)]
   (elim (scan src)
     ((Ok value) (Ok value))
     ((Err code) (Err code))))
 
-(define (report [r (Result Int Int)]) Int
+(define [(report [r (Result Int Int)]) Int]
   (elim r
     ((Ok value) (begin (println (str-concat "ok " (int->str value))) value))
     ((Err code) (begin (println (str-concat "err " (int->str code))) 0))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (report (scan "hello"))
     (report (scan-safe "x"))

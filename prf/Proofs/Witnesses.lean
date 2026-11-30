@@ -1,3 +1,4 @@
+import WitnessSpec
 import Typing
 import Semantics
 import Runtime
@@ -5,7 +6,11 @@ import Proofs.MainSoundness
 import Proofs.Bridge
 
 /-!
-# Four representative end-to-end witnesses
+# Four representative end-to-end witnesses (derivations)
+
+The concrete programs, stores and machine configurations of the four witnesses are *data*
+living in `WitnessSpec.lean` (part of the trusted computing base).  This module contains
+only their derivations — typing, `BridgeFrag`, `StepStar` and no-trap.
 
 Every witness is a *closed* source program, typed in Layer 2 (`Typing`), erased to Layer 1 and
 run to its final state, so that the Layer-1 no-trap theorem of `Proofs.MainSoundness` (and, for
@@ -28,6 +33,10 @@ the Layer 2 fragment, the bridge of `Proofs.Bridge`) is seen to be non-vacuous.
 
 namespace Irinquia.Proofs
 
+/-! ## Store type of the linear-capability lifecycle -/
+
+
+
 /-! ## 1. Linear capability lifecycle: `let x = allocLin 0 in consumeLin x` -/
 
 /-! ### 11.17 A positive lifecycle witness: `let x = allocLin 0 in consumeLin x`
@@ -41,27 +50,6 @@ is trapped, so the no-trap theorem is non-vacuous about the linear lifecycle.
 
 /-- Store typing of the lifecycle witness: one empty active region. -/
 def lcST : StoreTy := [RegTy.active []]
-
-/-- Store of the lifecycle witness: one empty active region. -/
-def lcS : Store := [RegionState.active []]
-
-/-- The lifecycle program `let x = allocLin 0 in consumeLin x`. -/
-def lcProg : EExpr 0 := .letReg (.allocLin 0) (.consumeLin (.var 0))
-
-/-- The initial machine state of the lifecycle witness. -/
-def lcInit : MachineState := .running lcProg [] lcS []
-
-/-- The store after allocating the capability. -/
-def lcS1 : Store := storeAllocLinear lcS 0
-
-/-- The store after entering the `let` region (the capability is bound). -/
-def lcS2 : Store := lcS1 ++ [RegionState.active []]
-
-/-- The store after consuming the capability. -/
-def lcS3 : Store := storeConsumeLinear lcS2 ⟨0, 0⟩
-
-/-- The final state: the capability is discharged and the region has been left. -/
-def lcFinal : MachineState := .running (.val (.unit : EVal 0)) [] (storeFree lcS3 lcS1.length) []
 
 theorem lc_storeOk : StoreOk lcST lcS :=
   storeOk_append_active (ST := []) (S := []) linStoreOk_nil
@@ -132,6 +120,10 @@ theorem lc_no_trap : ¬ ∃ st', StepStar lcInit st' ∧ st'.isTrapped := by
   rintro ⟨st', hstar, htrap⟩
   exact type_safety_no_trap_lin_cov lc_init_typed hstar htrap
 
+/-! ## Store types of the reference lifecycle -/
+
+
+
 
 /-! ## 2. Mutable reference and fixed point -/
 
@@ -149,27 +141,10 @@ recursive closure `recLam e`.  These sections record inhabited chains of
     capability witness. -/
 def rfST : StoreTy := lcST
 
-/-- Store of the reference witness. -/
-def rfS : Store := lcS
 
-/-- **Mutable-reference program** `let x = refNew #() in get x`: allocate a `l0` cell holding
-    `()` and read it straight back. -/
-def rfProg : EExpr 0 := .letReg (.refNew (.unit : EVal 0)) (.get (.var 0))
-
-/-- The initial state of the reference witness. -/
-def rfInit : MachineState := .running rfProg [] rfS []
-
-/-- The store after the allocation (region `0` holds the fresh cell). -/
-def rfS1 : Store := storeAllocRef rfS 0 .unit
 
 /-- The store typing after the allocation. -/
 def rfST1 : StoreTy := storeTyAppendCell rfST 0 .unit
-
-/-- The store after entering the `let` region (the location is bound). -/
-def rfS2 : Store := rfS1 ++ [RegionState.active []]
-
-/-- The final state of the reference witness: the value was read and the region left. -/
-def rfFinal : MachineState := .running (.val (.unit : EVal 0)) [] (storeFree rfS2 1) []
 
 theorem rf_storeOk : StoreOk rfST rfS :=
   storeOk_append_active (ST := []) (S := []) linStoreOk_nil
@@ -236,12 +211,6 @@ theorem rf_no_trap : ¬ ∃ st', StepStar rfInit st' ∧ st'.isTrapped := by
   rintro ⟨st', hstar, htrap⟩
   exact type_safety_no_trap_lin_cov rf_init_typed hstar htrap
 
-/-- **Recursive fixed-point program** `fix (λx. #())`: one unfolding to `()`. -/
-def fixProg : EExpr 0 := .fix (.lam (.val (.unit : EVal 1)))
-
-/-- The initial state of the fixed-point witness (empty store, bound `0`). -/
-def fixInit : MachineState := .running fixProg [] ([] : Store) []
-
 /-- The fixed point is typable: `rFix` types it at `unit`, the `recOk` type of `rLam`'s
     self-arrow, and `rRecLam` supplies the unfolding value. -/
 theorem fix_typing : RTyping ([] : StoreTy) 0 RCtx.empty fixProg .unit :=
@@ -276,59 +245,49 @@ theorem fix_no_trap :
   rintro ⟨st', hstar, htrap⟩
   exact type_safety_no_trap_lin_cov fix_init_typed hstar htrap
 
+/-! ## Intermediate states of the capture chain -/
 
-/-! ## 3. Single-shot delimited continuation: `capture → promptReturn → letBind → resumeContD → letExit`
 
-The cell below holds the captured slice `let x = #() in x` (a `unit`-context); resuming it
-splices the slice back in front of the current stack and flips the cell's `used` flag, after
-which the spliced slice runs to a final state.  The single-shot bookkeeping is the `used` field
-plus `ContAccounting`, so re-entry into a used cell would be an accounting violation rather than
-a machine trap — here the chain is fully inhabited.
--/
-
-/-- The captured slice: `let x = #() in x`, a `unit`-context. -/
-def ccSlice : List Frame := [.letCont (.val (.var 0))]
 
 /-- Store typing of the capture witness: two empty active regions. -/
 def capST : StoreTy := lcST ++ [RegTy.active []]
 
-/-- Store of the capture witness. -/
-def capS : Store := lcS ++ [RegionState.active []]
 
-/-- The resume body stored below the prompt: `resume x 0 #()`. -/
-def capEResume : EExpr 1 := .resume (.var 0) 0 (.unit : EVal 1)
-
-/-- The capture stack: the canonical slice above prompt `1`, the resume binder below it. -/
-def capF : List Frame := [.letCont (.val (.var 0)), .prompt 1, .letCont capEResume]
-
-/-- The initial configuration, poised at `capture`. -/
-def capInit : MachineState := .running (.capture) capF capS []
-
-/-- The fresh cell allocated by capture. -/
-def capK1 : List ContCell := contAlloc [] ccSlice
 
 /-- The stack below the prompt after capture. -/
 def capRest : List Frame := [.prompt 1, .letCont capEResume]
 
+
+
 /-- After `captureOk`: the handle `cont_D 0` is returned and the cell is allocated. -/
 def capS1 : MachineState := .running (.val (.contD 0)) capRest capS capK1
+
+
 
 /-- After `promptReturn`: region `1` is freed and the handle reaches the resume binder. -/
 def capS2 : MachineState :=
   .running (.val (.contD 0)) [.letCont capEResume] (storeFree capS 1) capK1
 
+
+
 /-- The resume program substituted for the bound handle. -/
 def capResumeProg : EExpr 0 := .resume (.contD 0) 0 (.unit : EVal 0)
+
+
 
 /-- After `letBind`: the handle is bound and a fresh let-region is entered. -/
 def capS3 : MachineState :=
   .running capResumeProg [.letMark (storeFree capS 1).length]
     ((storeFree capS 1) ++ [RegionState.active []]) capK1
 
+
+
 /-- After `resumeContD`: the captured slice is spliced back and the cell is marked used. -/
 def capS4 : MachineState :=
   .running (.val (.unit : EVal 0)) (ccSlice ++ [.letMark (storeFree capS 1).length])
     ((storeFree capS 1) ++ [RegionState.active []]) (contMarkUsed capK1 0)
+
+
 
 /-- After the spliced `let` is bound: two pending let-regions. -/
 def capS5 : MachineState :=
@@ -338,18 +297,13 @@ def capS5 : MachineState :=
     (((storeFree capS 1) ++ [RegionState.active []]) ++ [RegionState.active []])
     (contMarkUsed capK1 0)
 
+
+
 /-- After leaving the inner spliced let-region. -/
 def capS6 : MachineState :=
   .running (.val (.unit : EVal 0)) [.letMark (storeFree capS 1).length]
     (storeFree (((storeFree capS 1) ++ [RegionState.active []]) ++ [RegionState.active []])
       (((storeFree capS 1) ++ [RegionState.active []]).length))
-    (contMarkUsed capK1 0)
-
-/-- The final state after leaving both let-regions. -/
-def capFinal : MachineState :=
-  .running (.val (.unit : EVal 0)) []
-    (storeFree (storeFree (((storeFree capS 1) ++ [RegionState.active []]) ++ [RegionState.active []])
-      (((storeFree capS 1) ++ [RegionState.active []]).length)) ((storeFree capS 1).length))
     (contMarkUsed capK1 0)
 
 theorem cap_storeOk : StoreOk capST capS :=
@@ -459,66 +413,6 @@ theorem cap_no_trap : ¬ ∃ st', StepStar capInit st' ∧ st'.isTrapped := by
   exact type_safety_no_trap_lin_cov cap_init_typed hstar htrap
 
 theorem cap_cell_used : (contMarkUsed capK1 0)[0]? = some ⟨true, ccSlice⟩ := rfl
-
-
-/-! ## 4. The unified Layer 2 fragment: closure, application, active algebra, references, `roll`/`unroll`
-
-One closed program exercising every construct that the unified bridge adds:
-
-```
-let f = (λu. u) in                                -- closure + application (`vLam` / `tApp`)
-withAlgAct (algAct .topReg aff 0 unit 0) in
-  let x = refNew #() in                           -- mutable-reference allocation (`tNew`)
-  let c = f #() in                                -- application of the closure
-  let b = unroll (roll c) (w => w) in             -- iso-recursive `roll`/`unroll` round trip
-  replace x b                                     -- write through the reference (`tReplace`)
-```
--/
-
-/-- A one-state, action-free protocol schema: the witness only needs `Δ.protos g = some proto`. -/
-def wProto : ProtoSchema (Ty 0 0) where
-  nP := 1
-  nD := 1
-  q0 := 0
-  nActP := fun _ => 0
-  nActD := fun _ => 0
-  deltaP := fun _ k => nomatch k
-  deltaD := fun _ k => nomatch k
-  obligP := fun _ => .droppable
-  obligD := fun _ => .droppable
-  payloadP := fun _ k => nomatch k
-  payloadD := fun _ k => nomatch k
-  exitTy := fun _ k => nomatch k
-  isResuming := fun _ => false
-  onCycle := fun _ => false
-
-/-- The type environment of the witness: every protocol id denotes `wProto`. -/
-def wEnv : TyEnv 0 := { TyEnv.empty with protos := fun _ => some wProto }
-
-/-! ## 9. A unified Layer 2 witness: `withAlgAct` + closure/application + `roll`/`unroll` +
-`refNew`/`replace`
-
-One closed program exercising every construct the unified fragment adds on top of the
-reference lifecycle of witness 2:
-
-```
-let f = (λu. u) in                                -- closure + application (`vLam` / `tApp`)
-withAlgAct (algAct .topReg aff 0 unit 0) in
-  let x = refNew #() in                           -- mutable-reference allocation (`tNew`)
-  let c = f #() in                                -- application of the closure
-  let b = unroll (roll c) (w => w) in             -- iso-recursive `roll`/`unroll` round trip
-  replace x b                                     -- write through the reference (`tReplace`)
-```
--/
-
-/-- The witness program. -/
-def xProg : Expr 0 0 0 :=
-  .letIn (.val (.lam .topReg Modality.any (.unit : Ty 0 0) (.val (.var 0))))
-    (.withAlgAct .topReg (.algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
-      (.letIn (.refNew .topReg (.unit : Val 0 2 2))
-        (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-          (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
-            (.replace (.var 2) (.var 0))))))
 
 /-- The usage of a body transported back across its binder: `shiftUsage (popVar Ω)`. -/
 def Usage.scope {d n : Nat} (Ω : Usage (d + 1) (n + 1)) : Usage d n :=
@@ -691,11 +585,11 @@ def xProgDeriv : Typing wEnv Ctx.empty xProg (.unit : Ty 0 0) xU0 := by
 
 
 /-- The closure body `#()` erases to a covered, handle-free term. -/
-theorem xLam_body_cover : ∀ S : Store, Proofs.CoverAll S (erase (.val (.var 0) : Expr 0 0 1)) := by
+theorem xLam_body_cover : ∀ S : Store, CoverAll S (erase (.val (.var 0) : Expr 0 0 1)) := by
   intro S
   exact trivial
 
-theorem xLam_body_cont : ∀ k : ContId, Proofs.contOcc k (erase (.val (.var 0) : Expr 0 0 1)) = 0 := by
+theorem xLam_body_cont : ∀ k : ContId, contOcc k (erase (.val (.var 0) : Expr 0 0 1)) = 0 := by
   intro k
   rfl
 
@@ -761,29 +655,10 @@ theorem xProg_no_trap :
   rintro ⟨st', hstar, htrap⟩
   exact type_safety_no_trap_lin_cov xProg_init_typed hstar htrap
 
-/-! ### 9.1 The run: `letPush`/`letBind` → `withAlgActEnter` → `refNewOk` → `appBeta` →
-`unrollRoll` → `replaceOk` → region exits → `promptReturn` -/
-
-def yS1 : Store := Proofs.srcS ++ [RegionState.active []]
-def yS2 : Store := yS1 ++ [RegionState.active []]
-def yS3 : Store := storeAllocRef yS2 0 (.unit : EVal 0)
-def yS4 : Store := yS3 ++ [RegionState.active []]
-def yS5 : Store := yS4 ++ [RegionState.active []]
-def yS6 : Store := yS5 ++ [RegionState.active []]
-def yS7 : Store := storeUpdate yS6 ⟨0, 0⟩ (.unit : EVal 0)
-def yS8 : Store := storeFree yS7 yS5.length
-def yS9 : Store := storeFree yS8 yS4.length
-def yS10 : Store := storeFree yS9 yS3.length
-def yS11 : Store := storeFree yS10 yS1.length
-def yS12 : Store := storeFree yS11 Proofs.srcS.length
-
-/-- The final state of the unified witness run. -/
-def yFinal : MachineState := .running (.val (.unit : EVal 0)) [] yS12 []
-
 /-- **The unified witness runs to its final state**: closure binding, prompt entry, allocation,
 application β, the `roll`/`unroll` round trip, the write, three region exits, the prompt return
 and the closure's region exit. -/
-theorem xProg_star : StepStar (.running (erase xProg) [] Proofs.srcS []) yFinal := by
+theorem xProg_star : StepStar (.running (erase xProg) [] srcS []) yFinal := by
   refine StepStar.tail Step.letPush ?_
   refine StepStar.tail Step.letBind ?_
   refine StepStar.tail Step.withAlgActEnter ?_

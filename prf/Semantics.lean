@@ -45,7 +45,7 @@ inductive ETerm : TermSort → Nat → Type where
   | fix         {n : Nat} (v : ETerm .val n) : ETerm .expr n
   | absurd      {n : Nat} (v : ETerm .val n) : ETerm .expr n
   | borReg      {n : Nat} (x : Fin n) (body : ETerm .expr (n + 1)) : ETerm .expr n
-  | refNew      {n : Nat} (v : ETerm .val n) : ETerm .expr n
+  | refNew      {n : Nat} (r : Nat) (v : ETerm .val n) : ETerm .expr n
   | get         {n : Nat} (v : ETerm .val n) : ETerm .expr n
   | replace     {n : Nat} (v1 v2 : ETerm .val n) : ETerm .expr n
   | projRef     {n : Nat} (fst : Bool) (v : ETerm .val n) : ETerm .expr n
@@ -84,7 +84,7 @@ def erase {s : TermSort} {tv d n : Nat} : Term s tv d n → ETerm s n
   | .borrowLocal _ x e     => .borReg x (erase e)
   | .borrowOuter _ _ x e   => .borReg x (erase e)
   | .endReg _ e            => erase e
-  | .refNew _ v            => .refNew (erase v)
+  | .refNew r v            => .refNew (match r with | .topReg => 0 | .local i => i.val + 1) (erase v)
   | .get v                 => .get (erase v)
   | .replace v1 v2         => .replace (erase v1) (erase v2)
   | .reborrow _ _ v        => .val (erase v)
@@ -96,10 +96,6 @@ def erase {s : TermSort} {tv d n : Nat} : Term s tv d n → ETerm s n
   | .withAlgPass _ vAlg e  => .withAlgPass (erase vAlg) (erase e)
   | .withAlgAct _ vAlg e   => .withAlgAct (erase vAlg) (erase e)
   | .resume vK b v         => .resume (erase vK) b (erase v)
-
-/-- Lift a variable renaming under one binder. -/
-def liftRen {n m : Nat} (ρ : Fin n → Fin m) : Fin (n + 1) → Fin (m + 1) :=
-  Fin.cases 0 (fun i => (ρ i).succ)
 
 /-- Parallel variable renaming on erased terms. -/
 def renETerm {s : TermSort} {n m : Nat} (ρ : Fin n → Fin m) : ETerm s n → ETerm s m
@@ -125,7 +121,7 @@ def renETerm {s : TermSort} {n m : Nat} (ρ : Fin n → Fin m) : ETerm s n → E
   | .fix v              => .fix (renETerm ρ v)
   | .absurd v           => .absurd (renETerm ρ v)
   | .borReg x e         => .borReg (ρ x) (renETerm (liftRen ρ) e)
-  | .refNew v           => .refNew (renETerm ρ v)
+  | .refNew r v         => .refNew r (renETerm ρ v)
   | .get v              => .get (renETerm ρ v)
   | .replace v1 v2      => .replace (renETerm ρ v1) (renETerm ρ v2)
   | .projRef fst v      => .projRef fst (renETerm ρ v)
@@ -164,7 +160,7 @@ def subETerm {s : TermSort} {n m : Nat} (σ : Fin n → EVal m) : ETerm s n → 
   | .fix v              => .fix (subETerm σ v)
   | .absurd v           => .absurd (subETerm σ v)
   | .borReg x e         => .letReg (.val (σ x)) (subETerm (liftSub σ) e)
-  | .refNew v           => .refNew (subETerm σ v)
+  | .refNew r v         => .refNew r (subETerm σ v)
   | .get v              => .get (subETerm σ v)
   | .replace v1 v2      => .replace (subETerm σ v1) (subETerm σ v2)
   | .projRef fst v      => .projRef fst (subETerm σ v)
@@ -244,6 +240,12 @@ inductive Frame where
   | letCont (e2 : EExpr 1)
   | letMark (regId : Nat)
   | prompt  (p : PromptId)
+
+/-- Active prompt identifiers on the evaluation stack, innermost first. -/
+def promptFrames : List Frame → List PromptId
+  | []               => []
+  | .prompt p :: F   => p :: promptFrames F
+  | _ :: F           => promptFrames F
 
 /-- Single-shot linear continuation cell `cLin(used?, slice)`. -/
 structure ContCell where
@@ -332,12 +334,17 @@ inductive Step : MachineState → MachineState → Prop where
            (.running (subst0 v e2) (.letMark S.length :: F) (S ++ [.active []]) K)
 
   | letExit {v : EVal 0} {i : Nat} {F S K} :
+      (∀ cells, S[i]? = some (.active cells) → hasUnconsumedLinR cells = false) →
       Step (.running (.val v) (.letMark i :: F) S K)
            (.running (.val v) F (storeFree S i) K)
 
   | appBeta {e : EExpr 1} {v : EVal 0} {F S K} :
       Step (.running (.app (.lam e) v) F S K)
            (.running (subst0 v e) F S K)
+
+  | appRecBeta {e : EExpr 1} {v : EVal 0} {F S K} :
+      Step (.running (.app (.recLam e) v) F S K)
+           (.running (.letReg (subst0 (.recLam e) e) (.app (.var 0) (renETerm Fin.succ v))) F S K)
 
   | splitPair {v1 v2 : EVal 0} {e : EExpr 2} {F S K} :
       Step (.running (.split (.pair v1 v2) e) F S K)
@@ -427,6 +434,7 @@ inductive Step : MachineState → MachineState → Prop where
            (.running (subst0 (.contP S.length) e) (.prompt S.length :: F) (S ++ [.active []]) K)
 
   | promptReturn {v : EVal 0} {p : PromptId} {F S K} :
+      (∀ cells, S[p]? = some (.active cells) → hasUnconsumedLinR cells = false) →
       Step (.running (.val v) (.prompt p :: F) S K)
            (.running (.val v) F (storeFree S p) K)
 
@@ -451,26 +459,24 @@ inductive Step : MachineState → MachineState → Prop where
       Step (.running (.fix (.lam e)) F S K)
            (.running (subst0 (.recLam e) e) F S K)
 
-  /-- Mutable reference allocation: append a fresh droppable (`l0`) cell holding `v` to the
-      active region `0` and yield its location `⟨0, cells.length⟩`.  The erased `refNew`
-      carries no region of its own — regions are erased, and `rtOf` collapses every source
-      region to `0` — so the machine owns a single address space and the rule fixes the
-      target region to `0`; the runtime typing rule `rRefNew` fixes the same region, which is
-      what makes `progress` and step preservation go through. -/
-  | refNewOk {v : EVal 0} {cells : List RCell} {F S K} :
-      S[0]? = some (.active cells) →
-      Step (.running (.refNew v) F S K)
-           (.running (.val (.loc ⟨0, cells.length⟩)) F (storeAllocRef S 0 v) K)
+  /-- Recursive fixed point applied to a recursive closure `recLam e : a → a`:
+      unfold `recLam e` one step in a `letReg` and apply `fix` to its result,
+      mirroring `appRecBeta`. -/
+  | fixRecBeta {e : EExpr 1} {F S K} :
+      Step (.running (.fix (.recLam e)) F S K)
+           (.running (.letReg (subst0 (.recLam e) e) (.fix (.var 0))) F S K)
 
-  /-- Allocation into the region the store has already freed: the dangling-region trap.  The
-      erased machine has a single address space (region `0`, exactly as `rtOf` collapses every
-      source region to `0`), so `refNew` names no region of its own and the rule fixes it to
-      `0`.  A region the store never held is *not* a dangling pointer but an unbound region,
-      which no runtime typing derivation can name (`rRefNew` requires the region in the store
-      typing); the trap rule therefore records the genuinely stale case only. -/
-  | refNewDangled {v : EVal 0} {F S K} :
-      S[0]? = some .freed →
-      Step (.running (.refNew v) F S K) (.trapped .dangled)
+  /-- Mutable reference allocation: append a fresh droppable (`l0`) cell holding `v` to the
+      active region `r` and yield its location `⟨r, cells.length⟩`. -/
+  | refNewOk {r : Nat} {v : EVal 0} {cells : List RCell} {F S K} :
+      S[r]? = some (.active cells) →
+      Step (.running (.refNew r v) F S K)
+           (.running (.val (.loc ⟨r, cells.length⟩)) F (storeAllocRef S r v) K)
+
+  /-- Allocation into a region that is freed or absent: the dangling-region trap. -/
+  | refNewDangled {r : Nat} {v : EVal 0} {F S K} :
+      S[r]? = some .freed ∨ S[r]? = none →
+      Step (.running (.refNew r v) F S K) (.trapped .dangled)
 
   /-- Linear allocation: append a fresh linear cell to the active region `r`. -/
   | allocLinOk {r : Nat} {cells : List RCell} {F S K} :
@@ -478,25 +484,37 @@ inductive Step : MachineState → MachineState → Prop where
       Step (.running (.allocLin r) F S K)
            (.running (.val (.loc ⟨r, cells.length⟩)) F (storeAllocLinear S r) K)
 
-  /-- Allocation into a region that is not active: dangling-region trap. -/
+  /-- Allocation into a region that is freed or absent: dangling-region trap. -/
   | allocLinDangled {r : Nat} {F S K} :
-      S[r]? = none →
+      S[r]? = some .freed ∨ S[r]? = none →
       Step (.running (.allocLin r) F S K) (.trapped .dangled)
 
-  /-- Consuming a linear cell. -/
-  | consumeLinOk {l : Loc} {F S K} :
+  /-- Consuming an active, unconsumed, unlocked linear cell. -/
+  | consumeLinOk {l : Loc} {cells : List RCell} {c : RCell} {F S K} :
+      S[l.regId]? = some (.active cells) →
+      cells[l.cellId]? = some c →
+      c.consumed = false →
+      c.locked = false →
       Step (.running (.consumeLin (.loc l)) F S K)
            (.running (.val (.unit : EVal 0)) F (storeConsumeLinear S l) K)
 
-  /-- Consuming through a dangling location: dangling-region trap. -/
+  /-- Consuming through a dangling location (absent region, freed region, or out-of-bounds cell):
+      dangling-region trap. -/
   | consumeLinDangled {l : Loc} {F S K} :
-      S[l.regId]? = none →
+      (S[l.regId]? = none ∨ S[l.regId]? = some .freed ∨
+        (∃ cells, S[l.regId]? = some (.active cells) ∧ cells[l.cellId]? = none)) →
       Step (.running (.consumeLin (.loc l)) F S K) (.trapped .dangled)
 
   /-- Consuming an already locked cell is a double-use: leak trap. -/
   | consumeLinLeaked {l : Loc} {cells : List RCell} {c : RCell} {F S K} :
       S[l.regId]? = some (.active cells) → cells[l.cellId]? = some c → c.locked = true →
       Step (.running (.consumeLin (.loc l)) F S K) (.trapped .leaked)
+
+  /-- Double-consuming an already-consumed linear cell: reentered trap. -/
+  | consumeLinConsumed {l : Loc} {cells : List RCell} {c : RCell} {F S K} :
+      S[l.regId]? = some (.active cells) → cells[l.cellId]? = some c →
+      c.locked = false → c.consumed = true →
+      Step (.running (.consumeLin (.loc l)) F S K) (.trapped .reentered)
 
 /-- Reflexive-transitive closure of `Step`. -/
 inductive StepStar : MachineState → MachineState → Prop where

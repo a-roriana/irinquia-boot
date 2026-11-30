@@ -41,21 +41,21 @@
     [mv-parent (Vec Int)]
     [mv-ty (Vec Int)]))
 
-(define (new-types) Types
+(define [(new-types) Types]
   (Types (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
-(define (ty-instance [i Int]) Int (+ TY-INST-BASE i))
-(define (ty-mvar [i Int]) Int (+ TY-MVAR-BASE i))
+(define [(ty-instance [i Int]) Int] (+ TY-INST-BASE i))
+(define [(ty-mvar [i Int]) Int] (+ TY-MVAR-BASE i))
 
-(define (ty-is-instance [ty Int]) Int
+(define [(ty-is-instance [ty Int]) Int]
   (if (and (>= ty TY-INST-BASE) (< ty TY-MVAR-BASE)) 1 0))
 
-(define (ty-is-mvar [ty Int]) Int (if (>= ty TY-MVAR-BASE) 1 0))
+(define [(ty-is-mvar [ty Int]) Int] (if (>= ty TY-MVAR-BASE) 1 0))
 
-(define (ty-index [ty Int]) Int (- ty TY-INST-BASE))
+(define [(ty-index [ty Int]) Int] (- ty TY-INST-BASE))
 
 ;;; `kind` is 0 = ADT instance, 1 = fn, 2 = Vec, 3 = Ref.
-(define (ty-new [tt Types] [kind Int] [head Int] [args (Vec Int)]) Int
+(define [(ty-new [tt Types] [kind Int] [head Int] [args (Vec Int)]) Int]
   (let (([first Int] (vec-len (. tt in-args)))
       ([n Int] (vec-len args)))
     (begin
@@ -71,21 +71,21 @@
       (vec-push! (. tt in-n) n)
       (ty-instance (- (vec-len (. tt in-kinds)) 1)))))
 
-(define (ty-kind [tt Types] [ty Int]) Int (vec-at (. tt in-kinds) (ty-index ty)))
-(define (ty-head [tt Types] [ty Int]) Int (vec-at (. tt in-heads) (ty-index ty)))
-(define (ty-arity [tt Types] [ty Int]) Int
+(define [(ty-kind [tt Types] [ty Int]) Int] (vec-at (. tt in-kinds) (ty-index ty)))
+(define [(ty-head [tt Types] [ty Int]) Int] (vec-at (. tt in-heads) (ty-index ty)))
+(define [(ty-arity [tt Types] [ty Int]) Int]
   (vec-at (. tt in-n) (ty-index ty)))
-(define (ty-arg [tt Types] [ty Int] [k Int]) Int
+(define [(ty-arg [tt Types] [ty Int] [k Int]) Int]
   (vec-at (. tt in-args) (+ (vec-at (. tt in-first) (ty-index ty)) k)))
 
 ;;; Metavariables: `mv-ty` holds -1 while unsolved.
-(define (mvar-fresh [tt Types]) Int
+(define [(mvar-fresh [tt Types]) Int]
   (begin
     (vec-push! (. tt mv-parent) (vec-len (. tt mv-parent)))
     (vec-push! (. tt mv-ty) -1)
     (ty-mvar (- (vec-len (. tt mv-parent)) 1))))
 
-(define (mvar-root [tt Types] [mv Int]) Int
+(define [(mvar-root [tt Types] [mv Int]) Int]
   (let (([i Int] (- mv TY-MVAR-BASE))
       ([p Int] (vec-at (. tt mv-parent) (- mv TY-MVAR-BASE))))
     (if (= p i)
@@ -93,20 +93,20 @@
       (let (([r Int] (mvar-root tt (ty-mvar p))))
         (begin (vec-set! (. tt mv-parent) i (- r TY-MVAR-BASE)) r)))))
 
-(define (ty-solved [tt Types] [ty Int]) Int
+(define [(ty-solved [tt Types] [ty Int]) Int]
   (if (= (ty-is-mvar ty) 1)
     (let (([r Int] (mvar-root tt ty)))
       (let (([bound Int] (vec-at (. tt mv-ty) (- r TY-MVAR-BASE))))
         (if (< bound 0) r (ty-solved tt bound))))
     ty))
 
-(define (ty-bind [tt Types] [mv Int] [ty Int]) Int
+(define [(ty-bind [tt Types] [mv Int] [ty Int]) Int]
   (let (([r Int] (mvar-root tt mv)))
     (begin (vec-set! (. tt mv-ty) (- r TY-MVAR-BASE) ty) 0)))
 
 ;;; The codegen-facing shape of a resolved type:
 ;;;   0 Int (i64)  1 Bool (i1)  2 String (ptr)  3 Unit (void)  4 Handle (i64)
-(define (ty-repr [tt Types] [ty Int]) Int
+(define [(ty-repr [tt Types] [ty Int]) Int]
   (let (([t Int] (ty-solved tt ty)))
     (cond
       ((= t TY-UNIT) REPR-VOID)
@@ -138,28 +138,28 @@
     [p-d (Vec Int)]
     [p-ty (Vec Int)]))
 
-(define (new-core) Core
+(define [(new-core) Core]
   (Core (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
-(define (p-op [c Core] [i Int]) Int (vec-at (. c p-op) i))
-(define (p-a [c Core] [i Int]) Int (vec-at (. c p-a) i))
-(define (p-b [c Core] [i Int]) Int (vec-at (. c p-b) i))
-(define (p-c [c Core] [i Int]) Int (vec-at (. c p-c) i))
-(define (p-d [c Core] [i Int]) Int (vec-at (. c p-d) i))
-(define (p-ty [c Core] [i Int]) Int (vec-at (. c p-ty) i))
+(define [(p-op [c Core] [i Int]) Int] (vec-at (. c p-op) i))
+(define [(p-a [c Core] [i Int]) Int] (vec-at (. c p-a) i))
+(define [(p-b [c Core] [i Int]) Int] (vec-at (. c p-b) i))
+(define [(p-c [c Core] [i Int]) Int] (vec-at (. c p-c) i))
+(define [(p-d [c Core] [i Int]) Int] (vec-at (. c p-d) i))
+(define [(p-ty [c Core] [i Int]) Int] (vec-at (. c p-ty) i))
 
-(define (p-set-a [c Core] [i Int] [v Int]) Int
+(define [(p-set-a [c Core] [i Int] [v Int]) Int]
   (begin (vec-set! (. c p-a) i v) 0))
-(define (p-set-b [c Core] [i Int] [v Int]) Int
+(define [(p-set-b [c Core] [i Int] [v Int]) Int]
   (begin (vec-set! (. c p-b) i v) 0))
-(define (p-set-c [c Core] [i Int] [v Int]) Int
+(define [(p-set-c [c Core] [i Int] [v Int]) Int]
   (begin (vec-set! (. c p-c) i v) 0))
-(define (p-set-d [c Core] [i Int] [v Int]) Int
+(define [(p-set-d [c Core] [i Int] [v Int]) Int]
   (begin (vec-set! (. c p-d) i v) 0))
-(define (p-set-ty [c Core] [i Int] [v Int]) Int
+(define [(p-set-ty [c Core] [i Int] [v Int]) Int]
   (begin (vec-set! (. c p-ty) i v) 0))
 
-(define (mk [c Core] [op Int] [a Int] [b Int] [cc Int] [d Int] [ty Int]) Int
+(define [(mk [c Core] [op Int] [a Int] [b Int] [cc Int] [d Int] [ty Int]) Int]
   (begin
     (vec-push! (. c p-op) op)
     (vec-push! (. c p-a) a)
@@ -253,7 +253,7 @@
     [gv-kinds (Vec Int)]      ; 0 global, 1 constructor, 2 algebra
     [gv-ids (Vec Int)]))
 
-(define (new-globals) Globals
+(define [(new-globals) Globals]
   (Globals
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
@@ -275,7 +275,7 @@
     [dg-at (Vec Int)]
     [dg-msgs (Vec Int)]))
 
-(define (new-diags) Diags
+(define [(new-diags) Diags]
   (let (([at (Vec Int)] (vec-new)))
     (let (([msgs (Vec Int)] (vec-new)))
       (Diags at msgs))))
@@ -345,7 +345,7 @@
     [p-mp-sig (Vec Int)]
     [p-mp-sig-once (Vec Int)])) ; single slot (len 1): the facts were reported
 
-(define (new-prog [arena Arena]) Prog
+(define [(new-prog [arena Arena]) Prog]
   (let (([v0 (Vec Int)] (vec-new))
         ([v1 (Vec Int)] (vec-new))
         ([v2 (Vec Int)] (vec-new))
@@ -392,13 +392,13 @@
             ;; `register-alg` / `elab-alg-value` records one
             (vec-new) (vec-new)))))
 
-(define (prog-mk [p Prog] [op Int] [a Int] [b Int] [c Int] [d Int] [ty Int]) Int
+(define [(prog-mk [p Prog] [op Int] [a Int] [b Int] [c Int] [d Int] [ty Int]) Int]
   (mk (. p core) op a b c d ty))
 
-(define (prog-mk0 [p Prog] [op Int] [ty Int]) Int
+(define [(prog-mk0 [p Prog] [op Int] [ty Int]) Int]
   (prog-mk p op -1 -1 -1 -1 ty))
 
-(define (prog-mk1 [p Prog] [op Int] [a Int] [ty Int]) Int
+(define [(prog-mk1 [p Prog] [op Int] [a Int] [ty Int]) Int]
   (prog-mk p op a -1 -1 -1 ty))
 
 ;; ---------------------------------------------------------------------------
@@ -406,103 +406,103 @@
 ;; ---------------------------------------------------------------------------
 
 ;; Type codes come from `consts.irq` (`TY-*`).
-(define (c-int [p Prog] [value Int]) Int (prog-mk1 p OP-INT value TY-INT))
-(define (c-bool [p Prog] [value Int]) Int (prog-mk1 p OP-BOOL value TY-BOOL))
-(define (c-str [p Prog] [text-node Int]) Int (prog-mk1 p OP-STR text-node TY-STRING))
-(define (c-unit [p Prog]) Int (prog-mk0 p OP-UNIT TY-UNIT))
-(define (c-local [p Prog] [var Int] [ty Int]) Int (prog-mk1 p OP-LOCAL var ty))
-(define (c-global [p Prog] [gid Int] [ty Int]) Int (prog-mk1 p OP-GLOBAL gid ty))
-(define (c-app [p Prog] [callee Int] [args Int] [ty Int]) Int
+(define [(c-int [p Prog] [value Int]) Int] (prog-mk1 p OP-INT value TY-INT))
+(define [(c-bool [p Prog] [value Int]) Int] (prog-mk1 p OP-BOOL value TY-BOOL))
+(define [(c-str [p Prog] [text-node Int]) Int] (prog-mk1 p OP-STR text-node TY-STRING))
+(define [(c-unit [p Prog]) Int] (prog-mk0 p OP-UNIT TY-UNIT))
+(define [(c-local [p Prog] [var Int] [ty Int]) Int] (prog-mk1 p OP-LOCAL var ty))
+(define [(c-global [p Prog] [gid Int] [ty Int]) Int] (prog-mk1 p OP-GLOBAL gid ty))
+(define [(c-app [p Prog] [callee Int] [args Int] [ty Int]) Int]
   (prog-mk p OP-APP callee args -1 -1 ty))
-(define (c-prim [p Prog] [pid Int] [args Int] [ty Int]) Int
+(define [(c-prim [p Prog] [pid Int] [args Int] [ty Int]) Int]
   (prog-mk p OP-PRIM pid args -1 -1 ty))
-(define (c-if [p Prog] [cond Int] [then Int] [els Int] [ty Int]) Int
+(define [(c-if [p Prog] [cond Int] [then Int] [els Int] [ty Int]) Int]
   (prog-mk p OP-IF cond then els -1 ty))
-(define (c-seq [p Prog] [items Int] [ty Int]) Int
+(define [(c-seq [p Prog] [items Int] [ty Int]) Int]
   (prog-mk p OP-SEQ items -1 -1 -1 ty))
-(define (c-let [p Prog] [bindings Int] [body Int] [ty Int]) Int
+(define [(c-let [p Prog] [bindings Int] [body Int] [ty Int]) Int]
   (prog-mk p OP-LET bindings body -1 -1 ty))
-(define (c-letrec [p Prog] [bindings Int] [body Int] [ty Int]) Int
+(define [(c-letrec [p Prog] [bindings Int] [body Int] [ty Int]) Int]
   (prog-mk p OP-LETREC bindings body -1 -1 ty))
-(define (c-lam [p Prog] [params Int] [body Int] [ty Int]) Int
+(define [(c-lam [p Prog] [params Int] [body Int] [ty Int]) Int]
   (prog-mk p OP-LAMBDA params body -1 -1 ty))
-(define (c-ctor [p Prog] [cid Int] [args Int] [ty Int]) Int
+(define [(c-ctor [p Prog] [cid Int] [args Int] [ty Int]) Int]
   (prog-mk p OP-CTOR cid args -1 -1 ty))
-(define (c-elim [p Prog] [scrut Int] [clauses Int] [ty Int]) Int
+(define [(c-elim [p Prog] [scrut Int] [clauses Int] [ty Int]) Int]
   (prog-mk p OP-ELIM scrut clauses -1 -1 ty))
-(define (c-field [p Prog] [recv Int] [fd Int] [ty Int]) Int
+(define [(c-field [p Prog] [recv Int] [fd Int] [ty Int]) Int]
   (prog-mk p OP-FIELD recv fd -1 -1 ty))
-(define (c-setfield [p Prog] [recv Int] [fd Int] [value Int] [ty Int]) Int
+(define [(c-setfield [p Prog] [recv Int] [fd Int] [value Int] [ty Int]) Int]
   (prog-mk p OP-SETFIELD recv fd value -1 ty))
-(define (c-coerce [p Prog] [expr Int] [target Int] [ty Int]) Int
+(define [(c-coerce [p Prog] [expr Int] [target Int] [ty Int]) Int]
   (prog-mk p OP-COERCE expr target -1 -1 ty))
-(define (c-withalg [p Prog] [alg Int] [body Int] [ty Int]) Int
+(define [(c-withalg [p Prog] [alg Int] [body Int] [ty Int]) Int]
   (prog-mk p OP-WITHALG alg body -1 -1 ty))
-(define (c-perform [p Prog] [ef Int] [args Int] [kvar Int] [body Int] [ty Int]) Int
+(define [(c-perform [p Prog] [ef Int] [args Int] [kvar Int] [body Int] [ty Int]) Int]
   (prog-mk p OP-PERFORM ef args kvar body ty))
-(define (c-recur [p Prog] [args Int] [loop Int] [ty Int]) Int
+(define [(c-recur [p Prog] [args Int] [loop Int] [ty Int]) Int]
   (prog-mk p OP-RECUR args loop -1 -1 ty))
-(define (c-continue [p Prog] [k Int] [code Int] [args Int] [proto Int] [ty Int]) Int
+(define [(c-continue [p Prog] [k Int] [code Int] [args Int] [proto Int] [ty Int]) Int]
   (prog-mk p OP-CONTINUE k code args proto ty))
-(define (c-refnew [p Prog] [init Int] [ty Int]) Int (prog-mk1 p OP-REFNEW init ty))
-(define (c-refget [p Prog] [cell Int] [ty Int]) Int (prog-mk1 p OP-REFGET cell ty))
-(define (c-refset [p Prog] [cell Int] [value Int] [ty Int]) Int
+(define [(c-refnew [p Prog] [init Int] [ty Int]) Int] (prog-mk1 p OP-REFNEW init ty))
+(define [(c-refget [p Prog] [cell Int] [ty Int]) Int] (prog-mk1 p OP-REFGET cell ty))
+(define [(c-refset [p Prog] [cell Int] [value Int] [ty Int]) Int]
   (prog-mk p OP-REFSET cell value -1 -1 ty))
 
 ;;; Closures, one-shot continuations and protocol cells.  `passes.irq`'s closure
 ;;; conversion and protocol lowering produce these; `lower_cg` only translates
 ;;; them into runtime plumbing.
-(define (c-closure [p Prog] [gid Int] [captures Int] [ty Int]) Int
+(define [(c-closure [p Prog] [gid Int] [captures Int] [ty Int]) Int]
   (prog-mk p OP-CLOSURE gid captures -1 -1 ty))
-(define (c-envget [p Prog] [env Int] [slot Int] [ty Int]) Int
+(define [(c-envget [p Prog] [env Int] [slot Int] [ty Int]) Int]
   (prog-mk p OP-ENVGET env slot -1 -1 ty))
-(define (c-icall [p Prog] [fn Int] [args Int] [fty Int] [ty Int]) Int
+(define [(c-icall [p Prog] [fn Int] [args Int] [fty Int] [ty Int]) Int]
   (prog-mk p OP-ICALL fn args -1 fty ty))
-(define (c-box [p Prog] [v Int] [ty Int]) Int (prog-mk1 p OP-BOX v ty))
-(define (c-unbox [p Prog] [v Int] [ty Int]) Int (prog-mk1 p OP-UNBOX v ty))
-(define (c-cell [p Prog] [state Int] [v Int]) Int
+(define [(c-box [p Prog] [v Int] [ty Int]) Int] (prog-mk1 p OP-BOX v ty))
+(define [(c-unbox [p Prog] [v Int] [ty Int]) Int] (prog-mk1 p OP-UNBOX v ty))
+(define [(c-cell [p Prog] [state Int] [v Int]) Int]
   (prog-mk p OP-CELL state v -1 -1 TY-HANDLE))
-(define (c-cell-state [p Prog] [cell Int]) Int (prog-mk1 p OP-CELL-STATE cell TY-INT))
-(define (c-cell-of [p Prog] [cell Int]) Int (prog-mk1 p OP-CELL-OF cell TY-HANDLE))
-(define (c-ctx-new [p Prog]) Int (prog-mk0 p OP-CTX-NEW TY-HANDLE))
-(define (c-setjmp [p Prog] [ctx Int]) Int (prog-mk1 p OP-SETJMP ctx TY-INT))
-(define (c-ctx-result [p Prog] [ctx Int]) Int (prog-mk1 p OP-CTX-RESULT ctx TY-HANDLE))
-(define (c-escape [p Prog] [box Int]) Int (prog-mk1 p OP-ESCAPE box TY-BOT))
-(define (c-resume [p Prog] [ctx Int] [box Int]) Int
+(define [(c-cell-state [p Prog] [cell Int]) Int] (prog-mk1 p OP-CELL-STATE cell TY-INT))
+(define [(c-cell-of [p Prog] [cell Int]) Int] (prog-mk1 p OP-CELL-OF cell TY-HANDLE))
+(define [(c-ctx-new [p Prog]) Int] (prog-mk0 p OP-CTX-NEW TY-HANDLE))
+(define [(c-setjmp [p Prog] [ctx Int]) Int] (prog-mk1 p OP-SETJMP ctx TY-INT))
+(define [(c-ctx-result [p Prog] [ctx Int]) Int] (prog-mk1 p OP-CTX-RESULT ctx TY-HANDLE))
+(define [(c-escape [p Prog] [box Int]) Int] (prog-mk1 p OP-ESCAPE box TY-BOT))
+(define [(c-resume [p Prog] [ctx Int] [box Int]) Int]
   (prog-mk p OP-RESUME ctx box -1 -1 TY-BOT))
-(define (c-handler [p Prog] [key Int] [closure Int]) Int
+(define [(c-handler [p Prog] [key Int] [closure Int]) Int]
   (prog-mk p OP-HANDLER key closure -1 -1 TY-UNIT))
 
 ;;; A dynamic-dispatch handler marker: the `pass-dyn-lower` pass rewrites one
 ;;; into a handler lambda that dispatches through `vtable[slot]`.
-(define (c-dyn [p Prog] [vtable Int] [slot Int] [ef Int]) Int
+(define [(c-dyn [p Prog] [vtable Int] [slot Int] [ef Int]) Int]
   (prog-mk p OP-DYN vtable slot -1 ef TY-HANDLE))
 
 ;;; Constructors for the substructural shapes of `passes.irq` (SH-3): an
 ;;; explicit region cut and the `(drop/auto v)` cleanup marker.
-(define (c-endreg [p Prog] [region Int] [body Int] [at Int]) Int
+(define [(c-endreg [p Prog] [region Int] [body Int] [at Int]) Int]
   (prog-mk p OP-ENDREG region body -1 at (p-ty (. p core) body)))
-(define (c-drop [p Prog] [value Int] [mod Int]) Int
+(define [(c-drop [p Prog] [value Int] [mod Int]) Int]
   (prog-mk p OP-DROP value -1 -1 mod TY-UNIT))
 
 ;;; `(drop/auto v)` with the `std:Drop` implementation `gid` already resolved by
 ;;; `elab` (`-1` = none): `pass-drop-insert` only has to emit the transfer.
-(define (c-drop-to [p Prog] [value Int] [mod Int] [gid Int]) Int
+(define [(c-drop-to [p Prog] [value Int] [mod Int] [gid Int]) Int]
   (prog-mk p OP-DROP value -1 gid mod TY-UNIT))
 
 ;; helper nodes
-(define (c-binding [p Prog] [var Int] [init Int]) Int
+(define [(c-binding [p Prog] [var Int] [init Int]) Int]
   (prog-mk p OP-BINDING var init -1 -1 TY-UNIT))
-(define (c-letrec-binding [p Prog] [var Int] [lam Int]) Int
+(define [(c-letrec-binding [p Prog] [var Int] [lam Int]) Int]
   (prog-mk p OP-LETREC-BINDING var lam -1 -1 TY-UNIT))
-(define (c-param [p Prog] [var Int]) Int (prog-mk1 p OP-PARAM var TY-UNIT))
-(define (c-clause [p Prog] [cid Int] [vars Int] [body Int]) Int
+(define [(c-param [p Prog] [var Int]) Int] (prog-mk1 p OP-PARAM var TY-UNIT))
+(define [(c-clause [p Prog] [cid Int] [vars Int] [body Int]) Int]
   (prog-mk p OP-CLAUSE cid vars body -1 TY-UNIT))
-(define (c-list [p Prog] [item Int] [next Int]) Int
+(define [(c-list [p Prog] [item Int] [next Int]) Int]
   (prog-mk p OP-LIST item next -1 -1 TY-UNIT))
 
 ;;; Build a list spine out of a vector of node ids.
-(define (c-list-of [p Prog] [items (Vec Int)]) Int
+(define [(c-list-of [p Prog] [items (Vec Int)]) Int]
   (let loop (([i Int] (- (vec-len items) 1)) ([acc Int] -1))
     (if (< i 0) acc (loop (- i 1) (c-list p (vec-at items i) acc)))))
 
@@ -510,7 +510,7 @@
 ;;; Local variables and scopes
 ;; ---------------------------------------------------------------------------
 
-(define (var-new [p Prog] [name Int] [ty Int]) Int
+(define [(var-new [p Prog] [name Int] [ty Int]) Int]
   (begin
     (vec-push! (. p v-names) name)
     (vec-push! (. p v-tys) ty)
@@ -522,33 +522,33 @@
 
 ;;; A missing variable reads as "no such name" instead of indexing the table out
 ;;; of bounds: name resolution then reports a diagnostic instead of aborting.
-(define (var-name [p Prog] [v Int]) Int
+(define [(var-name [p Prog] [v Int]) Int]
   (if (or (< v 0) (>= v (vec-len (. p v-names))))
     -1
     (vec-at (. p v-names) v)))
-(define (var-ty [p Prog] [v Int]) Int (vec-at (. p v-tys) v))
+(define [(var-ty [p Prog] [v Int]) Int] (vec-at (. p v-tys) v))
 
 ;;; Substructural annotations of a local (SH-3): the modality `#:mod` gave it,
 ;;; the lexical region it was allocated in, and its `VF-*` flags.
-(define (var-mod [p Prog] [v Int]) Int
+(define [(var-mod [p Prog] [v Int]) Int]
   (if (or (< v 0) (>= v (vec-len (. p v-mods)))) MOD-ANY (vec-at (. p v-mods) v)))
-(define (var-reg [p Prog] [v Int]) Int
+(define [(var-reg [p Prog] [v Int]) Int]
   (if (or (< v 0) (>= v (vec-len (. p v-regs)))) -1 (vec-at (. p v-regs) v)))
-(define (var-flags [p Prog] [v Int]) Int
+(define [(var-flags [p Prog] [v Int]) Int]
   (if (or (< v 0) (>= v (vec-len (. p v-flags)))) 0 (vec-at (. p v-flags) v)))
-(define (var-set-mod [p Prog] [v Int] [m Int]) Int
+(define [(var-set-mod [p Prog] [v Int] [m Int]) Int]
   (begin (vec-set! (. p v-mods) v m) 0))
-(define (var-set-reg [p Prog] [v Int] [r Int]) Int
+(define [(var-set-reg [p Prog] [v Int] [r Int]) Int]
   (begin (vec-set! (. p v-regs) v r) 0))
 ;;; The `std:Drop` implementation of a `rel` binding (SH-8): the template global
 ;;; `elab` resolved at binding time, `-1` when the type has no instance.
-(define (var-drop [p Prog] [v Int]) Int
+(define [(var-drop [p Prog] [v Int]) Int]
   (if (or (< v 0) (>= v (vec-len (. p v-drops)))) -1 (vec-at (. p v-drops) v)))
-(define (var-set-drop [p Prog] [v Int] [gid Int]) Int
+(define [(var-set-drop [p Prog] [v Int] [gid Int]) Int]
   (begin (vec-set! (. p v-drops) v gid) 0))
 ;;; Set one `VF-*` bit: the flag word is a small bit set and the bootstrap has no
 ;;; bitwise or, so the bit is added only when `(/ word bit)` still has it clear.
-(define (var-or-flags [p Prog] [v Int] [bit Int]) Int
+(define [(var-or-flags [p Prog] [v Int] [bit Int]) Int]
   (let (([cur Int] (if (>= v (vec-len (. p v-flags))) 0 (vec-at (. p v-flags) v))))
     (begin
       (vec-set! (. p v-flags) v
@@ -561,20 +561,20 @@
 ;;; `lambda` bodies push a fresh child region, so `(min-reg)` is the top of
 ;;; `p-reg-stack` and `(end-reg r ...)` can name any enclosing one.
 
-(define (reg-new [p Prog] [parent Int]) Int
+(define [(reg-new [p Prog] [parent Int]) Int]
   (let (([n Int] (vec-at (. p p-reg-n) 0)))
     (begin
       (vec-push! (. p p-reg-parent) parent)
       (vec-set! (. p p-reg-n) 0 (+ n 1))
       n)))
 
-(define (reg-push [p Prog] [r Int]) Int (begin (vec-push! (. p p-reg-stack) r) 0))
+(define [(reg-push [p Prog] [r Int]) Int] (begin (vec-push! (. p p-reg-stack) r) 0))
 
-(define (reg-pop [p Prog]) Int
+(define [(reg-pop [p Prog]) Int]
   (let (([n Int] (vec-len (. p p-reg-stack))))
     (if (> n 0) (begin (vec-set! (. p p-reg-stack) (- n 1) -9) 0) 0)))
 
-(define (reg-cur [p Prog]) Int
+(define [(reg-cur [p Prog]) Int]
   (let (([n Int] (vec-len (. p p-reg-stack))))
     (if (> n 0)
       (let (([r Int] (vec-at (. p p-reg-stack) (- n 1)))) (if (< r 0) 0 r))
@@ -588,14 +588,14 @@
 ;;; it, so no closure, no escape and no runtime cost is involved (`OP-JOIN` /
 ;;; `OP-JUMP`, types `Bot`).
 
-(define (ret-push [p Prog] [name Int] [join Int] [rty Int]) Int
+(define [(ret-push [p Prog] [name Int] [join Int] [rty Int]) Int]
   (begin
     (vec-push! (. p p-ret-stack) name)
     (vec-push! (. p p-ret-stack) join)
     (vec-push! (. p p-ret-stack) rty)
     0))
 
-(define (ret-pop [p Prog]) Int
+(define [(ret-pop [p Prog]) Int]
   (let (([n Int] (vec-len (. p p-ret-stack))))
     (if (>= n 3)
       (begin
@@ -606,7 +606,7 @@
       0)))
 
 ;;; The join point (or -1) and result type of the innermost frame called `name`.
-(define (ret-slot [p Prog] [name Int] [field Int]) Int
+(define [(ret-slot [p Prog] [name Int] [field Int]) Int]
   (let (([a Arena] (. p arena))
       ([v (Vec Int)] (. p p-ret-stack)))
     (let (([text String] (if (< name 0) "" (node-text a name))))
@@ -618,8 +618,8 @@
               (vec-at v (+ i field))
               (loop (- i 3)))))))))
 
-(define (ret-join [p Prog] [name Int]) Int (ret-slot p name 1))
-(define (ret-ty [p Prog] [name Int]) Int (ret-slot p name 2))
+(define [(ret-join [p Prog] [name Int]) Int] (ret-slot p name 1))
+(define [(ret-ty [p Prog] [name Int]) Int] (ret-slot p name 2))
 
 ;;; --- live `rel` bindings ----------------------------------------------------
 ;;;
@@ -627,13 +627,13 @@
 ;;; `(ret v)` leaves every enclosing scope at once, so it has to emit those
 ;;; transfers itself -- otherwise the jump would skip the cleanup.
 
-(define (rel-scope [p Prog]) Int
+(define [(rel-scope [p Prog]) Int]
   (begin
     (vec-push! (. p p-rel-stack) -1)
     (vec-set! (. p p-rel-sp) 0 (vec-len (. p p-rel-stack)))
     0))
 
-(define (rel-push [p Prog] [v Int]) Int
+(define [(rel-push [p Prog] [v Int]) Int]
   (begin
     (vec-push! (. p p-rel-stack) v)
     (vec-set! (. p p-rel-sp) 0 (vec-len (. p p-rel-stack)))
@@ -641,7 +641,7 @@
 
 ;;; Close the innermost scope: everything above its boundary leaves the live
 ;;; region (the entries stay in the vector, exactly like `v-scopes`).
-(define (rel-pop [p Prog]) Int
+(define [(rel-pop [p Prog]) Int]
   (let (([n Int] (vec-at (. p p-rel-sp) 0)))
     (let loop (([i Int] (- n 1)))
       (if (< i 0)
@@ -656,7 +656,7 @@
 ;;; Append one `(drop/auto v)` marker per live `rel` binding, innermost first.
 ;;; Each marker carries the `std:Drop` implementation `elab` resolved for that
 ;;; binding's *type* (SH-8), so `pass-drop-insert` is a pure rewriter.
-(define (rel-drops [p Prog] [out (Vec Int)]) Int
+(define [(rel-drops [p Prog] [out (Vec Int)]) Int]
   (let (([n Int] (vec-at (. p p-rel-sp) 0)))
     (let loop (([i Int] (- n 1)))
       (if (< i 0)
@@ -671,7 +671,7 @@
               0)
             (loop (- i 1))))))))
 
-(define (reg-parent-of [p Prog] [r Int]) Int
+(define [(reg-parent-of [p Prog] [r Int]) Int]
   (if (or (< r 0) (>= r (vec-len (. p p-reg-parent))))
     -1
     (vec-at (. p p-reg-parent) r)))
@@ -681,16 +681,16 @@
 ;;; live top: pushes always append (and refresh `p-sp` when it is read), while
 ;;; `scope-pop` only walks the live region down to its boundary — so closing an
 ;;; inner scope can never eat an enclosing frame.
-(define (scope-push [p Prog]) Int
+(define [(scope-push [p Prog]) Int]
   (begin
     (vec-push! (. p v-scopes) -1)
     (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
     0))
 
-(define (scope-close [p Prog] [i Int]) Int
+(define [(scope-close [p Prog] [i Int]) Int]
   (begin (vec-set! (. p v-scopes) i -2) 0))
 
-(define (scope-pop [p Prog]) Int
+(define [(scope-pop [p Prog]) Int]
   (let (([n Int] (vec-at (. p p-sp) 0)))
     (let loop (([i Int] (- n 1)))
       (if (< i 0)
@@ -703,13 +703,13 @@
               (loop (- i 1)))))))))
 
 ;;; Bind `v` in the innermost scope (keeping the cursor at the live top).
-(define (scope-bind [p Prog] [v Int]) Int
+(define [(scope-bind [p Prog] [v Int]) Int]
   (begin
     (vec-push! (. p v-scopes) v)
     (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
     0))
 
-(define (scope-lookup [p Prog] [name Int]) Int
+(define [(scope-lookup [p Prog] [name Int]) Int]
   (let (([a Arena] (. p arena)))
     (let (([n Int] (vec-at (. p p-sp) 0))
           ([text String] (node-text a name)))
@@ -730,7 +730,7 @@
 
 ;;; Named-`let` loops are scoped like variables; a live entry `<= -3` encodes
 ;;; the loop index as `-3 - idx`.
-(define (loop-push [p Prog] [name Int] [id Int]) Int
+(define [(loop-push [p Prog] [name Int] [id Int]) Int]
   (let (([idx Int] (vec-len (. p p-loop-names))))
     (begin
       (vec-push! (. p p-loop-names) name)
@@ -740,7 +740,7 @@
       (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
       idx)))
 
-(define (loop-lookup [p Prog] [name Int]) Int
+(define [(loop-lookup [p Prog] [name Int]) Int]
   (let (([a Arena] (. p arena)))
     (let (([n Int] (vec-at (. p p-sp) 0))
           ([text String] (node-text a name)))
@@ -768,27 +768,27 @@
 ;;;   28  jump            a = target (a join or joinrec clause), b = arguments
 ;;;   44  joinrec clause  a = params, b = body
 
-(define (list-length [c Core] [head Int]) Int
+(define [(list-length [c Core] [head Int]) Int]
   (let loop (([cur Int] head) ([n Int] 0))
     (if (< cur 0) n (loop (p-b c cur) (+ n 1)))))
 
-(define (c-join [p Prog] [params Int] [body Int] [cont Int]) Int
+(define [(c-join [p Prog] [params Int] [body Int] [cont Int]) Int]
   (prog-mk p 26 params body cont -1 (p-ty (. p core) cont)))
 ;;; The join point of a `#:return` frame (`docs/syntax.md`): `(join (v) v body)`,
 ;;; typed like `v`, so the frame's result is exactly the returned value and the
 ;;; frame body is the join's continuation.
-(define (c-ret-join [p Prog] [v Int] [ty Int]) Int
+(define [(c-ret-join [p Prog] [v Int] [ty Int]) Int]
   (prog-mk p 26 (c-list p v -1) (c-local p v ty) -1 -1 ty))
 
-(define (c-joinrec [p Prog] [clauses Int] [cont Int]) Int
+(define [(c-joinrec [p Prog] [clauses Int] [cont Int]) Int]
   (prog-mk p 27 clauses cont -1 -1 (p-ty (. p core) cont)))
-(define (c-jump [p Prog] [target Int] [args Int]) Int
+(define [(c-jump [p Prog] [target Int] [args Int]) Int]
   (prog-mk p 28 target args -1 -1 TY-BOT))
-(define (c-joinrec-clause [p Prog] [params Int] [body Int]) Int
+(define [(c-joinrec-clause [p Prog] [params Int] [body Int]) Int]
   (prog-mk p 44 params body -1 -1 0))
 
 ;;; May `node` transfer control (and therefore only appear in tail position)?
-(define (c-control? [c Core] [node Int]) Int
+(define [(c-control? [c Core] [node Int]) Int]
   (if (< node 0)
     0
     (let (([op Int] (p-op c node)))

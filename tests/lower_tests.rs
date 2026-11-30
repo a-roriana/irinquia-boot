@@ -61,9 +61,9 @@ fn lowers_a_constant_function() {
 fn lowers_arithmetic_and_comparison() {
     let ir = emit(
         r#"
-        (define (add [a Int] [b Int]) Int (+ a b))
-        (define (less [a Int] [b Int]) Bool (< a b))
-        (define (blend [a Float] [b Float]) Float (+ (* a b) (- b a)))
+        (define [(add [a Int] [b Int]) Int] (+ a b))
+        (define [(less [a Int] [b Int]) Bool] (< a b))
+        (define [(blend [a Float] [b Float]) Float] (+ (* a b) (- b a)))
         "#,
     );
     assert!(ir.contains("define i64 @\"root::add\"(i64 %"));
@@ -79,7 +79,7 @@ fn lowers_arithmetic_and_comparison() {
 fn lowers_if_begin_and_let() {
     let ir = emit(
         r#"
-        (define (max-of [a Int] [b Int]) Int
+        (define [(max-of [a Int] [b Int]) Int]
           (let (([big Int] 0))
             (begin
               (if (> a b)
@@ -102,8 +102,8 @@ fn lowers_product_type_construction_and_projection() {
     let ir = emit(
         r#"
         (define-type Point (Point [x Int] [y Int]))
-        (define (point-x [p Point]) Int (. p x))
-        (define (origin) Point (Point 1 2))
+        (define [(point-x [p Point]) Int] (. p x))
+        (define [(origin) Point] (Point 1 2))
         "#,
     );
     assert!(ir.contains("define i64 @\"root::point-x\"({ i64, i64 } %"));
@@ -118,8 +118,8 @@ fn lowers_coproduct_construction_and_elim() {
     let ir = emit(
         r#"
         (define-type Option (None) (Some [value Int]))
-        (define (wrap [v Int]) Option (Some v))
-        (define (unwrap-or [v Option] [fallback Int]) Int
+        (define [(wrap [v Int]) Option] (Some v))
+        (define [(unwrap-or [v Option] [fallback Int]) Int]
           (elim v
             ((None) fallback)
             ((Some value) value)))
@@ -137,7 +137,7 @@ fn lowers_product_elim_as_direct_projection() {
     let ir = emit(
         r#"
         (define-type Point (Point [x Int] [y Int]))
-        (define (sum [p Point]) Int
+        (define [(sum [p Point]) Int]
           (elim p
             ((Point x y) (+ x y))))
         "#,
@@ -154,7 +154,7 @@ fn lowers_product_elim_as_direct_projection() {
 fn lowers_named_let_as_a_loop() {
     let ir = emit(
         r#"
-        (define (countdown [n Int]) Int
+        (define [(countdown [n Int]) Int]
           (let loop (([i Int] n) ([acc Int] 0))
             (if (= i 0)
                 acc
@@ -171,9 +171,9 @@ fn lowers_named_let_as_a_loop() {
 fn lowers_letrec_as_tail_call_blocks() {
     let ir = emit(
         r#"
-        (define (parity [n Int]) Bool
-          (letrec (((even? [n Int]) Bool (if (= n 0) #t (odd? (- n 1))))
-                   ((odd? [n Int]) Bool (if (= n 0) #f (even? (- n 1)))))
+        (define [(parity [n Int]) Bool]
+          (letrec (([(even? [n Int]) Bool] (if (= n 0) #t (odd? (- n 1))))
+                   ([(odd? [n Int]) Bool] (if (= n 0) #f (even? (- n 1)))))
             (even? n)))
         "#,
     );
@@ -186,7 +186,7 @@ fn lowers_letrec_as_tail_call_blocks() {
 fn lowers_lambda_with_captures() {
     let ir = emit(
         r#"
-        (define (apply-add [x Int]) Int
+        (define [(apply-add [x Int]) Int]
           ((lambda ([y Int]) (+ x y)) 7))
         "#,
     );
@@ -201,7 +201,7 @@ fn lowers_top_level_value_thunks() {
     let ir = emit(
         r#"
         (define answer Int 42)
-        (define (use-answer) Int (+ answer 1))
+        (define [(use-answer) Int] (+ answer 1))
         "#,
     );
     assert!(ir.contains("define i64 @\"root::answer\"()"));
@@ -216,10 +216,10 @@ fn lowers_top_level_value_thunks() {
 fn lowers_threading_and_doto_sugar() {
     let ir = emit(
         r#"
-        (define (inc [x Int]) Int (+ x 1))
-        (define (double [x Int]) Int (* x 2))
-        (define (both [x Int]) Int (-> x (inc) (double)))
-        (define (cascade [x Int]) Int (doto x (inc)))
+        (define [(inc [x Int]) Int] (+ x 1))
+        (define [(double [x Int]) Int] (* x 2))
+        (define [(both [x Int]) Int] (-> x (inc) (double)))
+        (define [(cascade [x Int]) Int] (doto x (inc)))
         "#,
     );
     assert!(ir.contains("call i64 @\"root::inc\""));
@@ -230,14 +230,14 @@ fn lowers_threading_and_doto_sugar() {
 fn lowers_conditional_sugar() {
     let ir = emit(
         r#"
-        (define (classify [x Int]) Int
+        (define [(classify [x Int]) Int]
           (when (< x 0) (abort-process x))
           (cond ((= x 0) 10)
                 ((= x 1) 20)
                 (else 30)))
-        (define (both-true [a Bool] [b Bool]) Bool (and a b))
-        (define (either [a Bool] [b Bool]) Bool (or a b))
-        (define (inverted [a Bool]) Bool (not a))
+        (define [(both-true [a Bool] [b Bool]) Bool] (and a b))
+        (define [(either [a Bool] [b Bool]) Bool] (or a b))
+        (define [(inverted [a Bool]) Bool] (not a))
         "#,
     );
     assert!(ir.contains("define i64 @\"root::classify\""));
@@ -255,7 +255,7 @@ fn lowers_conditional_sugar() {
 fn lowers_basic_reference_operations() {
     let ir = emit(
         r#"
-        (define (bump [x Int]) Int
+        (define [(bump [x Int]) Int]
           (let (([slot (Ref Int)] (.&! x)))
             (set! (&* slot) (+ (get (&* slot)) 1))
             (replace (&* slot) 0)))
@@ -316,7 +316,7 @@ fn accepts_the_typing_forms_used_by_bootstrap_sources() {
     let ir = emit(
         r#"
         (define-type #:pub #:opaque #:mod lin #:forall (T) Box (Box [inner Int]))
-        (define (box-open [b (Box Int)]) Int
+        (define [(box-open [b (Box Int)]) Int]
           (elim b ((Box inner) (: inner Int))))
         "#,
     );

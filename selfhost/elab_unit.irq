@@ -1,0 +1,1012 @@
+;;; selfhost/elab_unit.irq — leaf units, imports and visibility, declaration
+;;; registration, and the `elab-program`/`elab-check` driver
+;;; (`docs/compiler.md` §3).  Split out of `selfhost/elab.irq`.
+
+(import lex)
+(import sexp)
+(import core)
+(import consts)
+(import prim)
+
+;;; ---------------------------------------------------------------------------
+;;; SH-7: leaf units, imports and visibility
+;;; ---------------------------------------------------------------------------
+;;;
+;;; Every top-level form belongs to one *leaf unit* — one source file, recorded
+;;; by the loader in `ar-units`/`ar-unames` (see `main.irq`).  `elab` keeps the
+;;; unit it is currently registering or elaborating in `p-cur`, so a name
+;;; reference can be checked against the defining unit's visibility and the
+;;; import clause that reaches it.
+;;;
+;;; A unit that declares `(module path ...)` opts into *strict* privacy: only its
+;;; `#:pub` declarations are reachable from other units, `#:opaque` types hide
+;;; their constructors/fields/`elim`, and `#:priv` members stay inside the
+;;; defining unit.  A unit without a `(module ...)` declaration is an *open*
+;;; (pre-module) unit whose declarations stay reachable everywhere; that is what
+;;; keeps the bootstrap and the older single-file programs compiling unchanged.
+;;;
+;;; The verdicts themselves belong to the read-only `pass-vis-check`: `elab` only
+;;; *resolves* names and records the access it could not allow.
+
+;;; The `k`-th child of `node` along the arena sibling chain (0-based), or -1.
+(define [(nth-of [p Prog] [node Int] [k Int]) Int]
+  (if (< node 0)
+    -1
+    (if (<= k 0) node (nth-of p (next-of p node) (- k 1)))))
+
+(define [(cur-unit [p Prog]) Int] (vec-at (. p p-cur) 0))
+
+(define [(cur-unit-set [p Prog] [u Int]) Int]
+  (begin (vec-set! (. p p-cur) 0 u) 0))
+
+(define [(unit-count [p Prog]) Int] (vec-len (. p p-upaths)))
+
+(define [(unit-base [p Prog] [u Int]) String]
+  (let (([n Int] (if (< u (vec-len (ar-unames (. p arena)))) (vec-at (ar-unames (. p arena)) u) -1)))
+    (if (< n 0) "" (node-text (. p arena) n))))
+
+(define [(unit-name [p Prog] [u Int]) String]
+  (if (and (< u (vec-len (. p p-upaths))) (>= (vec-at (. p p-upaths) u) 0))
+    (node-text (. p arena) (vec-at (. p p-upaths) u))
+    (unit-base p u)))
+
+(define [(unit-strict? [p Prog] [u Int]) Int]
+  (if (or (< u 0) (>= u (vec-len (. p p-ustricts))) (= (vec-at (. p p-ustricts) u) 0)) 0 1))
+
+;;; The unit a root form was parsed from.
+(define [(root-unit-of [p Prog] [i Int]) Int]
+  (let (([v (Vec Int)] (ar-units (. p arena))))
+    (if (< i (vec-len v)) (vec-at v i) 0)))
+
+;;; The last segment of a module path, split on both separators an `(import ...)`
+;;; may use: `:` for a canonical path (`geo:base`) and `/` for a source path
+;;; (`api/base`).
+(define [(last-segment [s String]) String]
+  (let (([n Int] (str-len s)))
+    (let loop (([i Int] (- n 1)))
+      (if (< i 0)
+        s
+        (let (([ch Int] (str-at s i)))
+          (if (or (= ch 58) (= ch 47))
+            (str-sub s (+ i 1) (- n (+ i 1)))
+            (loop (- i 1))))))))
+
+;;; The unit an `(import name)` refers to, by base name or `(module path)` name.
+(define [(unit-find [p Prog] [name String]) Int]
+  (let (([last String] (last-segment name)))
+    (let loop (([u Int] 0))
+      (if (>= u (unit-count p))
+        -1
+        (if (or (str= (unit-base p u) last) (str= (unit-name p u) last))
+          u
+          (loop (+ u 1)))))))
+
+;;; One `(import mod ImportMod*)` clause, as an 8-slot tuple:
+;;;
+;;;   from, to, prefix node (-1), only list (-1), except list (-1),
+;;;   renaming list (-1), qualified flag, shadow flag
+(define [(import-add [p Prog] [from Int] [to Int] [prefix Int] [only Int] [except Int]
+                    [renaming Int] [qualified Int] [shadow Int]) Int]
+  (begin
+    ;; a filtered import means name resolution has to consult the clause table
+    (if (or (>= prefix 0) (>= only 0) (>= except 0) (>= renaming 0) (= qualified 1))
+      (begin (vec-set! (. p p-filt) 0 1) 0)
+      0)
+    (vec-push! (. p p-imports) from)
+    (vec-push! (. p p-imports) to)
+    (vec-push! (. p p-imports) prefix)
+    (vec-push! (. p p-imports) only)
+    (vec-push! (. p p-imports) except)
+    (vec-push! (. p p-imports) renaming)
+    (vec-push! (. p p-imports) qualified)
+    (vec-push! (. p p-imports) shadow)
+    (- (vec-len (. p p-imports)) 8)))
+
+(define [(imp-at [p Prog] [i Int] [k Int]) Int]
+  (vec-at (. p p-imports) (+ i k)))
+
+;;; `(module path ...)`: the unit opts into strict privacy and publishes `path`.
+(define [(register-module [p Prog] [u Int] [form Int]) Int]
+  (let (([path-n Int] (nth-of p (head-of p form) 1)))
+    (begin
+      (vec-set! (. p p-ustricts) u 1)
+      (vec-set! (. p p-upaths) u path-n)
+      ;; a strict unit anywhere disables the flat name-lookup short-cut
+      (vec-set! (. p p-filt) 0 1)
+      0)))
+
+;;; `#:prefix p`, else the `#:as alias` spelling of the same idea.
+(define [(import-prefix [p Prog] [form Int]) Int]
+  (let (([after Int] (next-of p (head-of p form))))
+    (let (([pfx Int] (flag-value p after -1 "#:prefix")))
+      (if (>= pfx 0) pfx (flag-value p after -1 "#:as")))))
+
+;;; The first value of the modifier keywords in `keys` (both spellings are
+;;; accepted: `#:only`/`#:using` and `#:except`/`#:excluding`).
+(define [(import-list [p Prog] [form Int] [k1 String] [k2 String]) Int]
+  (let (([after Int] (next-of p (head-of p form))))
+    (let (([v Int] (flag-value p after -1 k1)))
+      (if (>= v 0) v (flag-value p after -1 k2)))))
+
+(define [(register-import [p Prog] [form Int]) Int]
+  (let (([mod-n Int] (nth-of p (head-of p form) 1))
+      ([after Int] (next-of p (head-of p form))))
+    (if (< mod-n 0)
+      (begin (diag p form "malformed import") 0)
+      (let (([to Int] (unit-find p (name-of p mod-n)))
+          ([pre Int] (import-prefix p form)))
+        (if (< to 0)
+          ;; an import of a unit outside this compilation has nothing to check
+          0
+          (begin
+            (import-add p (cur-unit p) to pre
+              (import-list p form "#:only" "#:using")
+              (import-list p form "#:except" "#:excluding")
+              (flag-value p after -1 "#:renaming")
+              (flag-present p after -1 "#:qualified")
+              (flag-present p after -1 "#:shadow"))
+            0))))))
+
+;;; Learn every unit's `(module ...)` declaration and `(import ...)` clauses
+;;; before anything is registered.
+(define [(register-units [p Prog]) Int]
+  (let (([a Arena] (. p arena)))
+    (begin
+      (let loop (([u Int] 0))
+        (if (>= u (vec-len (ar-unames a)))
+          0
+          (begin
+            (vec-push! (. p p-ustricts) 0)
+            (vec-push! (. p p-upaths) -1)
+            (loop (+ u 1)))))
+      (let loop2 (([i Int] 0))
+        (if (>= i (vec-len (ar-roots a)))
+          0
+          (let (([form Int] (vec-at (ar-roots a) i)))
+            (begin
+              (cur-unit-set p (root-unit-of p i))
+              (if (= (kind-of p form) KIND-LIST)
+                (let (([op String] (name-of p (head-of p form))))
+                  (cond
+                    ((str= op "module") (register-module p (cur-unit p) form))
+                    ((str= op "import") (register-import p form))
+                    (else 0)))
+                0)
+              (loop2 (+ i 1))))))
+      0)))
+
+;;; Is `text` one of the surface list's items?
+(define [(list-has-text? [p Prog] [list Int] [text String]) Int]
+  (if (< list 0)
+    0
+    (if (str= (name-of p list) text)
+      1
+      (list-has-text? p (next-of p list) text))))
+
+;;; The `new` side of `#:renaming ((old new) ...)` for `old` = `text`, else `text`.
+(define [(rename-of [p Prog] [ren Int] [text String]) String]
+  (if (< ren 0)
+    text
+    (let loop (([item Int] (head-of p ren)))
+      (if (< item 0)
+        text
+        (if (and (= (kind-of p item) KIND-LIST)
+                 (str= (name-of p (head-of p item)) text))
+          (name-of p (next-of p (head-of p item)))
+          (loop (next-of p item)))))))
+
+;;; Is `ref` exactly `pre:mapped`?  Decided with integer comparisons first, so the
+;;; hot path of name resolution allocates nothing (`str-concat` per candidate per
+;;; import clause turned elaboration quadratic on the bootstrap sources).
+(define [(prefixed-match? [ref String] [pre String] [mapped String]) Int]
+  (let (([n Int] (str-len pre))
+      ([m Int] (str-len mapped)))
+    (if (not (= (str-len ref) (+ (+ n 1) m)))
+      0
+      (if (or (<= n 0) (>= n (str-len ref)))
+        0
+        (if (not (= (str-at ref n) 58))
+          0
+          (if (str= (str-sub ref 0 n) pre)
+            (if (str= (str-sub ref (+ n 1) m) mapped) 1 0)
+            0))))))
+
+;;; How the import clause `i` admits `decl-text` (declared in its target unit,
+;;; exported when `pub` is 1) under the reference text `ref`:
+;;;   0  not admitted, 1 admitted, 2 admitted by name but not exported.
+(define [(clause-reach [p Prog] [i Int] [decl-text String] [ref String] [pub Int]) Int]
+  (let (([only Int] (imp-at p i 3))
+      ([except Int] (imp-at p i 4))
+      ([ren Int] (imp-at p i 5))
+      ([pre Int] (imp-at p i 2))
+      ([qual Int] (imp-at p i 6))
+      ([vis Int] (if (= pub 1) 1 2)))
+    (if (and (>= only 0) (= (list-has-text? p (head-of p only) decl-text) 0))
+      0
+      (if (and (>= except 0) (= (list-has-text? p (head-of p except) decl-text) 1))
+        0
+        (let (([mapped String] (rename-of p ren decl-text)))
+          (if (>= pre 0)
+            (if (= (prefixed-match? ref (name-of p pre) mapped) 1) vis 0)
+            (if (= qual 1)
+              ;; `#:qualified`: reachable only through the module's own name
+              (if (= (prefixed-match? ref (unit-name p (imp-at p i 1)) mapped) 1) vis 0)
+              (if (str= ref mapped) vis 0))))))))
+
+(define [(import-reach [p Prog] [cur Int] [decl-u Int] [decl-text String] [ref String] [pub Int]) Int]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len (. p p-imports)))
+      0
+      (if (and (= (imp-at p i 0) cur) (= (imp-at p i 1) decl-u))
+        (let (([r Int] (clause-reach p i decl-text ref pub)))
+          (if (> r 0) r (loop (+ i 8))))
+        (loop (+ i 8))))))
+
+;;; Reachability of `decl-text` (declared in `decl-u`, exported when `pub`) under
+;;; the reference text `ref` from the current unit.
+(define [(plain-imports? [p Prog]) Int]
+  (if (= (vec-at (. p p-filt) 0) 0) 1 0))
+
+;;; The pre-module world: an open current unit, no filtered import and no strict
+;;; `(module ...)` unit anywhere, so name lookup is exactly the flat "text
+;;; matches" rule.  The resolvers take a
+;;; short-cut in that case — `name-reach` is O(1), but it runs once per candidate
+;;; per lookup, and that constant is what elaboration time is made of.
+(define [(legacy-names? [p Prog]) Int]
+  (if (and (= (unit-strict? p (cur-unit p)) 0) (= (plain-imports? p) 1)) 1 0))
+
+(define [(name-reach [p Prog] [decl-u Int] [decl-text String] [ref String] [pub Int]) Int]
+  (let (([cur Int] (cur-unit p)))
+    (if (and (= (unit-strict? p cur) 0) (= (plain-imports? p) 1))
+      ;; the pre-module world: one open unit, untranslated imports — the flat
+      ;; namespace is exactly the legacy rule, and skipping the clause table here
+      ;; keeps name resolution O(1) on the bootstrap sources
+      (if (str= ref decl-text) 1 0)
+      (name-reach-full p cur decl-u decl-text ref pub))))
+
+(define [(name-reach-full [p Prog] [cur Int] [decl-u Int] [decl-text String] [ref String] [pub Int]) Int]
+    (if (= cur decl-u)
+      (if (str= ref decl-text) 1 0)
+      (let (([r Int] (import-reach p cur decl-u decl-text ref pub)))
+        (if (> r 0)
+          r
+          (if (and (= (unit-strict? p cur) 0) (= (unit-strict? p decl-u) 0))
+            ;; two open (pre-module) units share one flat namespace
+            (if (str= ref decl-text) 1 0)
+            0)))))
+
+;;; Record one visibility fact for `pass-vis-check`: the offending form, the
+;;; reason (`VIS-*`) and the member name to print.
+(define [(vis-note [p Prog] [at Int] [reason Int] [name Int]) Int]
+  (begin
+    (vec-push! (. p p-vis) at)
+    (vec-push! (. p p-vis) reason)
+    (vec-push! (. p p-vis) name)
+    0))
+
+;;; The type parameters of a `define-sig` (`#:forall (T ...)`) are witnesses the
+;;; bootstrap erases; while the signature is being registered each name resolves
+;;; to one fresh metavariable, so `(Ref (min-reg) aff T)` in a signature pins the
+;;; same `T` as the algebra/handler that implements it.
+(define [(sig-cur [p Prog]) Int] (vec-at (. p p-sig-cur) 0))
+
+(define [(sig-cur-set [p Prog] [sg Int]) Int]
+  (begin (vec-set! (. p p-sig-cur) 0 sg) 0))
+
+(define [(sig-tp-add [p Prog] [sg Int] [name Int] [ty Int]) Int]
+  (begin
+    (vec-push! (. p p-sig-tps) sg)
+    (vec-push! (. p p-sig-tps) name)
+    (vec-push! (. p p-sig-tps) ty)
+    0))
+
+;;; The type bound to signature parameter `name` in the signature being
+;;; registered, or `-1`.
+(define [(sig-tp-find [p Prog] [name Int]) Int]
+  (let (([sg Int] (sig-cur p))
+      ([a Arena] (. p arena)))
+    (if (< sg 0)
+      -1
+      (let (([text String] (node-text a name))
+          ([v (Vec Int)] (. p p-sig-tps)))
+        (let loop (([i Int] (- (vec-len v) 3)))
+          (if (< i 0)
+            -1
+            (if (and (= (vec-at v i) sg)
+                     (str= (node-text a (vec-at v (+ i 1))) text))
+              (vec-at v (+ i 2))
+              (loop (- i 3)))))))))
+
+(define [(sig-env-bind [p Prog] [sg Int] [tps Int]) Int]
+  (if (< tps 0)
+    0
+    (begin
+      (sig-tp-add p sg (p-a (. p core) tps) (ty-mvar-fresh p))
+      (sig-env-bind p sg (p-b (. p core) tps)))))
+
+;;; The unit/visibility of one top-level value binding (`gv` slot `i`).
+(define [(gv-decl-unit [p Prog] [i Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([id Int] (vec-at (. g gv-ids) i)))
+    (cond
+      ((= (vec-at (. g gv-kinds) i) GV-CTOR) (vec-at (. g ad-units) (ctor-owner p id)))
+      ((= (vec-at (. g gv-kinds) i) GV-ALG) (vec-at (. g al-units) id))
+      ((= (vec-at (. g gv-kinds) i) GV-EFFECT) (vec-at (. g sg-units) (vec-at (. g ef-owner) id)))
+      ((= (vec-at (. g gv-kinds) i) GV-METHOD) (vec-at (. g sg-units) (vec-at (. g md-sigs) id)))
+      (else (vec-at (. g gl-units) id))))))
+
+(define [(gv-decl-pub [p Prog] [i Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([id Int] (vec-at (. g gv-ids) i)))
+    (cond
+      ((= (vec-at (. g gv-kinds) i) GV-CTOR) (vec-at (. g ad-pubs) (ctor-owner p id)))
+      ((= (vec-at (. g gv-kinds) i) GV-ALG) (vec-at (. g al-pubs) id))
+      ((= (vec-at (. g gv-kinds) i) GV-EFFECT) (vec-at (. g sg-pubs) (vec-at (. g ef-owner) id)))
+      ((= (vec-at (. g gv-kinds) i) GV-METHOD) (vec-at (. g sg-pubs) (vec-at (. g md-sigs) id)))
+      (else (gl-flag p id GLF-PUB))))))
+
+(define [(gv-shadow-flag [p Prog] [i Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([id Int] (vec-at (. g gv-ids) i)))
+    (if (= (vec-at (. g gv-kinds) i) GV-FUN)
+      (+ (gl-flag p id GLF-SHADOW) (gl-flag p id GLF-SHADOWABLE))
+      0))))
+
+;;; ---------------------------------------------------------------------------
+;;; SH-7: member-access gates (`#:opaque` / `#:priv`)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; The *name* of an `#:opaque` type or of a `#:pub` type's `#:priv` member is
+;;; exported; what stays inside the defining unit is the access itself.  These
+;;; gates remember each cross-unit access and let `pass-vis-check` report it.
+
+(define [(ctor-access-gate [p Prog] [at Int] [ct Int] [reason Int]) Int]
+  (if (< ct 0)
+    0
+    (let (([ad Int] (ctor-owner p ct)))
+      (if (= (ad-unit p ad) (cur-unit p))
+        0
+        (if (= (ct-priv? p ct) 1)
+          (vis-note p at VIS-PRIV-VARIANT at)
+          (if (= (ad-opaque? p ad) 1)
+            (vis-note p at reason at)
+            0))))))
+
+(define [(field-access-gate [p Prog] [at Int] [ad Int] [fd Int]) Int]
+  (if (< fd 0)
+    0
+    (if (= (ad-unit p ad) (cur-unit p))
+      0
+      (if (= (fd-priv? p fd) 1)
+        (vis-note p at VIS-PRIV-FIELD at)
+        (if (= (ad-opaque? p ad) 1)
+          (vis-note p at VIS-OPAQUE-FIELD at)
+          0)))))
+
+;;; `#:abi C` sitting at `n`: the flag pair that makes a type C-layouted.
+(define [(abi-c-at [p Prog] [n Int]) Int]
+  (if (and (>= n 0) (= (is-kw-node? p n) 1) (str= (name-of p n) "#:abi")
+           (str= (name-of p (next-of p n)) "C"))
+    1
+    0))
+
+;;; Skip the declaration flags in front of a `define-type`'s name: `#:pub`,
+;;; `#:opaque`, `#:shadowable`/`#:shadow` and the `#:mod <modal>` pair.
+(define [(skip-type-flags [p Prog] [n Int]) Int]
+  (if (and (>= n 0) (= (is-kw-node? p n) 1))
+    (skip-type-flags p
+      (if (= (is-valueless-flag p n) 1) (next-of p n) (next-of p (next-of p n))))
+    n))
+
+;;; Skip an `#:abi C` pair, leaving any other node in place.
+(define [(abi-skip [p Prog] [n Int]) Int]
+  (if (= (abi-c-at p n) 1) (next-of p (next-of p n)) n))
+
+;;; `(define-type [#:forall (T ...)] Name [#:abi C] (Ctor [f T] ...) ...)`
+(define [(register-adt [p Prog] [form Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (if (not (and (= (kind-of p form) KIND-LIST) (str= (name-of p (head-of p form)) "define-type")))
+      0
+      (let (([after Int] (next-of p (head-of p form))))
+        (let (([tps Int] (scan-forall p after -1))
+            ([raw-n Int] (skip-type-flags p after)))
+          ;; `Name` then `[#:abi C]`, or `[#:abi C]` then `Name`.
+          (let (([name-n Int] (if (= (abi-c-at p raw-n) 1)
+                                (next-of p (next-of p raw-n))
+                                raw-n)))
+            (let (([abi Int] (if (or (= (abi-c-at p raw-n) 1)
+                                     (= (abi-c-at p (next-of p name-n)) 1))
+                                1
+                                0)))
+              (if (< name-n 0)
+                (begin (diag p form "malformed define-type") 0)
+                (let (([ad Int] (vec-len (. g ad-names))))
+                  (begin
+                    (vec-push! (. g ad-names) name-n)
+                    (vec-push! (. g ad-tpnames) tps)
+                    (vec-push! (. g ad-ctors) -1)
+                    (vec-push! (. g ad-abi) abi)
+                    (vec-push! (. g ad-units) (cur-unit p))
+                    (vec-push! (. g ad-pubs) (decl-pub? p form))
+                    (vec-push! (. g ad-opaques)
+                      (if (= (flag-present p after name-n "#:opaque") 1) 1 0))
+                    (let loop (([ctor Int] (abi-skip p (next-of p name-n))) ([ord Int] 0))
+                      (if (>= ctor 0)
+                        (begin
+                          (register-ctor p ad ord ctor)
+                          (loop (next-of p ctor) (+ ord 1)))
+                        0))
+                    ad))))))))))
+
+;;; One constructor: name, field names and field type nodes.
+(define [(register-ctor [p Prog] [ad Int] [ord Int] [ctor Int]) Int]
+  (let (([g Globals] (. p globals))
+      ([raw Int] (if (list? p ctor) (head-of p ctor) -1)))
+    (let (([priv Int] (if (and (>= raw 0) (= (kind-of p raw) KIND-SYM)
+                               (str= (name-of p raw) "#:priv")) 1 0)))
+      (let (([name-n Int] (if (= priv 1) (next-of p raw) raw)))
+      (let (([first Int] (vec-len (. g fd-names))))
+        (if (< name-n 0)
+          (begin (diag p ctor "malformed constructor") 0)
+          (let (([n Int] (let loop (([f Int] (next-of p name-n)) ([k Int] 0))
+                  (if (< f 0)
+                    k
+                    (begin
+                      (field-decl-add p f)
+                      (loop (next-of p f) (+ k 1)))))))
+            (let (([ct Int] (ctor-add p name-n ad ord first n -1)))
+              (begin
+                (vec-set! (. g ct-next) ct (vec-at (. g ad-ctors) ad))
+                (vec-set! (. g ad-ctors) ad ct)
+                (vec-set! (. g ct-privs) ct priv)
+                (gv-add p name-n GV-CTOR ct)
+                ct)))))))))
+
+;;; One field declaration: `[name Type]`, a positional `[Type]`, or a
+;;; `#:priv`-annotated `[#:priv name Type]`.
+(define [(field-decl-add [p Prog] [f Int]) Int]
+  (let (([h Int] (head-of p f)))
+    (if (and (>= h 0) (= (kind-of p h) KIND-SYM) (str= (name-of p h) "#:priv"))
+      (let (([nm Int] (next-of p h)))
+        (field-add p nm (next-of p nm) 1))
+      (field-add p h (next-of p h) 0))))
+
+;;; `(extern #:abi C [(name [p T] ...) Ret] ...)`
+(define [(register-externs [p Prog] [form Int]) Int]
+  (let (([item Int] (skip-flag p (skip-flag p (next-of p (head-of p form))))))
+    (let loop (([cur Int] item))
+      (if (< cur 0)
+        0
+        (begin
+          (register-extern p cur)
+          (loop (next-of p cur)))))))
+
+;;; The text of a string literal without its quotes or escapes.
+(define [(unquote-text [text String]) String]
+  (let (([n Int] (str-len text)))
+    (if (or (< n 2) (not (= (str-at text 0) 34)))
+      text
+      (let (([stop Int] (- n 1)))
+        (let loop (([i Int] 1) ([acc String] ""))
+          (if (>= i stop)
+            acc
+            (let (([ch Int] (str-at text i)))
+              (if (and (= ch 92) (< (+ i 1) stop))
+                (loop (+ i 2) (str-concat acc (str-sub text (+ i 1) 1)))
+                (loop (+ i 1) (str-concat acc (str-sub text i 1)))))))))))
+
+;;; The `(#:link-name "c_sym")` annotation that may follow an extern
+;;; declaration's return type: the real C symbol, unquoted into the arena so
+;;; `lower_cg` can emit it verbatim.  `-1` when the declaration has none.
+(define [(extern-link [p Prog] [ret-n Int]) Int]
+  (let (([flag Int] (next-of p ret-n)))
+    (if (and (>= flag 0) (= (is-list? p flag) 1)
+             (str= (name-of p (head-of p flag)) "#:link-name"))
+      (let (([lit Int] (child p flag 1)))
+        (if (< lit 0)
+          -1
+          (add-node (. p arena) 0 (unquote-text (name-of p lit)) 0)))
+      -1)))
+
+(define [(register-extern [p Prog] [item Int]) Int]
+  (let (([sig-n Int] (head-of p item)))
+    (let (([ret-n Int] (next-of p sig-n))
+        ([name-n Int] (if (< sig-n 0) -1 (head-of p sig-n))))
+      (if (or (< sig-n 0) (< ret-n 0) (< name-n 0))
+        (begin (diag p item "malformed extern declaration") 0)
+        (let (([tys (Vec Int)] (vec-new))
+            ([tenv (Vec Int)] (vec-new)))
+          (begin
+            (let loop (([q Int] (next-of p name-n)))
+              (if (>= q 0)
+                (begin
+                  ;; `q` is one parameter `[name Type]`: its *type* is the next
+                  ;; node after the parameter's head, not the parameter's next
+                  ;; sibling (which used to hand `elab-type` the following
+                  ;; parameter's whole `[name Type]` list).
+                  (vec-push! tys
+                    (elab-type p (if (list? p q) (next-of p (head-of p q)) -1) tenv))
+                  (loop (next-of p q)))
+                0))
+            (let (([gid Int] (global-add p name-n GL-EXTERN
+                    (ty-fn p tys (elab-type p ret-n tenv))
+                    -1)))
+              (begin
+                (vec-set! (. (. p globals) gl-links) gid (extern-link p ret-n))
+                (vec-set! (. (. p globals) gl-flags) gid GLF-PUB)
+                (gv-add p name-n GV-FUN gid)
+                gid))))))))
+
+;;; `(define-sig [#:manual-proof] [#:forall (T ...)] Name item ...)`
+(define [(register-sig [p Prog] [form Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([first Int] (next-of p (head-of p form))))
+      (let (([name-n Int] (skip-decl-flags p first)))
+        (if (< name-n 0)
+          (begin (diag p form "malformed define-sig") 0)
+          (let (([sg Int] (vec-len (. g sg-names))))
+            (begin
+              (vec-push! (. g sg-names) name-n)
+              (vec-push! (. g sg-primals) -1)
+              (vec-push! (. g sg-duals) -1)
+              (vec-push! (. g sg-units) (cur-unit p))
+              (vec-push! (. g sg-pubs) (decl-pub? p form))
+              (vec-push! (. g sg-mps) (flag-present p first name-n "#:manual-proof"))
+              (vec-push! (. g sg-tpnames)
+                (scan-forall p first name-n))
+              (sig-cur-set p sg)
+              (sig-env-bind p sg (scan-forall p first name-n))
+              (sig-walk-states p sg (next-of p name-n) 0)
+              (sig-walk-states p sg (next-of p name-n) 1)
+              (sig-walk-items p sg (next-of p name-n))
+              (sig-cur-set p -1)
+              sg)))))))
+
+;;; One `#:effect` operation: `(op [p T] ...)` plus its return type node.
+(define [(register-effect [p Prog] [sg Int] [sig-n Int] [ret-n Int]) Int]
+  (let (([name-n Int] (if (< sig-n 0) -1 (head-of p sig-n))))
+    (if (or (< name-n 0) (< ret-n 0))
+      (begin (diag p sig-n "malformed signature item") 0)
+      (let (([params Int] (sig-param-nodes p (next-of p name-n)))) (let (([n Int] (list-length (. p core) params))) 
+        (let (([ef Int] (effect-add p name-n sg params n ret-n 0 -1)))
+          (begin (gv-add p name-n GV-EFFECT ef) ef)))))))
+
+;;; `#:mode #:hybrid|#:flat|#:stacklet|#:passive` -> a `MODE-*` code.
+(define [(mode-of-node [p Prog] [n Int]) Int]
+  (if (< n 0)
+    -1
+    (if (not (= (kind-of p n) KIND-SYM))
+      -1
+      (let (([t String] (name-of p n)))
+        (cond
+          ((str= t "#:flat") MODE-FLAT)
+          ((str= t "#:stacklet") MODE-STACKLET)
+          ((str= t "#:passive") MODE-PASSIVE)
+          ((str= t "#:hybrid") MODE-HYBRID)
+          (else -1))))))
+
+;;; The `#:mode` of a declaration (between `first` and `stop`), default hybrid.
+(define [(mode-code-of [p Prog] [first Int] [stop Int]) Int]
+  (let (([m Int] (mode-of-node p (flag-value p first stop "#:mode"))))
+    (if (< m 0) MODE-HYBRID m)))
+
+;;; `#:as name` on `define-alg`; the signature name stands in when absent.
+(define [(alg-name [p Prog] [flags Int] [fallback Int]) Int]
+  (let (([nm Int] (flag-value p flags -1 "#:as")))
+    (if (>= nm 0) nm fallback)))
+
+;;; `(define-alg (Sig) #:as name (define #:effect (op ...) body) ...)`
+;;; `(define-alg [#:pub] [#:partial] (Sig ...) #:as name #:as-type Ty
+;;;              #:id my-id #:ambient #:from e ... <items>)`.
+(define [(register-alg [p Prog] [form Int]) Int]
+  (let (([g Globals] (. p globals))
+      ([sig-n Int] (first-list-child p form)))
+    (let (([sg Int] (alg-sig-id p sig-n)))
+      (if (< sg -1)
+        (begin (diag p form "define-alg needs a known signature") 0)
+        (let (([rest Int] (next-of p sig-n)))
+          (let (([name-n Int] (alg-name p rest sig-n))
+              ([tyn Int] (if (>= (flag-value p rest -1 "#:as-type") 0)
+                           (flag-value p rest -1 "#:as-type")
+                           (flag-value p rest -1 "#:as-ty")))
+              ([al Int] (vec-len (. g al-names))))
+            (begin
+              ;; a `(define-sig #:manual-proof ...)` obligation is discharged by
+              ;; marking the implementing algebra `#:manual-proof`
+              (mp-sig-check p form sg
+                (if (or (= (flag-present p (next-of p (head-of p form)) sig-n
+                             "#:manual-proof") 1)
+                        (= (flag-present p rest -1 "#:manual-proof") 1))
+                  1
+                  0))
+              (vec-push! (. g al-names) name-n)
+              (vec-push! (. g al-sig) sg)
+              (vec-push! (. g al-hands) (alg-clause-spine p rest (vec-new)))
+              (vec-push! (. g al-tynames) tyn)
+              (vec-push! (. g al-ids) (flag-value p rest -1 "#:id"))
+              (vec-push! (. g al-partial)
+                (if (= (flag-present p rest -1 "#:partial") 1) 1
+                    (if (= (flag-present p form sig-n "#:partial") 1) 1 0)))
+              (vec-push! (. g al-froms) (flag-spine p rest "#:from"))
+              (vec-push! (. g al-ambient)
+                (if (= (flag-present p rest -1 "#:ambient") 1) 1
+                    (if (= (flag-present p form sig-n "#:ambient") 1) 1 0)))
+              (vec-push! (. g al-mode) (mode-code-of p rest sig-n))
+              (vec-push! (. g al-units) (cur-unit p))
+              (vec-push! (. g al-pubs) (decl-pub? p form))
+              (vec-push! (. g al-targs) (alg-targs p sig-n))
+              (gv-add p name-n GV-ALG al)
+              ;; SH-8: the passive methods of a `(Sig Ty*)` algebra are the
+              ;; root dictionary's `(Sig, Type*)` instances
+              (alg-dict-add p sg al)
+              al)))))))
+
+;;; The resolved type arguments of a `(Sig Ty*)` algebra head, as a Core spine.
+(define [(alg-targs [p Prog] [sig-n Int]) Int]
+  (if (or (< sig-n 0) (not (= (kind-of p sig-n) KIND-LIST)))
+    -1
+    (let (([args (Vec Int)] (vec-new))
+        ([tenv (Vec Int)] (tenv-new)))
+      (begin
+        (let loop (([cur Int] (next-of p (head-of p sig-n))))
+          (if (< cur 0)
+            0
+            (begin
+              (if (= (is-kw-node? p cur) 1)
+                0
+                (begin (vec-push! args (elab-type p cur tenv)) 0))
+              (loop (next-of p cur)))))
+        (c-list-of p args)))))
+
+;;; The signature id of an `(alg ...)`/`define-alg` head: -1 for an anonymous
+;;; structural `(sig ...)`, -2 when the head is missing or names nothing.
+(define [(alg-sig-id [p Prog] [sig-n Int]) Int]
+  (if (or (< sig-n 0) (not (= (kind-of p sig-n) KIND-LIST)))
+    -2
+    (let (([h Int] (head-of p sig-n)))
+      (if (< h 0)
+        -2
+        (if (str= (name-of p h) "sig")
+          -1
+          (sig-find p (name-of p h)))))))
+
+;;; Every `#:from expr` of a declaration, as a surface list spine.
+(define [(flag-spine [p Prog] [items Int] [key String]) Int]
+  (let (([out (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([cur Int] items))
+        (if (< cur 0)
+          0
+          (if (and (= (kind-of p cur) KIND-SYM) (str= (name-of p cur) key))
+            (begin
+              (if (>= (next-of p cur) 0)
+                (begin (vec-push! out (next-of p cur)) 0)
+                0)
+              (loop (next-of p (next-of p cur))))
+            (if (= (is-kw-node? p cur) 1)
+              (if (= (is-valueless-flag p cur) 1)
+                (loop (next-of p cur))
+                (loop (next-of p (next-of p cur))))
+              (loop (next-of p cur))))))
+      (c-list-of p out))))
+
+;;; `(define (name ...) Ret body ...)` — a template, instantiated eagerly when
+;;; it is not generic.  `(define name value)` is a top-level constant instead.
+(define [(register-define [p Prog] [form Int]) Int]
+  (let (([g Globals] (. p globals))
+        ([sig-n Int] (skip-decl-flags p (next-of p (head-of p form)))))
+    (if (< sig-n 0)
+      (begin (diag p form "malformed define") 0)
+      (if (= (kind-of p sig-n) KIND-SYM)
+        ;; `(define name value)`: a compile-time constant, elaborated on demand
+        ;; by `elab-value-define` and inlined at every use site.
+        (register-value p form sig-n)
+        (let (([s Sig] (parse-define p form))
+              ([name-n Int] (head-of p sig-n)))
+          (if (< name-n 0)
+            (begin (diag p form "malformed define") 0)
+            (let (([tmpl Int] (global-add p name-n GL-TEMPLATE -1 form)))
+              (begin
+                (vec-set! (. g gl-flags) tmpl (define-flags p form))
+                (gv-add p name-n GV-FUN tmpl)
+                (if (< (. s s-tps) 0)
+                  (declare-instance-fty p s (instantiate p tmpl (vec-new)))
+                  0)
+                tmpl))))))))
+
+;;; `(define name value)`: register the constant; its value node rides in
+;;; `gl-surf` and its elaborated Core body is memoised in `gl-bodies`.
+;;;
+;;; A `(define name (alg ...))` value is an *anonymous algebra expression* bound
+;;; to a name (`docs/syntax.md` §"Algebra Forms & Scoped Installation"), so it
+;;; registers as an algebra that `with-alg`/`#:from` can install.
+(define [(register-value [p Prog] [form Int] [name-n Int]) Int]
+  (let (([value-n Int] (next-of p name-n)))
+    (if (< value-n 0)
+      (begin (diag p form "malformed define") 0)
+      (if (= (kind-of p value-n) KIND-LIST)
+        (if (= (inline-alg? p (head-of p value-n)) 1)
+          (register-alg-value p value-n name-n)
+          (gv-add p name-n GV-VALUE
+            (global-flag-add p (global-add p name-n GL-VALUE -1 value-n) form)))
+        (gv-add p name-n GV-VALUE
+          (global-flag-add p (global-add p name-n GL-VALUE -1 value-n) form))))))
+
+;;; Publish the module-visibility flags of a top-level declaration on its global.
+(define [(global-flag-add [p Prog] [gid Int] [form Int]) Int]
+  (begin
+    (vec-set! (. (. p globals) gl-flags) gid
+      (if (= (decl-pub? p form) 1) GLF-PUB 0))
+    gid))
+
+;;; Register `(define name (alg (Sig) <items> #:from e ...))`.
+(define [(register-alg-value [p Prog] [e Int] [name-n Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([flag-start Int] (next-of p (head-of p e))))
+      (let (([sig-n Int] (skip-decl-flags p flag-start)))
+        (let (([sg Int] (alg-sig-id p sig-n)))
+          (if (< sg -1)
+            (begin (diag p e "algebra value needs a known signature") 0)
+            (let (([al Int] (vec-len (. g al-names))))
+              (begin
+                (mp-sig-check p e sg
+                  (flag-present p flag-start sig-n "#:manual-proof"))
+                (vec-push! (. g al-names) name-n)
+                (vec-push! (. g al-sig) sg)
+                (vec-push! (. g al-hands) (alg-clause-spine p (next-of p sig-n) (vec-new)))
+                (vec-push! (. g al-tynames) -1)
+                (vec-push! (. g al-ids) (flag-value p e -1 "#:id"))
+                (vec-push! (. g al-partial) (if (= (flag-present p e -1 "#:partial") 1) 1 0))
+                (vec-push! (. g al-froms) (flag-spine p (next-of p sig-n) "#:from"))
+                (vec-push! (. g al-ambient) (if (= (flag-present p e -1 "#:ambient") 1) 1 0))
+                (vec-push! (. g al-mode) (mode-code-of p e -1))
+                (vec-push! (. g al-units) (cur-unit p))
+                (vec-push! (. g al-pubs) 1)
+                (gv-add p name-n GV-ALG al)
+                al))))))))
+
+;;; Publish an instance's function type as soon as its *signature* is known.
+;;; Calls then resolve through `gl-fty` alone and never have to elaborate the
+;;; callee's body inline — which used to nest one whole elaboration chain per
+;;; forward reference (the deepest one pushed the self-hosted compiler past the
+;;; 8 MB stack limit).
+(define [(declare-instance-fty [p Prog] [s Sig] [inst Int]) Int]
+  (let (([g Globals] (. p globals))
+      ([tenv (Vec Int)] (vec-new))
+      ([tys (Vec Int)] (vec-new)))
+    (begin
+      (let loop (([k Int] 0))
+        (if (>= k (sig-nparams s))
+          0
+          (begin
+            (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
+            (loop (+ k 1)))))
+      (vec-set! (. g gl-fty) inst
+        (ty-fn p tys (elab-type p (. s s-ret) tenv)))
+      0)))
+
+;;; Create (or reuse) the monomorphic instance of `tmpl` at `targs`.
+(define [(instantiate [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([found Int] (inst-find p tmpl targs)))
+      (if (>= found 0)
+        found
+        (let (([inst Int] (global-add p (vec-at (. g gl-names) tmpl) GL-INSTANCE -1
+                (vec-at (. g gl-surf) tmpl))))
+          (begin
+            (vec-set! (. g gl-templates) inst tmpl)
+            (vec-set! (. g gl-targs) inst (targs-spine p targs))
+            (vec-set! (. g gl-flags) inst (vec-at (. g gl-flags) tmpl))
+            (vec-set! (. g gl-units) inst (vec-at (. g gl-units) tmpl))
+            (vec-set! (. g gl-insts) tmpl
+              (c-list p inst (vec-at (. g gl-insts) tmpl)))
+            (vec-push! (. p p-decls) inst)
+            inst))))))
+
+(define [(targs-spine [p Prog] [targs (Vec Int)]) Int]
+  (let (([c Core] (. p core)))
+    (let loop (([k Int] (- (vec-len targs) 1)) ([acc Int] -1))
+      (if (< k 0) acc (loop (- k 1) (c-list p (vec-at targs k) acc))))))
+
+;;; Instantiate and elaborate the body of one instance.  A body is elaborated in
+;;; the unit that declared its template (name resolution and visibility are
+;;; unit-scoped); the caller's unit is restored afterwards, because a body
+;;; reached through `template-call` must not leave the callee's unit behind.
+(define [(elab-instance [p Prog] [inst Int]) Int]
+  (let (([saved Int] (cur-unit p)))
+    (begin
+      (cur-unit-set p (gl-unit-of p inst))
+      (let (([r Int] (elab-instance* p inst)))
+        (begin (cur-unit-set p saved) r)))))
+
+(define [(elab-instance* [p Prog] [inst Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (if (not (= (vec-at (. g gl-kinds) inst) GL-INSTANCE))
+      0
+      (if (>= (vec-at (. g gl-bodies) inst) 0)
+        0
+        (let (([s Sig] (parse-define p (vec-at (. g gl-surf) inst)))
+            ([tenv (Vec Int)] (vec-new)))
+          (begin
+            (let bind (([tp Int] (. s s-tps))
+                ([arg Int] (vec-at (. g gl-targs) inst)))
+              (if (or (< tp 0) (< arg 0))
+                0
+                (begin
+                  (tenv-bind tenv (p-a (. p core) tp) (p-a (. p core) arg))
+                  (bind (p-b (. p core) tp) (p-b (. p core) arg)))))
+            (let (([tys (Vec Int)] (vec-new))
+                ([n Int] (sig-nparams s)))
+              (begin
+                (let loop (([k Int] 0))
+                  (if (>= k n)
+                    0
+                    (begin
+                      (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
+                      (loop (+ k 1)))))
+                (let (([rty Int] (elab-type p (. s s-ret) tenv)))
+                  (let (([fty Int] (ty-fn p tys rty)))
+                    (begin
+                      (vec-set! (. g gl-fty) inst fty)
+                      (scope-push p)
+                      (let (([pvs (Vec Int)] (vec-new)))
+                        (begin
+                          (let loop2 (([k Int] 0))
+                            (if (>= k n)
+                              0
+                              (let (([v Int] (var-new p
+                                                      (plain-name p (sig-param-name s k))
+                                                      (vec-at tys k))))
+                                (begin
+                                  (vec-push! pvs v)
+                                  (scope-bind p v)
+                                  (loop2 (+ k 1))))))
+                          (vec-set! (. g gl-pvars) inst (targs-spine p pvs))))
+                      ;; Publish a placeholder body *before* elaborating the
+                      ;; real one: `gl-bodies >= 0` is the "already handled"
+                      ;; test, so recursive and mutually recursive calls find
+                      ;; this very instance (whose `gl-fty`/`gl-pvars` are
+                      ;; already in place) instead of re-entering `elab-instance`
+                      ;; and diverging.  The real body overwrites it below.
+                      (vec-set! (. g gl-bodies) inst (c-unit p))
+                      (let (([rowbase Int] (vec-len (. p p-row))))
+                      (begin
+                        (row-push-form p (. s s-row) tenv)
+                        (let (([body Int] (elab-define-body p (vec-at (. g gl-surf) inst) s rty tenv)))
+                          (begin
+                            (row-trunc p rowbase)
+                            0
+                            (scope-pop p)
+                            (vec-set! (. g gl-bodies) inst
+                              (coerce p (. s s-ret) body (p-ty (. p core) body) rty))
+                            0)))))))))))))))
+
+;;; A call through a template: infer its `#:forall` arguments, then call the
+;;; monomorphic instance.
+(define [(template-call [p Prog] [node Int] [tmpl Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
+  (let (([g Globals] (. p globals)))
+    (let (([s Sig] (parse-define p (vec-at (. g gl-surf) tmpl))))
+      (if (< (. s s-tps) 0)
+        (template-call-mono p node tmpl s args expected tenv ret)
+        (template-call-generic p node tmpl s args expected tenv ret)))))
+
+(define [(template-call-mono [p Prog] [node Int] [tmpl Int] [s Sig] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
+  (let (([g Globals] (. p globals))
+      ([inst Int] (instantiate p tmpl (vec-new))))
+    (begin
+      ;; The signature already fixed `gl-fty` at registration; the body is
+      ;; elaborated by `elab-program`'s worklist, never inline here.
+      (if (>= (vec-at (. g gl-fty) inst) 0)
+        0
+        (elab-instance p inst))
+      (elab-call-with p node inst (vec-at (. g gl-fty) inst)
+        (sig-nparams s) args expected tenv ret))))
+
+(define [(template-call-generic [p Prog] [node Int] [tmpl Int] [s Sig] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
+  (let (([g Globals] (. p globals))
+        ([genv (Vec Int)] (vec-new))
+      ([targs (Vec Int)] (vec-new))
+      ([n Int] (sig-nparams s))
+      ([vals (Vec Int)] (vec-new)))
+    (begin
+      (check-arity p node n (count-args p args))
+      (let loop (([tp Int] (. s s-tps)))
+        (if (>= tp 0)
+          (let (([mv Int] (ty-mvar-fresh p)))
+            (begin
+              (tenv-bind genv (p-a (. p core) tp) mv)
+              (vec-push! targs mv)
+              (loop (p-b (. p core) tp))))
+          0))
+      (let args-loop (([a Int] args) ([k Int] 0))
+        (if (< a 0)
+          0
+          (if (>= k n)
+            0
+            (if (and (= (kind-of p a) KIND-SYM) (= (is-kw (name-of p a)) 1))
+              (args-loop (next-of p a) k)
+              (let (([want Int] (elab-type p (sig-param-ty s k) genv)))
+                (let (([v Int] (elab-expr p a want tenv ret)))
+                  (begin
+                    (vec-push! vals (coerce p a v (p-ty (. p core) v) want))
+                    (args-loop (next-of p a) (+ k 1)))))))))
+      (let solve (([k Int] 0))
+        (if (>= k (vec-len targs))
+          0
+          (let (([solved Int] (ty-solved (. p types) (vec-at targs k))))
+            (begin
+              (vec-set! targs k (if (= (ty-is-mvar solved) 1) TY-HANDLE solved))
+              (solve (+ k 1))))))
+      (let (([inst Int] (instantiate p tmpl targs)))
+        (begin
+          (elab-instance p inst)
+          (let (([fty Int] (vec-at (. g gl-fty) inst)))
+            (coerce-to p node
+              (c-app p (c-global p inst fty) (c-list-of p vals)
+                (ty-arg (. p types) fty
+                  (- (ty-arity (. p types) fty) 1)))
+              expected)))))))
+
+;;; `elab-program`: declarations first, then a worklist of instance bodies.
+(define [(elab-program [p Prog]) Int]
+  (let (([n Int] (vec-len (ar-roots (. p arena)))))
+    (begin
+      ;; SH-7: learn the module/import structure first, so registration and every
+      ;; later reference resolve under the right unit.
+      (register-units p)
+      ;; SH-8: the built-in `PlaceElab` heads (`.`, `&*`, `.*`, `ref:proj`)
+      (places-init p)
+      (let loop (([i Int] 0))
+        (if (>= i n)
+          0
+          (begin
+            (cur-unit-set p (root-unit-of p i))
+            (register-adt p (vec-at (ar-roots (. p arena)) i))
+            (loop (+ i 1)))))
+      ;; SH-8: signatures are registered in their own pass, *before* any
+      ;; definition or algebra.  Imports are loaded after the file that names
+      ;; them, so an algebra may well mention a signature declared in a unit
+      ;; whose forms come later in `ar-roots`; registering signatures first makes
+      ;; `sig-find` see it regardless of that order.
+      (let loop2 (([i Int] 0))
+        (if (>= i n)
+          0
+          (let (([form Int] (vec-at (ar-roots (. p arena)) i)))
+            (begin
+              (cur-unit-set p (root-unit-of p i))
+              (if (= (kind-of p form) KIND-LIST)
+                (let (([op String] (name-of p (head-of p form))))
+                  (if (str= op "define-sig") (register-sig p form) 0))
+                0)
+              (loop2 (+ i 1))))))
+      (let loop2b (([i Int] 0))
+        (if (>= i n)
+          0
+          (let (([form Int] (vec-at (ar-roots (. p arena)) i)))
+            (begin
+              (cur-unit-set p (root-unit-of p i))
+              (if (= (kind-of p form) KIND-LIST)
+                (let (([op String] (name-of p (head-of p form))))
+                  (cond
+                    ((str= op "define") (register-define p form))
+                    ((str= op "extern") (register-externs p form))
+                    ((str= op "define-alg") (register-alg p form))
+                    (else 0)))
+                0)
+              (loop2b (+ i 1))))))
+      (let loop3 (([k Int] 0))
+        (if (>= k (vec-len (. p p-decls)))
+          0
+          (begin
+            (elab-instance p (vec-at (. p p-decls) k))
+            (loop3 (+ k 1)))))
+      (diag-count-of (. p diags)))))
+
+;;; Driver entry: elaborate every root of `arena` and return the unit.
+(define [(elab-check [arena Arena]) Prog]
+  (let (([p Prog] (new-prog arena)))
+    (begin
+      (elab-program p)
+      p)))
+
+

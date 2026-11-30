@@ -6,6 +6,9 @@ import Semantics
 Clean Agda-style runtime typing for the erased CEK machine (`Semantics.lean`),
 tracking stack-disciplined region bounds so that `letExit` / `promptReturn`
 freeing preserves store, value, and stack well-typedness without dangling pointers.
+
+This module is specification only — it declares no proof.  The facts *about* these
+definitions live in `Proofs/Runtime.lean`.
 -/
 
 namespace Irinquia
@@ -22,7 +25,11 @@ inductive RTy where
   | algPass (a : RTy)
   | algAct  (bRet : RTy)
   | contP   (p : PromptId)
-  /-- Recursive (iso-recursive, erased) type `μa.A`: `roll`/`unroll` fold and unfold it. -/
+  /-- Recursive (iso-recursive, erased) type `μa.A`: `roll`/`unroll` fold and unfold it.
+      Note: full type-variable substitution for `RTy.mu` (keeping `RTy` closed without a `tv`
+      index across Layer 1) is deferred so Layer 1's `RTy.wfB`/`RTy.modality`/`RTyping`
+      inversion infrastructure stays clean and self-contained; `SupportedFrag` guards `roll`/`unroll`
+      with `Ty.muFlat`. -/
   | mu      (a : RTy)
   /-- Linear continuation handle `cont_D(k)` abbreviated at the payload/return type `a`. -/
   | contD   (k : ContId) (a : RTy)
@@ -93,88 +100,22 @@ def RTy.isLinRes : RTy → Bool
 
 /-- Boolean check: the runtime type `a` admits a recursive-closure value `recLam`.
 
-    A recursive closure is a value of the *fixed-point* type, so it may only be admitted at
-    types whose values no elimination transition inspects.  The canonical-value discipline is
-    what every elimination step relies on: `app` demands a `.lam`, `split` a `.pair`, `case`
-    an `inl`/`inr`, `unroll` a `.roll`, `get`/`replace`/`projRef` a `.loc`, `absurd` a
-    `.bot`-typed value, `resume` a `.contD`, `consumeLin` a `.loc`, and each is justified by
-    the matching inversion lemma (`rtyping_empty_lam`, `rtyping_empty_pair`, …).  Admitting a
-    recursive closure at any of those types would leave a *well-typed* elimination stuck, so
-    the check `recOk` keeps `recLam` (and therefore `fix`) at the *opaque* types `unit`,
-    `algPass` and `contP`, whose values are never taken apart. -/
+    Admits opaque types (`unit`, `algPass`, `contP`) as well as closed/top-region arrow types
+    `.arrow 0 a b` (so standard recursive functions `fix (λf. λx. ...)` are typable and
+    `app (.recLam e) v` unfolds via `Step.appRecBeta`).  Every `recOk` type remains droppable
+    (`l0`), since `RTy.modality (.arrow 0 _ _) = Modality.any`. -/
 def RTy.recOk : RTy → Bool
-  | .unit      => true
-  | .algPass _ => true
-  | .contP _   => true
-  | _          => false
+  | .unit        => true
+  | .algPass _   => true
+  | .contP _     => true
+  | .arrow 0 _ _ => true
+  | _            => false
 
 /-- Payload type of a stored cell: a linear-capability cell stores a `unit` payload (the
     capability, not the resource, has type `.linRes r`); every other cell stores a value of
     its own type. -/
 def RTy.payloadTy (a : RTy) : RTy :=
   if a.isLinRes then .unit else a
-
-theorem isLinRes_linRes (r : Nat) : (RTy.linRes r).isLinRes = true := rfl
-
-theorem payloadTy_of_not_linRes {a : RTy} (h : a.isLinRes = false) : a.payloadTy = a := by
-  simp [RTy.payloadTy, h]
-
-/-- `Modality.meet` has `l0` lower component exactly when both factors do. -/
-theorem modality_meet_lower_l0 {m1 m2 : Modality} (h : (Modality.meet m1 m2).lower = .l0) :
-    m1.lower = .l0 ∧ m2.lower = .l0 := by
-  cases hm1 : m1.lower <;> cases hm2 : m2.lower <;>
-    simp [Modality.meet, Lower.add, hm1, hm2] at h
-  exact ⟨rfl, rfl⟩
-
-/-- A droppable product type has droppable components. -/
-theorem rty_modality_prod_l0 {a b : RTy} (h : (RTy.modality (.prod a b)).lower = .l0) :
-    a.modality.lower = .l0 ∧ b.modality.lower = .l0 :=
-  modality_meet_lower_l0 h
-
-/-- A droppable sum type has droppable components. -/
-theorem rty_modality_sum_l0 {a b : RTy} (h : (RTy.modality (.sum a b)).lower = .l0) :
-    a.modality.lower = .l0 ∧ b.modality.lower = .l0 :=
-  modality_meet_lower_l0 h
-
-/-- A droppable (`l0`) type is never a linear capability type. -/
-theorem isLinRes_false_of_l0 {a : RTy} (h : a.modality.lower = .l0) : a.isLinRes = false := by
-  cases a with
-  | unit => rfl
-  | bot => rfl
-  | prod a b => rfl
-  | sum a b => rfl
-  | arrow r a b => rfl
-  | ref r a => rfl
-  | algPass a => rfl
-  | algAct a => rfl
-  | contP a => rfl
-  | mu a => rfl
-  | contD a b => exact absurd h (by simp [RTy.modality, Modality.lin])
-  | linRes r => exact absurd h (by simp [RTy.modality, Modality.lin])
-
-/-- Every `recOk` (opaque) type is droppable (`l0`): the three admitted types are `unit`,
-    `algPass` and `contP`, all of which have the `any` (`l0`) modality. -/
-theorem recOk_modality_l0 {a : RTy} (h : a.recOk = true) : a.modality.lower = .l0 := by
-  cases a with
-  | unit => rfl
-  | bot => simp [RTy.recOk] at h
-  | prod a b => simp [RTy.recOk] at h
-  | sum a b => simp [RTy.recOk] at h
-  | arrow r a b => simp [RTy.recOk] at h
-  | ref r a => simp [RTy.recOk] at h
-  | algPass a => rfl
-  | algAct a => simp [RTy.recOk] at h
-  | contP p => rfl
-  | mu a => simp [RTy.recOk] at h
-  | contD k a => simp [RTy.recOk] at h
-  | linRes r => simp [RTy.recOk] at h
-
-/-- Linear capability types are `l1`. -/
-theorem rty_modality_linRes (r : Nat) : (RTy.modality (.linRes r)) = Modality.lin := rfl
-
-/-- Continuation handle types are `l1`. -/
-theorem rty_modality_contD (k : ContId) (a : RTy) :
-    (RTy.modality (.contD k a)) = Modality.lin := rfl
 
 /-- Runtime typing context for `n` value variables (`none` = region-inaccessible). -/
 abbrev RCtx (n : Nat) := Fin n → Option RTy
@@ -276,7 +217,7 @@ def usesLevel (n : Nat) : {s : TermSort} → ETerm s n → Nat → Nat
   | _, .fix v, lvl        => usesLevel n v lvl
   | _, .absurd v, lvl     => usesLevel n v lvl
   | _, .borReg x e, lvl   => bit ((n - 1 - x.val) == lvl) + usesLevel (n + 1) e lvl
-  | _, .refNew v, lvl     => usesLevel n v lvl
+  | _, .refNew _ v, lvl   => usesLevel n v lvl
   | _, .get v, lvl        => usesLevel n v lvl
   | _, .replace v1 v2, lvl => usesLevel n v1 lvl + usesLevel n v2 lvl
   | _, .projRef _ v, lvl  => usesLevel n v lvl
@@ -287,19 +228,11 @@ def usesLevel (n : Nat) : {s : TermSort} → ETerm s n → Nat → Nat
   | _, .consumeLin v, lvl    => usesLevel n v lvl
   | _, .capture, _           => 0
 
-theorem usesLevel_withAlgAct {n : Nat} (v : EVal n) (e : EExpr (n + 1)) (lvl : Nat) :
-    usesLevel n (ETerm.withAlgAct v e) lvl
-      = usesLevel n v lvl + usesLevel (n + 1) e lvl := rfl
-
 /-- `BinderOK a e`: the binder of type `a` and body `e : ETerm s (n+1)` is used correctly.
     A droppable (`l0`) binder is affine; a linear binder must be used exactly once in an
     owning position (its level is `n`, the context size of the body minus one). -/
 def BinderOK {n : Nat} (a : RTy) (e : ETerm .expr (n + 1)) : Prop :=
   a.modality.lower = .l0 ∨ usesLevel (n + 1) e n = 1
-
-theorem binderOK_l0 {n : Nat} {a : RTy} (e : ETerm .expr (n + 1))
-    (h : a.modality.lower = .l0) : BinderOK a e :=
-  Or.inl h
 
 /-- Two-binder usage check (for `split`): the two bound variables, at levels `n` and
     `n + 1` of the body's context `n + 2`, are each used exactly once unless droppable. -/
@@ -307,33 +240,48 @@ def BinderOK2 {n : Nat} (a1 a2 : RTy) (e : ETerm .expr (n + 2)) : Prop :=
   (a1.modality.lower = .l0 ∨ usesLevel (n + 2) e n = 1) ∧
   (a2.modality.lower = .l0 ∨ usesLevel (n + 2) e (n + 1) = 1)
 
-/-- The level of the innermost bound variable is the body's context size minus one. -/
-theorem usesLevel_letReg {n : Nat} (e1 : EExpr n) (e2 : EExpr (n + 1)) (lvl : Nat) :
-    usesLevel n (.letReg e1 e2) lvl = usesLevel n e1 lvl + usesLevel (n + 1) e2 lvl :=
-  rfl
-
-/-- Choice-free reflexivity of `Nat`'s boolean equality (the `LawfulBEq Nat` instance
-    route pulls in `Classical.choice`). -/
-theorem nat_beq_self (a : Nat) : (a == a) = true := by
-  induction a with
-  | zero => rfl
-  | succ a ih => exact ih
-
-theorem usesLevel_var_level {n : Nat} (y : Fin n) :
-    usesLevel n (ETerm.var y) (n - 1 - y.val) = 1 :=
-  Eq.trans (congrArg bit (nat_beq_self (n - 1 - y.val))) rfl
-
-theorem usesLevel_var_other {n : Nat} (y : Fin n) {lvl : Nat} (h : n - 1 - y.val ≠ lvl) :
-    usesLevel n (ETerm.var y) lvl = 0 := by
-  show bit ((n - 1 - y.val) == lvl) = 0
-  cases hb : ((n - 1 - y.val) == lvl) with
-  | true => exact absurd (Nat.beq_eq.mp hb) h
-  | false => rfl
-
 
 /-! ## Linear obligation accounting (shared by the runtime configurations) -/
 
-namespace Proofs
+/-- `oblCount t x`: owning occurrences of the variable at index `x`, using the same traversal
+    as `termObligsσ` (so a closure body is counted too). -/
+def oblCount : {s : TermSort} → {n : Nat} → ETerm s n → Fin n → Nat
+  | _, _, .var y, x => bit (y.val == x.val)
+  | _, _, .unit, _ => 0
+  | _, _, .loc _, _ => 0
+  | _, _, .lam e, x => oblCount e x.succ
+  | _, _, .recLam _, _ => 0
+  | _, _, .capture, _ => 0
+  | _, _, .pair v1 v2, x => oblCount v1 x + oblCount v2 x
+  | _, _, .inl v, x => oblCount v x
+  | _, _, .inr v, x => oblCount v x
+  | _, _, .roll v, x => oblCount v x
+  | _, _, .algPass, _ => 0
+  | _, _, .algAct, _ => 0
+  | _, _, .contP _, _ => 0
+  | _, _, .contD _, _ => 0
+  | _, _, .val v, x => oblCount v x
+  | _, _, .app v1 v2, x => oblCount v1 x + oblCount v2 x
+  | _, _, .letReg e1 e2, x => oblCount e1 x + oblCount e2 x.succ
+  | _, _, .split v e, x => oblCount v x + oblCount e x.succ.succ
+  | _, _, .case v e1 e2, x => oblCount v x + oblCount e1 x.succ + oblCount e2 x.succ
+  | _, _, .unroll v e, x => oblCount v x + oblCount e x.succ
+  | _, _, .fix v, x => oblCount v x
+  | _, _, .absurd v, x => oblCount v x
+  | _, _, .borReg y e, x => bit (y.val == x.val) + oblCount e x.succ
+  | _, _, .refNew _ v, x => oblCount v x
+  | _, _, .get v, x => oblCount v x
+  | _, _, .replace v1 v2, x => oblCount v1 x + oblCount v2 x
+  | _, _, .projRef _ v, x => oblCount v x
+  | _, _, .withAlgPass v e, x => oblCount v x + oblCount e x.succ
+  | _, _, .withAlgAct v e, x => oblCount v x + oblCount e x.succ
+  | _, _, .resume vK _ v, x => oblCount vK x + oblCount v x
+  | _, _, .allocLin _, _ => 0
+  | _, _, .consumeLin v, x => oblCount v x
+
+
+
+
 
 def IsUnconsumedLinR (S : Store) (l : Loc) : Prop :=
   ∃ cells cell, S[l.regId]? = some (.active cells) ∧ cells[l.cellId]? = some cell ∧
@@ -401,7 +349,7 @@ def termObligsσ (S : Store) {n : Nat} (σ : Fin n → List Loc) :
   | _, .fix v        => termObligsσ S σ v
   | _, .absurd v     => termObligsσ S σ v
   | _, .borReg x e   => σ x ++ termObligsσ S (liftOblig σ) e
-  | _, .refNew v     => termObligsσ S σ v
+  | _, .refNew _ v   => termObligsσ S σ v
   | _, .get v        => termObligsσ S σ v
   | _, .replace v1 v2 => termObligsσ S σ v1 ++ termObligsσ S σ v2
   | _, .projRef _ v  => termObligsσ S σ v
@@ -433,7 +381,7 @@ def StoreUnlocked (S : Store) : Prop :=
     S[j]? = some (.active cells) → cells[c]? = some cell → cell.locked = false
 
 
-end Proofs
+
 
 /-- Runtime typing judgment `ST; bound; Γ ⊢_s t : A` on erased `ETerm s n`. -/
 inductive RTyping :
@@ -570,19 +518,19 @@ inductive RTyping :
       RTyping ST bound Γ v (.arrow 0 a a) →
       RTyping ST bound Γ (.fix v) a
 
-  /-- Mutable reference allocation `refNew v`: the payload `v` must be droppable (`l0`) and
+  /-- Mutable reference allocation `refNew r v`: the payload `v` must be droppable (`l0`) and
       well-formed at the region's interior bound `r + 1`, and the target region `r` must be
       active below the typing bound.  `StoreOk` then makes the machine's `refNewOk`
       transition apply, the fresh cell's index is exactly the region's current cell count,
       and the location is typed by `rLoc` at `.ref r a`. -/
-  | rRefNew {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : EVal n} {tys : List RTy}
+  | rRefNew {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {r : Nat} {v : EVal n} {tys : List RTy}
       {a : RTy} :
-      0 < bound →
-      ST[0]? = some (.active tys) →
+      r < bound →
+      ST[r]? = some (.active tys) →
       a.modality.lower = .l0 →
-      a.wf 1 →
+      a.wf (r + 1) →
       RTyping ST bound Γ v a →
-      RTyping ST bound Γ (.refNew v) (.ref 0 a)
+      RTyping ST bound Γ (.refNew r v) (.ref r a)
 
   | rGet {ST : StoreTy} {bound n : Nat} {Γ : RCtx n} {v : EVal n} {r : Nat} {a : RTy} :
       RTyping ST bound Γ v (.ref r a) →
@@ -681,6 +629,18 @@ def StoreOk (ST : StoreTy) (S : Store) : Prop :=
           a.wf (j + 1) ∧ RTyping ST (j + 1) RCtx.empty cell.val a.payloadTy
     | _, _ => False
 
+/-- One `StoreOk` index clause, as a standalone predicate (definitionally equal to
+    the corresponding `match` inside `StoreOk`). -/
+def CellOk (ST : StoreTy) (S : Store) (j : Nat) : Prop :=
+  match ST[j]?, S[j]? with
+  | none, none => True
+  | some RegTy.freed, some RegionState.freed => True
+  | some (RegTy.active tys), some (RegionState.active cells) =>
+      cells.length = tys.length ∧
+      ∀ (c : Nat) (a : RTy) (cell : RCell), tys[c]? = some a → cells[c]? = some cell →
+        RTy.wf (j + 1) a ∧ RTyping ST (j + 1) RCtx.empty cell.val a.payloadTy
+  | _, _ => False
+
 /-- Evaluation stack typing `ST; bound ⊢ F : A ⇒ B`. -/
 inductive StackTyping (ST : StoreTy) : Nat → List Frame → RTy → RTy → Prop where
   | sNil {bound : Nat} {a : RTy} :
@@ -748,17 +708,11 @@ inductive ConfigTypingLin : MachineState → RTy → Prop where
       bound ≤ ST.length →
       ActiveBelow bound ST →
       StoreOk ST S →
-      Proofs.StoreLin ST S →
-      Proofs.StoreUnlocked S →
+      StoreLin ST S →
+      StoreUnlocked S →
       RTyping ST bound RCtx.empty e a →
       StackTyping ST bound F a b →
-      Proofs.LinAccounting S (Proofs.exprObligs S e ++ Proofs.stackObligs S F) →
+      LinAccounting S (exprObligs S e ++ stackObligs S F) →
       ConfigTypingLin (.running e F S K) b
-
-/-- A `ConfigTypingLin` state is a running configuration. -/
-theorem ConfigTypingLin.running {st : MachineState} {b : RTy}
-    (h : ConfigTypingLin st b) : ∃ e F S K, st = .running e F S K := by
-  cases h
-  exact ⟨_, _, _, _, rfl⟩
 
 end Irinquia

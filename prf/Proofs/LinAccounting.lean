@@ -4,8 +4,10 @@ import Proofs.Soundness
 /-!
 # Layer 1 linear-resource lifecycle and ownership accounting
 
-Store-level dynamic creation / consumption of linear (`l1`) cells, together with the
-ownership list `O` of exactly the unconsumed linear locations (`LinAccounting`), and a
+Store-level dynamic creation / consumption of linear (`l1`) cells — the operations
+`linCell` / `storeAllocLinear` / `storeConsumeLinear` themselves live in `Semantics.lean`,
+and the ownership list `O` of exactly the unconsumed linear locations (`LinAccounting`) in
+`Runtime.lean` — together with a
 pair of machine witnesses showing that the region-exit leak is governed by the linear
 resource's *lifecycle*:
 
@@ -14,28 +16,6 @@ resource's *lifecycle*:
 -/
 
 namespace Irinquia.Proofs
-
-/-! ## 1. Ownership predicate -/
-
-/-! ## 2. Dynamic allocation and consumption -/
-
-/-- A fresh, unconsumed linear (`l1`) cell. -/
-def linCell : RCell := ⟨.unit, Modality.lin, false, false⟩
-
-/-- Append an unconsumed linear cell to region `r` (the region must be active). -/
-def storeAllocLinear (S : Store) (r : Nat) : Store :=
-  match S[r]? with
-  | some (.active cells) => S.set r (.active (cells ++ [linCell]))
-  | _ => S
-
-/-- Mark the cell at `l` as consumed (its slot is kept). -/
-def storeConsumeLinear (S : Store) (l : Loc) : Store :=
-  match S[l.regId]? with
-  | some (.active cells) =>
-      match cells[l.cellId]? with
-      | some cell => S.set l.regId (.active (cells.set l.cellId { cell with consumed := true }))
-      | none => S
-  | _ => S
 
 /-! ## 3. Basic store-level facts -/
 
@@ -224,7 +204,10 @@ theorem consume_then_exit_ok :
     Step (.running (.val (.unit : EVal 0)) [.letMark 0]
         [RegionState.active [{ linCell with consumed := true }]] [])
       (.running (.val (.unit : EVal 0)) [] (storeFree [RegionState.active [{ linCell with consumed := true }]] 0) []) :=
-  Step.letExit
+  Step.letExit (fun cells h => by
+    simp at h
+    subst h
+    decide)
 
 theorem consume_then_exit_leak_free :
     hasUnconsumedLinR [{ linCell with consumed := true }] = false := by
@@ -385,14 +368,6 @@ theorem lin_chain_leak :
       (.trapped .leaked) :=
   Step.letExitLeaked linStoreAlloc_get (by decide)
 
-/-- Path 2: allocate, **consume**, then leave the region -> the exit step is taken. -/
-theorem lin_chain_ok :
-    Step (.running (.val (.unit : EVal 0)) [.letMark 0]
-        (storeConsumeLinear linStoreAlloc ⟨0, 0⟩) [])
-      (.running (.val (.unit : EVal 0)) []
-        (storeFree (storeConsumeLinear linStoreAlloc ⟨0, 0⟩) 0) []) :=
-  Step.letExit
-
 /-- After consuming, the region-exit leak premise can no longer be met. -/
 theorem lin_chain_consumed_clean :
     ¬ ∃ cells, (storeConsumeLinear linStoreAlloc ⟨0, 0⟩)[0]? = some (.active cells) ∧
@@ -403,6 +378,17 @@ theorem lin_chain_consumed_clean :
   subst hc
   simp only [hasUnconsumedLinR, List.any_cons, List.any_nil] at hany
   simp at hany
+
+/-- Path 2: allocate, **consume**, then leave the region -> the exit step is taken. -/
+theorem lin_chain_ok :
+    Step (.running (.val (.unit : EVal 0)) [.letMark 0]
+        (storeConsumeLinear linStoreAlloc ⟨0, 0⟩) [])
+      (.running (.val (.unit : EVal 0)) []
+        (storeFree (storeConsumeLinear linStoreAlloc ⟨0, 0⟩) 0) []) :=
+  Step.letExit (fun cells h => by
+    cases hc : hasUnconsumedLinR cells
+    · rfl
+    · exact absurd ⟨cells, h, hc⟩ lin_chain_consumed_clean)
 
 /-- The two runs differ exactly by the consumption step: the leak is available iff the
     linear obligation is undischarged. -/

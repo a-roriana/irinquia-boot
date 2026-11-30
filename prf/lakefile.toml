@@ -6,6 +6,11 @@ defaultTargets = ["Irinquia"]
 #   Layer 1  dynamic CEK machine, linear/region/1-shot-continuation soundness
 #   Layer 2  the single unified erasure bridge to Layer 1
 #   top      witnesses and the paper-style theorem catalogue
+#
+# Strict TCB split: the `*Spec` roots (ProtocolSpec, LinearSpec, BridgeSpec, WitnessSpec)
+# together with Modality/Runtime/… hold every *specification* — the names that appear in the
+# statements of `Theorems.lean`.  They never import `Proofs.*`.  The `Proofs.*` roots hold
+# proofs only.  `scripts/axiom_audit.py` enforces both properties mechanically.
 [[lean_lib]]
 name = "Irinquia"
 roots = [
@@ -13,6 +18,7 @@ roots = [
   "Modality",
   "Region",
   "Protocol",
+  "ProtocolSpec",
   "Types",
   "Usage",
   "Syntax",
@@ -25,7 +31,9 @@ roots = [
   "Proofs.Metatheory",
   # Layer 1 — dynamic CEK machine and its safety
   "Semantics",
+  "Proofs.Runtime",
   "Runtime",
+  "LinearSpec",
   "Proofs.CellsMono",
   "Proofs.LevelUsage",
   "Proofs.LinAccounting",
@@ -36,8 +44,10 @@ roots = [
   "Proofs.ContLinear",
   "Proofs.MainSoundness",
   # Layer 2 → Layer 1 — the single unified erasure bridge
+  "BridgeSpec",
   "Proofs.Bridge",
   # Witnesses and the theorem catalogue
+  "WitnessSpec",
   "Proofs.Witnesses",
   "Theorems",
   "Irinquia"

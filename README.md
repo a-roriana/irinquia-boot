@@ -1,91 +1,94 @@
-# `irinquia` (`irinquia-boot`)
+# `irinquia`
 
-> **v0.1 Native Self-Hosted Preview** — A Scheme-syntax systems language with modality/region ownership, bipartite session/effect protocols, a Join-Point Nanopass self-hosted LLVM compiler, and a zero-axiom Lean 4 formalization of its Core calculus.
+> Native systems Lisp with $2 \times 4$ modality/region ownership, unified `define-sig` / `with-alg` effects and bipartite protocols, a self-hosted LLVM compiler (`selfhost/`), and a zero-axiom Lean 4 formalization of its Core calculus (`prf/`).
 
-`irinquia` aims to combine low-level native control (zero-overhead protocols, explicit ownership, C-ABI interop) with an LLM-friendly, minimal S-expression syntax and minimal compiler magic: no ad-hoc polymorphism, no untyped macro phase, and no privileged stdlib containers.
-
----
-
-## Highlights
-
-- **Modality & Region Ownership**: Values carry a $2 \times 4$ modality contract `(lower, upper)` (`zero`, `bor`, `aff`, `any`, `dep`, `deg`, `lin`, `rel`) plus lexical regions (`(min-reg)`, `(global-reg)`, explicit `(end-reg r ...)`, and explicit `(&*)` reborrowing). Linear cleanup uses ordinary `(std:Drop T)` algebras.
-- **Unified Signatures, Algebras & Bipartite Protocols**: Passive dictionaries, 1-shot algebraic effects, and multi-state `primal`/`dual` protocols share one `define-sig` / `define-alg` / `with-alg` / `call/alg` mechanism. Non-escaping `#:mode #:flat` protocols lower to zero-heap state machines.
-- **`manual-proof` Audit Boundaries**: Unchecked low-level invariants separate external obligations (`#:manual-proof`, `extern #:abi C`) from explicit internal discharge (`(manual-proof ["reason"] body...)`) without disabling modality, region, borrow, or protocol checks.
-- **Self-Hosted Join-Point Nanopass Compiler (`selfhost/`)**:
-  - Join-Point Core IR → Pluggable **Nanopass Fuser** (**31 registered passes fused into 9 traversals**, `check-passes=13` in 3 traversals) → CFG Codegen IR → thin LLVM IR emitter.
-  - Achieves a **3-stage byte-for-byte LLVM IR self-hosting fixed point** (`stage1 == stage2 == stage3`, 41,853 lines) and passes **58/58** native & self-hosted tests.
-- **Zero-Axiom Lean 4 Formalization (`prf/`)**:
-  - 28 `.lean` modules (18,050 lines), **804 audited theorems**, **0 `sorryAx`**, **0 `Classical.choice`**, 0 warnings.
-  - Mechanizes the Core calculus: Layer-1 CEK machine with dynamic regions, linear resources, mutable references, fixpoints, and 1-shot delimited continuations (`¬ trapped` covering `.dangled`, `.leaked`, `.reentered`, `.stuck`), Layer-2 bipartite protocol metatheory, and a 24-rule Layer-2 → Layer-1 unified erasure bridge.
+See [`docs/lang.md`](./docs/lang.md) for the language overview, [`docs/syntax.md`](./docs/syntax.md) for the syntax specification, [`docs/compiler.md`](./docs/compiler.md) for compiler architecture, and [`docs/formal.typ`](./docs/formal.typ) for the formal Core calculus.
 
 ---
 
-## Quick Example
+## Example
 
-Zero-heap `#:mode #:flat` protocol scanner and unprivileged `std:Drop` RAII heap box (from [`std/`](./std/) and [`examples/json_check.irq`](./examples/json_check.irq)):
+A 1-shot algebraic effect (`define-sig` / `with-alg` / `call/alg` / `continue`) paired with explicit linear cleanup (`std:Drop`) and `manual-proof` boundary discharge (see [`std/box.irq`](./std/box.irq) and [`examples/json_check.irq`](./examples/json_check.irq)):
 
 ```scheme
-(define-type #:pub #:opaque #:mod lin (IntBox [ptr RawPtr]))
+(define-sig Counter
+  [#:effect (next-step [step Int]) Int])
 
-(define #:pub (intbox-new [v Int]) IntBox
-  (let (([p RawPtr] (manual-proof "allocate 8 bytes for IntBox"
-                      (raw-alloc 8))))
-    (manual-proof "p is 8-byte aligned and freshly allocated"
-      (ptr-write-i64 p v))
-    (IntBox p)))
+(define [(run-twice [step Int]) Int]
+  (+ (call/alg (next-step step) ((k v) v))
+     (call/alg (next-step step) ((k v) v))))
 
-(define-alg #:pub (std:Drop IntBox)
-  #:as intbox-drop
-  (define #:effect (drop [b IntBox])
-    (manual-proof "linear IntBox is dropped exactly once"
-      (raw-dealloc (. b ptr)))))
+(define [(main) Int]
+  (begin
+    (println (int->str
+      (with-alg ((algebra (Counter)
+                   (define #:effect (next-step [step Int] #:cont k)
+                     (continue k (* step 10)))))
+        (run-twice 3))))
+    (exit 0)))
+```
+
+Opaque RAII types such as `IntBox` in [`std/box.irq`](./std/box.irq) isolate raw memory access inside `(manual-proof ...)` and automatically invoke their `(std:Drop IntBox)` algebra when a `#:mod rel` binding exits scope.
+
+---
+
+## Bootstrapping from Source (Nix)
+
+1. Enter the development shell (provides Rust/Cargo, LLVM 21, and Lean 4):
+
+```bash
+nix develop
+```
+
+2. Build Stage 0 (`irq`) and the C runtime / LLVM-C shim objects:
+
+```bash
+cargo build --features native
+mkdir -p /tmp/irq-boot
+cc -c -O2 -fno-strict-aliasing runtime/irq_runtime.c -o /tmp/irq-boot/irq_runtime.o
+cc -c -O2 -fno-strict-aliasing -I"$(llvm-config --includedir)" runtime/irq_llvm.c -o /tmp/irq-boot/irq_llvm.o
+export IRQ_RUNTIME_O=/tmp/irq-boot/irq_runtime.o
+export IRQ_LD_EXTRA="/tmp/irq-boot/irq_llvm.o $(echo $(llvm-config --ldflags --libs)) -Wl,-rpath,$(llvm-config --libdir)"
+```
+
+3. Bootstrap Stage 1 → Stage 2 → Stage 3:
+
+```bash
+./target/debug/irq selfhost/main.irq -o /tmp/irq-boot/stage1
+/tmp/irq-boot/stage1 selfhost/main.irq --build -o /tmp/irq-boot/stage2
+/tmp/irq-boot/stage2 selfhost/main.irq --build -o /tmp/irq-boot/stage3
+```
+
+4. Compile and run an example with `stage2`:
+
+```bash
+/tmp/irq-boot/stage2 examples/json_check.irq --build -o /tmp/irq-boot/json_check
+printf '{"ok": [1, true, null]}' > /tmp/irq-boot/sample.json
+/tmp/irq-boot/json_check /tmp/irq-boot/sample.json
 ```
 
 ---
 
-## Reproducing Locally (Nix)
-
-All builds, self-hosting fixed-point checks, and Lean 4 proofs are reproducible via the repository flake (`flake.nix`):
+## Running Tests & Proofs
 
 ```bash
-# 1. Verify the entire Lean 4 proof suite (0 warnings, 0 sorryAx, 0 Classical.choice)
-nix build .#checks.x86_64-linux.lean
-python3 prf/scripts/axiom_audit.py
+# Rust + native + self-hosting test suite
+nix develop -c cargo test --features native -- --test-threads=1
 
-# 2. Run the full Rust + Native + Self-Hosted test suite (58/58 tests)
-nix develop -c cargo test --features native
-
-# 3. Verify the 3-stage byte-for-byte self-hosting LLVM IR fixed point + 8/8 benchmarks
-nix develop -c sh .pi/sh2b/fixpoint.sh
-```
-
-To inspect pass fusion statistics or run the standalone JSON validator example compiled by `stage2`:
-
-```bash
-# Inspect Nanopass Fuser pass groups & saved traversals
-./.pi/sh2b/fp/stage2 --passes
-
-# Compile and run the std/-backed JSON validator example
-nix develop -c sh -c './.pi/sh2b/fp/stage2 examples/json_check.irq --build /tmp/json_check && /tmp/json_check'
+# Lean 4 formalization + axiom audit (0 sorryAx, 0 Classical.choice)
+nix develop -c bash -c 'cd prf && LAKE_NO_CACHE=1 lake build --no-ansi && cd .. && python3 prf/scripts/axiom_audit.py'
 ```
 
 ---
 
 ## Repository Layout
 
-| Directory | Contents |
+| Path | Contents |
 | :--- | :--- |
-| [`docs/`](./docs/) | Language overview ([`lang.md`](./docs/lang.md)), syntax specification ([`syntax.md`](./docs/syntax.md)), compiler architecture ([`compiler.md`](./docs/compiler.md)), and formal calculus ([`formal.typ`](./docs/formal.typ)) |
-| [`prf/`](./prf/) | Lean 4 formalization (4-layer DAG: static core, dynamic CEK soundness + 1-shot continuations, unified erasure bridge, 4 canonical witnesses, [`Theorems.lean`](./prf/Theorems.lean) index) |
-| [`selfhost/`](./selfhost/) | Self-hosted `irinquia` native compiler (Join-Point Core IR, Nanopass Fuser, CFG Codegen IR, thin LLVM emitter) |
-| [`std/`](./std/) | v0.1 standard library modules (`raw`, `option`, `ord`, `box`, `list`, `stream`, `vec`) |
-| [`examples/`](./examples/) | Standalone programs built on `std/` (`json_check.irq`, `std_selftest.irq`) |
-| [`src/`](./src/) & [`runtime/`](./runtime/) | Temporary Rust `stage0` bootstrapper (`docs/boot.md`) and minimal C runtime |
-| [`tests/`](./tests/) | Lowering, native e2e, and self-hosting integration test suites |
-
----
-
-## Scope & Current Status (v0.1 Preview)
-
-- **Formalization scope**: `prf/` verifies the Core calculus (Layer-1 runtime safety, Layer-2 bipartite protocol metatheory, and the 24-rule Layer-2 → Layer-1 erasure bridge). It is *not* a CompCert-style verified LLVM backend.
-- **Compiler scope**: The native self-hosted pipeline (`selfhost/`) reaches a 3-stage LLVM IR fixed point and compiles `std/` v0.1 and `examples/json_check.irq`. The GC/image backend and broader standard library ecosystem remain under active development.
+| [`docs/`](./docs/) | Language overview ([`lang.md`](./docs/lang.md)), syntax spec ([`syntax.md`](./docs/syntax.md)), compiler design ([`compiler.md`](./docs/compiler.md)), Core calculus ([`formal.typ`](./docs/formal.typ)) |
+| [`selfhost/`](./selfhost/) | Self-hosted compiler (`lex` → `sexp` → `elab` → `nanopass`/`passes` → `lower_cg` → `emit_llvm`) |
+| [`std/`](./std/) | Standard library modules (`raw`, `option`, `ord`, `box`, `list`, `stream`, `vec`) |
+| [`examples/`](./examples/) | Standalone examples (`json_check.irq`, `std_selftest.irq`) |
+| [`prf/`](./prf/) | Lean 4 formalization and theorem index ([`Theorems.lean`](./prf/Theorems.lean)) |
+| [`src/`](./src/) & [`runtime/`](./runtime/) | Temporary Rust Stage-0 bootstrapper ([`boot.md`](./docs/boot.md)) and C runtime |
+| [`tests/`](./tests/) | Lowering, native e2e, and self-hosting test suites |

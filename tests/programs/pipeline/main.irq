@@ -1,6 +1,6 @@
 (import text)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let (([parts (Vec String)] (vec-new)))
       (begin
@@ -16,7 +16,7 @@
     (println (read-file "/tmp/irq-pipeline-out.txt"))
     (exit 0)))
 
-(define (vec-of [a String] [b String]) (Vec String)
+(define [(vec-of [a String] [b String]) (Vec String)]
   (let (([v (Vec String)] (vec-new)))
     (begin
       (vec-push! v a)

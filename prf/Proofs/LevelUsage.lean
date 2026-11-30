@@ -186,7 +186,7 @@ theorem usesLevel_ren_liftRens_succ_lt {N : Nat} :
       · rw [liftRens_succ_val_ge d x (by omega)]
         apply bit_eq_iff
         constructor <;> intro h <;> omega
-  | d, _, .refNew v, T, hT => usesLevel_ren_liftRens_succ_lt (N := N) d v hT
+  | d, _, .refNew _ v, T, hT => usesLevel_ren_liftRens_succ_lt (N := N) d v hT
   | d, _, .get v, T, hT => usesLevel_ren_liftRens_succ_lt (N := N) d v hT
   | d, _, .replace v1 v2, T, hT => by
       simp only [renETerm, usesLevel,
@@ -278,7 +278,7 @@ theorem usesLevel_ren_liftRens_succ_fresh {N : Nat} :
           omega
       simp only [renETerm, usesLevel]
       exact add_congr hb (usesLevel_ren_liftRens_succ_fresh (N := N) (d + 1) e)
-  | d, _, .refNew v => usesLevel_ren_liftRens_succ_fresh (N := N) d v
+  | d, _, .refNew _ v => usesLevel_ren_liftRens_succ_fresh (N := N) d v
   | d, _, .get v => usesLevel_ren_liftRens_succ_fresh (N := N) d v
   | d, _, .replace v1 v2 => by
       simp only [renETerm, usesLevel,
@@ -437,7 +437,7 @@ theorem usesLevel_ren_bound {n m : Nat} {ρ : Fin n → Fin m} :
       · by_cases hlt : x.val < k
         · have hfix := liftRens_var_lt (ρ := ρ) k x hlt; omega
         · have hge := liftRens_var_ge (ρ := ρ) k x (by omega); omega
-  | _, k, .refNew v => usesLevel_ren_bound k v
+  | _, k, .refNew _ v => usesLevel_ren_bound k v
   | _, k, .get v => usesLevel_ren_bound k v
   | _, k, .replace v1 v2 => by
       simp [usesLevel, renETerm, usesLevel_ren_bound k v1, usesLevel_ren_bound k v2]
@@ -521,7 +521,7 @@ theorem usesLevel_sub_bound {n m : Nat} (σ : Fin n → EVal m) :
           have hx : x.val < n + (k + 1) := x.isLt
           omega
         rw [hleft, hright]
-  | _, k, .refNew v => usesLevel_sub_bound σ k v
+  | _, k, .refNew _ v => usesLevel_sub_bound σ k v
   | _, k, .get v => usesLevel_sub_bound σ k v
   | _, k, .replace v1 v2 => by
       simp [usesLevel, subETerm, usesLevel_sub_bound σ k v1, usesLevel_sub_bound σ k v2]

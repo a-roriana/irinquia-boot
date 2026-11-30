@@ -122,21 +122,21 @@ fn selfhost_roundtrip_and_llvm_c_codegen_match_stage0() {
     fs::write(
         &bench_src,
         r#"
-(define (fib-rec [n Int]) Int
+(define [(fib-rec [n Int]) Int]
   (if (<= n 1) n (+ (fib-rec (- n 1)) (fib-rec (- n 2)))))
 
-(define (fac-rec [n Int]) Int
+(define [(fac-rec [n Int]) Int]
   (if (<= n 1) 1 (* n (fac-rec (- n 1)))))
 
-(define (fib-loop [n Int]) Int
+(define [(fib-loop [n Int]) Int]
   (let loop (([i Int] 0) ([a Int] 0) ([b Int] 1))
     (if (= i n) a (loop (+ i 1) b (+ a b)))))
 
-(define (fac-loop [n Int]) Int
+(define [(fac-loop [n Int]) Int]
   (let loop (([i Int] n) ([acc Int] 1))
     (if (<= i 1) acc (loop (- i 1) (* acc i)))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (fib-rec 10)))
     (println (int->str (fib-loop 10)))
@@ -330,10 +330,10 @@ fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
 const STAGE2A_PROGRAM: &str = r#"
 (define-type Cell (Cell [tag Int] [name String] [nums (Vec Int)]))
 
-(define (make-cell [tag Int]) Cell
+(define [(make-cell [tag Int]) Cell]
   (Cell tag (str-concat "cell-" (int->str tag)) (vec-new)))
 
-(define (fill! [c Cell] [n Int]) Cell
+(define [(fill! [c Cell] [n Int]) Cell]
   (begin
     (vec-push! (. c nums) n)
     (vec-push! (. c nums) (* n 2))
@@ -341,32 +341,32 @@ const STAGE2A_PROGRAM: &str = r#"
     (vec-set! (. c nums) 2 (+ (vec-at (. c nums) 2) 1))
     c))
 
-(define (describe [c Cell]) String
+(define [(describe [c Cell]) String]
   (str-concat (str-concat (. c name) ":") (int->str (vec-len (. c nums)))))
 
-(define (has-seven? [c Cell]) Bool
+(define [(has-seven? [c Cell]) Bool]
   (let loop (([i Int] 0))
     (if (and (< i (vec-len (. c nums))) (= (vec-at (. c nums) i) 7))
         #t
         (if (< i (vec-len (. c nums))) (loop (+ i 1)) #f))))
 
-(define (tag-ok? [c Cell]) Bool
+(define [(tag-ok? [c Cell]) Bool]
   (or (>= (. c tag) 900)
       (= (. c tag) 7)
       (< (vec-at (. c nums) 99) 0)))
 
-(define (sum-nums [c Cell]) Int
+(define [(sum-nums [c Cell]) Int]
   (let loop (([i Int] 0) ([acc Int] 0))
     (if (>= i (vec-len (. c nums)))
         acc
         (loop (+ i 1) (+ acc (vec-at (. c nums) i))))))
 
-(define (file-roundtrip [text String]) String
+(define [(file-roundtrip [text String]) String]
   (begin
     (if (write-file "stage2a-out.txt" text) 0 (exit 1))
     (read-file "stage2a-out.txt")))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (describe (fill! (make-cell 7) 7)))
     (println (if (has-seven? (fill! (make-cell 7) 7)) "seven" "missing"))
@@ -498,7 +498,7 @@ fn selfhost_check_rejects_ill_typed_program() {
     fs::write(
         &bad,
         r#"
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (+ 1 "not-an-int"))
     (exit 0)))
@@ -561,7 +561,7 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
         (
             "if-branch",
             r#"
-(define (main) Int
+(define [(main) Int]
   (begin
     (if #t 1 "two")
     (exit 0)))
@@ -571,7 +571,7 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
         (
             "cond-branch",
             r#"
-(define (main) Int
+(define [(main) Int]
   (begin
     (cond (#t 1) (#f "two"))
     (exit 0)))
@@ -582,7 +582,7 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
             "elim-branch",
             r#"
 (define-type Color (Red) (Blue))
-(define (main) Int
+(define [(main) Int]
   (begin
     (elim (Red) ((Red) 1) ((Blue) "two"))
     (exit 0)))
@@ -592,8 +592,8 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
         (
             "call-too-many",
             r#"
-(define (double [x Int]) Int (* x 2))
-(define (main) Int
+(define [(double [x Int]) Int] (* x 2))
+(define [(main) Int]
   (begin
     (println (int->str (double 1 2)))
     (exit 0)))
@@ -603,8 +603,8 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
         (
             "call-too-few",
             r#"
-(define (add2 [a Int] [b Int]) Int (+ a b))
-(define (main) Int
+(define [(add2 [a Int] [b Int]) Int] (+ a b))
+(define [(main) Int]
   (begin
     (println (int->str (add2 1)))
     (exit 0)))
@@ -615,7 +615,7 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
             "ctor-too-few",
             r#"
 (define-type Pair2 (Pair2 [a Int] [b Int]))
-(define (main) Int
+(define [(main) Int]
   (begin
     (Pair2 1)
     (exit 0)))
@@ -626,7 +626,7 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
             "ctor-too-many",
             r#"
 (define-type Pair2 (Pair2 [a Int] [b Int]))
-(define (main) Int
+(define [(main) Int]
   (begin
     (Pair2 1 2 3)
     (exit 0)))
@@ -683,8 +683,8 @@ fn selfhost_check_accepts_global_function_as_value() {
     fs::write(
         &prog,
         r#"
-(define (double [x Int]) Int (* x 2))
-(define (main) Int
+(define [(double [x Int]) Int] (* x 2))
+(define [(main) Int]
   (begin
     (let ((g double))
       (println (int->str (g 21))))
@@ -778,7 +778,7 @@ fn selfhost_substructural_passes_reject_violations() {
         (
             "lin-unused",
             r#"
-(define (main) Int
+(define [(main) Int]
   (let ((#:mod lin x 42))
     (exit 0)))
 "#,
@@ -787,7 +787,7 @@ fn selfhost_substructural_passes_reject_violations() {
         (
             "lin-twice",
             r#"
-(define (main) Int
+(define [(main) Int]
   (let ((#:mod lin x 42))
     (+ x x)))
 "#,
@@ -796,7 +796,7 @@ fn selfhost_substructural_passes_reject_violations() {
         (
             "dep-move",
             r#"
-(define (main) Int
+(define [(main) Int]
   (let ((#:mod dep x 41))
     (+ x 1)))
 "#,
@@ -814,7 +814,7 @@ fn selfhost_substructural_passes_reject_violations() {
     ((go #:cont k)
       (if #t (continue k #:fin 1) (continue k #:fin 2)))))
 
-(define (main) Int
+(define [(main) Int]
   (with-alg (p-alg)
     (call/alg P #:start (ready 1)
       (node (ready [n Int]) n)))
@@ -836,7 +836,7 @@ fn selfhost_substructural_passes_reject_violations() {
         (continue k #:fin 0)
         42))))
 
-(define (main) Int
+(define [(main) Int]
   (with-alg (p-alg)
     (call/alg P #:start (ready 1)
       (node (ready [n Int]) n)))
@@ -847,11 +847,11 @@ fn selfhost_substructural_passes_reject_violations() {
         (
             "ref-escape",
             r#"
-(define (make) (Ref Int)
+(define [(make) (Ref Int)]
   (let (([p (Ref Int)] (.&! 41)))
     p))
 
-(define (main) Int
+(define [(main) Int]
   (get (make)))
 "#,
             "a local reference/closure escapes its lexical region",
@@ -859,7 +859,7 @@ fn selfhost_substructural_passes_reject_violations() {
         (
             "end-reg-use",
             r#"
-(define (main) Int
+(define [(main) Int]
   (let (([p (Ref Int)] (.&! 41)))
     (end-reg (min-reg)
       (get p))))
@@ -878,7 +878,7 @@ fn selfhost_substructural_passes_reject_violations() {
     ((go #:cont k #:no-drop)
       0)))
 
-(define (main) Int
+(define [(main) Int]
   (with-alg (p-alg)
     (call/alg P #:start (ready 1)
       (node (ready [n Int]) n)))
@@ -897,7 +897,7 @@ fn selfhost_substructural_passes_reject_violations() {
 (define-alg (P) #:as p-alg
   (node mid ((go [n Int] #:cont k) (continue k #:fin n))))
 
-(define (main) Int
+(define [(main) Int]
   (with-alg (p-alg)
     (call/alg P #:start (ready 1)
       (node (ready [n Int]) n)))
@@ -950,10 +950,10 @@ fn selfhost_substructural_passes_reject_violations() {
   [(drop [val T]) Unit])
 
 (define-alg (std:Drop Int) #:as int-drop
-  (define (drop [v Int]) Unit
+  (define [(drop [v Int]) Unit]
     (println (str-concat "drop " (int->str v)))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let ((#:mod rel x 42))
       (println (str-concat "keep " (int->str x))))
@@ -1083,12 +1083,12 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
   (define #:effect (next [step Int] #:cont k)
     (continue k (+ step 1000))))
 
-(define (use [which Int] [n Int]) Int
+(define [(use [which Int] [n Int]) Int]
   (if (= which 0)
       (with-alg (ten-alg) (call/alg (ten:next n) ((v) v)))
       (with-alg (dbl-alg) (call/alg (dbl:next n) ((v) v)))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (use 0 3)))
     (println (int->str (use 1 3)))
@@ -1124,14 +1124,14 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
   (define #:effect (trace [msg String] #:cont k)
     (begin (println (str-concat "partial " msg)) (continue k ()))))
 
-(define (partial-run) Unit
+(define [(partial-run) Unit]
   (with-alg (trace-base sink-alg)
     (begin
       (call/alg (trace "a") ((k) ()))
       (call/alg (sink "a") ((k) ())))))
 
 ;; an anonymous `(alg ...)` with `#:from`, which installs the named algebra too
-(define (from-run) Unit
+(define [(from-run) Unit]
   (with-alg (((alg (Trace)
                 (define #:effect (sink [msg String] #:cont k)
                   (begin (println (str-concat "local " msg)) (continue k ())))
@@ -1146,11 +1146,11 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
     (define #:effect (sink [msg String] #:cont k)
       (begin (println (str-concat "bound " msg)) (continue k ())))))
 
-(define (value-run) Unit
+(define [(value-run) Unit]
   (with-alg (bound-alg)
     (call/alg (sink "c") ((k) ()))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (partial-run)
     (from-run)
@@ -1163,19 +1163,19 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
             "early-return",
             r#"
 ;; `(define #:return ret ...)`: a downward, non-escaping early return
-(define #:return ret (clamp [n Int]) Int
+(define #:return ret [(clamp [n Int]) Int]
   (begin
     (if (< n 0) (ret 0) 0)
     (if (> n 100) (ret 100) 0)
     n))
 
 ;; `(begin #:return out ...)` binds its own frame
-(define (sign* [n Int]) Int
+(define [(sign* [n Int]) Int]
   (begin #:return out
     (if (= n 0) (out 0) 0)
     (if (< n 0) (out (- 0 1)) 1)))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (clamp -5)))
     (println (int->str (clamp 50)))
@@ -1196,18 +1196,18 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
   [(drop [val T]) Unit])
 
 (define-alg (std:Drop Int) #:as int-drop
-  (define (drop [v Int]) Unit
+  (define [(drop [v Int]) Unit]
     (println (str-concat "drop " (int->str v)))))
 
 ;; an early return leaves the frame, so a live `rel` (l1) binding has to be
 ;; handed to `(std:Drop Int)` on that path as well as on the normal one
-(define #:return ret (report [n Int]) Int
+(define #:return ret [(report [n Int]) Int]
   (begin
     (let ((#:mod rel x (* n 10)))
       (if (> x 100) (ret x) 0))
     n))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (str-concat "big " (int->str (report 42))))
     (println (str-concat "small " (int->str (report 3))))
@@ -1219,13 +1219,13 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
             "bot-coerce-both-orders",
             r#"
 ;; `Bot` never constrains the branch join, in either order
-(define (pick-a [c Bool]) Int
+(define [(pick-a [c Bool]) Int]
   (if c (abort-process "err") 42))
 
-(define (pick-b [c Bool]) Int
+(define [(pick-b [c Bool]) Int]
   (if c 42 (abort-process "err")))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (pick-a #f)))
     (println (int->str (pick-b #t)))
@@ -1250,12 +1250,12 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
 
 ;; `#:with ((Assoc Ty) ...)` refinement, `(opaque Sig)`, anonymous `(sig ...)`,
 ;; and the `#:as-type` singleton type are all accepted in type position
-(define (witness [o (Ord Int #:with ((Out Bool)))] [n Int]) Int n)
-(define (holder [h (opaque (Ping))] [n Int]) Int n)
-(define (structural [s (sig #:closed [(ping [x Int]) Int])] [n Int]) Int n)
-(define (singleton [w PingWitness] [n Int]) Int n)
+(define [(witness [o (Ord Int #:with ((Out Bool)))] [n Int]) Int] n)
+(define [(holder [h (opaque (Ping))] [n Int]) Int] n)
+(define [(structural [s (sig #:closed [(ping [x Int]) Int])] [n Int]) Int] n)
+(define [(singleton [w PingWitness] [n Int]) Int] n)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (witness (vec-new) 1)))
     (println (int->str (holder (vec-new) 2)))
@@ -1313,13 +1313,13 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
     fs::write(
         &bad,
         r#"
-(define #:return ret (f [c Bool]) Int
+(define #:return ret [(f [c Bool]) Int]
   (let ((#:mod lin x 42))
     (begin
       (if c (ret x) 0)
       7)))
 
-(define (main) Int
+(define [(main) Int]
   (begin (println (int->str (f #f))) (exit 0)))
 "#,
     )
@@ -1427,7 +1427,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
     ((step [n Int] #:cont k) (continue k (* n 3)))
     ((done [n Int] #:cont k) (continue k #:fin 0))))
 
-(define (run-flat [n Int]) Int
+(define [(run-flat [n Int]) Int]
   (with-alg (flat-alg)
     (call/alg (Pair) #:start (ready n)
       (node (ready [m Int])
@@ -1436,7 +1436,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
               (method k #:fin (- x 100))
               (continue k #:fin x)))))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (run-flat 4)))
     (println (int->str (run-flat 41)))
@@ -1454,13 +1454,13 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
   (node ready
     ((step [n Int] #:cont k) (continue k (* n 3)))))
 
-(define (run-drop [n Int]) Unit
+(define [(run-drop [n Int]) Unit]
   (with-alg (hybrid-alg)
     (call/alg Pair #:start (ready n)
       (node (ready [m Int])
         (continue k #:drop)))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (run-drop 1)
     (println "dropped")
@@ -1474,16 +1474,16 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
   (primal ready
     [(ask [n Int]) #:ret Int]))
 
-(define (make-alg [factor Int]) (opaque (Oracle) #:reg (global-reg))
+(define [(make-alg [factor Int]) (opaque (Oracle) #:reg (global-reg))]
   (alg (Oracle)
     (node ready
       ((ask [n Int] #:cont k) (continue k (* n factor))))))
 
-(define (use-oracle [s (Ref aff (dyn Oracle))] [n Int]) Int
+(define [(use-oracle [s (Ref aff (dyn Oracle))] [n Int]) Int]
   (with-alg (s)
     (call/alg (ask n) ((v) v))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let (([a (opaque (Oracle) #:reg (global-reg))] (make-alg 2)))
       (let (([ra (Ref aff (dyn Oracle))] (ref:dyn (.&! a))))
@@ -1586,7 +1586,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
   (node ready
     ((go #:cont k) (call/alg (go) ((v) (continue k v))))))
 
-(define (main) Int
+(define [(main) Int]
   (with-alg (rec-alg)
     (call/alg (go) ((v) v))))
 "#,
@@ -1697,26 +1697,26 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
 (define-type Point2D #:abi C
   (Point2D [x Int] [y Int]))
 
-(define #:abi C (point-sum [p Point2D]) Int
+(define #:abi C [(point-sum [p Point2D]) Int]
   (+ (. p x) (. p y)))
 
-(define #:manual-proof (bump [x Int]) Int
+(define #:manual-proof [(bump [x Int]) Int]
   (manual-proof "bump only adds one" (+ x 1)))
 
 (define-sig #:manual-proof Trusted
   [(trusted [x Int]) Int])
 
 (define-alg #:manual-proof (Trusted) #:as trusted-alg
-  (define (trusted [x Int]) Int
+  (define [(trusted [x Int]) Int]
     (manual-proof "the trusted handler is the identity" x)))
 
 (define-sig Risky
   [#:manual-proof (risky [x Int]) Int])
 
 (define-alg (Risky) #:as risky-alg
-  (define (risky [x Int]) Int x))
+  (define [(risky [x Int]) Int] x))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (point-sum (Point2D 20 22))))
     (manual-proof
@@ -1820,7 +1820,7 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
   (A [v Int])
   (B))
 
-(define (main) Int (exit 0))
+(define [(main) Int] (exit 0))
 "#,
         "a `#:abi C` coproduct may only have empty variants",
     );
@@ -1835,7 +1835,7 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
 (define-type Holder #:abi C
   (Holder [items Cell]))
 
-(define (main) Int (exit 0))
+(define [(main) Int] (exit 0))
 "#,
         "a `#:abi C` field type is not C-ABI compatible",
     );
@@ -1844,9 +1844,9 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
     reject(
         "abi-row",
         r#"
-(define #:abi C #:row () (scaled [x Int]) Int (+ x 1))
+(define #:abi C #:row () [(scaled [x Int]) Int] (+ x 1))
 
-(define (main) Int (scaled 1))
+(define [(main) Int] (scaled 1))
 "#,
         "a `#:abi C` function cannot carry a `#:row` capability requirement",
     );
@@ -1855,9 +1855,9 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
     reject(
         "manual-proof-call-outside",
         r#"
-(define #:manual-proof (bump [x Int]) Int (+ x 1))
+(define #:manual-proof [(bump [x Int]) Int] (+ x 1))
 
-(define (main) Int (bump 1))
+(define [(main) Int] (bump 1))
 "#,
         "only allowed inside a `(manual-proof ...)` block",
     );
@@ -1868,7 +1868,7 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
         r#"
 (extern #:abi C [(c-labs [x Int]) Int (#:link-name "labs")])
 
-(define (main) Int (c-labs 1))
+(define [(main) Int] (c-labs 1))
 "#,
         "only allowed inside a `(manual-proof ...)` block",
     );
@@ -1877,7 +1877,7 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
     reject(
         "raw-primitive-call-outside",
         r#"
-(define (main) Int (ptr-read-i64 "x"))
+(define [(main) Int] (ptr-read-i64 "x"))
 "#,
         "only allowed inside a `(manual-proof ...)` block",
     );
@@ -1889,10 +1889,10 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
         r#"
 (extern #:abi C [(c-labs [x Int]) Int (#:link-name "labs")])
 
-(define #:manual-proof (bump [x Int]) Int
+(define #:manual-proof [(bump [x Int]) Int]
   (c-labs x))
 
-(define (main) Int (manual-proof (bump 1)))
+(define [(main) Int] (manual-proof (bump 1)))
 "#,
         "only allowed inside a `(manual-proof ...)` block",
     );
@@ -1906,9 +1906,9 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
   [#:manual-proof (risky [x Int]) Int])
 
 (define-alg (Risky) #:as risky-alg
-  (define (risky [x Int]) Int x))
+  (define [(risky [x Int]) Int] x))
 
-(define (main) Int (risky 1))
+(define [(main) Int] (risky 1))
 "#,
         "only allowed inside a `(manual-proof ...)` block",
     );
@@ -1922,9 +1922,9 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
   [(trusted [x Int]) Int])
 
 (define-alg (Trusted) #:as trusted-alg
-  (define (trusted [x Int]) Int x))
+  (define [(trusted [x Int]) Int] x))
 
-(define (main) Int (manual-proof "trusted" (trusted 1)))
+(define [(main) Int] (manual-proof "trusted" (trusted 1)))
 "#,
         "so its algebra must be marked `#:manual-proof` too",
     );
@@ -2025,12 +2025,12 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 (define-type #:pub #:opaque Point
   (Point [x Int] [y Int] [#:priv secret Int]))
 
-(define #:pub (point-new [x Int] [y Int] [s Int]) Point (Point x y s))
-(define #:pub (point-x [p Point]) Int (. p x))
-(define #:pub (point-y [p Point]) Int (. p y))
-(define #:pub (point-sum [p Point]) Int (+ (. p x) (. p y)))
-(define #:pub (point-secret [p Point]) Int (. p secret))
-(define (internal-only) Int 7)
+(define #:pub [(point-new [x Int] [y Int] [s Int]) Point] (Point x y s))
+(define #:pub [(point-x [p Point]) Int] (. p x))
+(define #:pub [(point-y [p Point]) Int] (. p y))
+(define #:pub [(point-sum [p Point]) Int] (+ (. p x) (. p y)))
+(define #:pub [(point-secret [p Point]) Int] (. p secret))
+(define [(internal-only) Int] 7)
 "#,
     );
     let modules_src = r#"
@@ -2038,9 +2038,9 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 (import api/base #:as raw #:renaming ((point-x point-absx)))
 (import api/base #:except (internal-only))
 
-(define #:shadow (point-sum [p Point]) Int 99)
+(define #:shadow [(point-sum [p Point]) Int] 99)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let (([p Point] (geo:point-new 20 22 5)))
       (begin
@@ -2098,31 +2098,31 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 (define-sig #:pub #:forall (T) std:Drop
   [(drop [val T]) Unit])
 
-(define (heap-ptr [h Heap]) String (. h ptr))
-(define (heap-len [h Heap]) Int (. h len))
+(define [(heap-ptr [h Heap]) String] (. h ptr))
+(define [(heap-len [h Heap]) Int] (. h len))
 
-(define (c-malloc-mp [n Int]) String (manual-proof (c-malloc n)))
-(define (c-memcpy-mp [d String] [s String] [n Int]) String
+(define [(c-malloc-mp [n Int]) String] (manual-proof (c-malloc n)))
+(define [(c-memcpy-mp [d String] [s String] [n Int]) String]
   (manual-proof (c-memcpy d s n)))
-(define (c-strlen-mp [s String]) Int (manual-proof (c-strlen s)))
-(define (c-free-mp [p String]) Unit (manual-proof (c-free p)))
+(define [(c-strlen-mp [s String]) Int] (manual-proof (c-strlen s)))
+(define [(c-free-mp [p String]) Unit] (manual-proof (c-free p)))
 
-(define (heap-new [s String]) Heap
+(define [(heap-new [s String]) Heap]
   (let (([n Int] (+ (c-strlen-mp s) 1)))
     (let (([p String] (c-malloc-mp n)))
       (let (([u String] (c-memcpy-mp p s n)))
         (Heap p n)))))
 
-(define (heap-release [h Heap]) Unit
+(define [(heap-release [h Heap]) Unit]
   (c-free-mp (heap-ptr h)))
 
 (define-alg (std:Drop Heap) #:as heap-drop
-  (define (drop [h Heap]) Unit
+  (define [(drop [h Heap]) Unit]
     (begin
       (heap-release h)
       (println "heap freed"))))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let ((#:mod rel h (heap-new "irinquia")))
       (println (str-concat "heap " (int->str (heap-len h)))))
@@ -2195,7 +2195,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
         r#"
 (import api/base)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let (([p Point] (Point 1 2 3)))
       (println (int->str (point-x p))))
@@ -2210,7 +2210,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
         r#"
 (import api/base)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let (([p Point] (point-new 1 2 3)))
       (println (int->str (. p secret))))
@@ -2225,7 +2225,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
         r#"
 (import api/base)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (int->str (internal-only)))
     (exit 0)))
@@ -2564,7 +2564,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 (define-type Counter
   (Counter [n Int] [m Int]))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     ;; PLACE-LOCAL: the `let` binding becomes a mutable slot
     (let ((idx 0))
@@ -2600,7 +2600,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 (import std/raw)
 (import std/box)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (with-alg (intbox-drop-logged)
       (let ((#:mod rel bx (intbox-new 16))
@@ -2623,7 +2623,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 (define-type Leaky
   (Leaky [n Int]))
 
-(define (main) Int
+(define [(main) Int]
   (let ((#:mod rel r (Leaky 1)))
     (begin
       (println (int->str (. r n)))
@@ -2648,13 +2648,13 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 (import std/ord)
 
 (define #:forall (T) #:row ((Ord T))
-  (smaller? [a T] [b T]) Bool
+  [(smaller? [a T] [b T]) Bool]
   (elim (compare a b)
     ((Less) #t)
     ((Equal) #f)
     ((Greater) #f)))
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (println (if (smaller? 1 2) "1" "0"))
     (println (if (smaller? "b" "a") "1" "0"))
@@ -2682,7 +2682,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 (define-type Widget
   (Widget [n Int]))
 
-(define (main) Int
+(define [(main) Int]
   (let (([xs (Vec Widget)] (vec-new)))
     (begin
       (vec-push! xs (Widget 1))
@@ -2708,7 +2708,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 (import std/raw)
 (import std/box)
 
-(define (main) Int
+(define [(main) Int]
   (begin
     (let ((#:mod rel w (intbox-new 24)))
       (begin
@@ -2720,6 +2720,86 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
 "#,
         "1\n9001\n0\n0\n",
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// letrec: mutually recursive local join points
+// ---------------------------------------------------------------------------
+
+/// `elab-letrec` (Stage 1) must lower `(letrec ...)` to the same local join
+/// points Stage 0's `lower_letrec` produces: `even?`/`odd?` call each other
+/// through `JOINREC`, both with an explicit `Bool` return type and with the
+/// return type omitted (a fresh metavariable constrained by the body).
+#[test]
+fn selfhost_letrec_mutual_recursion() {
+    let dir = scratch("letrec");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+
+    // Stage 0 builds the self-hosted compiler (Stage 1).
+    let entry = repo_root().join("selfhost/main.irq");
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+
+    let src = dir.join("parity.irq");
+    fs::write(
+        &src,
+        r#"
+(define [(parity [n Int]) Bool]
+  (letrec (([(even? [n Int]) Bool] (if (= n 0) #t (odd? (- n 1))))
+           ([(odd? [n Int]) Bool] (if (= n 0) #f (even? (- n 1)))))
+    (even? n)))
+
+(define [(parity-infer [n Int]) Bool]
+  (letrec (((even? [n Int]) (if (= n 0) #t (odd? (- n 1))))
+           ((odd? [n Int]) (if (= n 0) #f (even? (- n 1)))))
+    (even? n)))
+
+(define [(main) Int]
+  (begin
+    (println (int->str (if (parity 0) 1 0)))
+    (println (int->str (if (parity 7) 1 0)))
+    (println (int->str (if (parity 101) 1 0)))
+    (println (int->str (if (parity-infer 8) 1 0)))
+    (println (int->str (if (parity-infer 9) 1 0)))
+    (exit 0)))
+"#,
+    )
+    .expect("write parity source");
+
+    // Stage 0 reference run.
+    let stage0_bin = dir.join("parity_stage0");
+    compile_file(&src, &stage0_bin, Options::default())
+        .unwrap_or_else(|err| panic!("stage0 failed on parity: {err}"));
+    let out0 = Command::new(&stage0_bin).output().expect("run stage0 parity");
+    assert_eq!(out0.status.code(), Some(0), "stage0 parity crashed");
+
+    // Stage 1 reference run: this is the path through `elab-letrec`.
+    let parity_obj = dir.join("parity.o");
+    let emit = Command::new(&stage1)
+        .arg(&src)
+        .arg("--emit-obj")
+        .arg("-o")
+        .arg(&parity_obj)
+        .output()
+        .expect("run stage1 --emit-obj on parity");
+    assert!(
+        emit.status.success(),
+        "stage1 --emit-obj failed on parity: stderr={}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let stage1_bin = dir.join("parity_stage1");
+    runtime::link_executable(&parity_obj, &runtime_obj, &stage1_bin)
+        .expect("link stage1 parity.o");
+    let out1 = Command::new(&stage1_bin).output().expect("run stage1 parity");
+    assert_eq!(out1.status.code(), Some(0), "stage1 parity crashed");
+
+    let expected = "1\n0\n0\n1\n0\n";
+    assert_eq!(String::from_utf8_lossy(&out0.stdout), expected, "stage0 stdout");
+    assert_eq!(String::from_utf8_lossy(&out1.stdout), expected, "stage1 stdout");
 
     let _ = fs::remove_dir_all(&dir);
 }
