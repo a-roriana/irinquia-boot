@@ -103,6 +103,12 @@
         (let (([c String] (vec-at cands i)))
           (if (> (str-len (read-file c)) 0) c (loop (+ i 1)))))))
 
+;;; `#t` iff `name` is a `std:` import written with a slash (`std/box`).
+(define [(imp-std-slash? [name String]) Bool]
+  (if (>= (str-len name) 4)
+      (str= (str-sub name 0 4) "std/")
+      #f))
+
 ;;; Every candidate file for `(import name)` read from a file in `dir`, in
 ;;; resolution order:
 ;;;
@@ -111,6 +117,9 @@
 ;;; 3. `-I` include dirs (and `IRQ_STD_DIR` as one of them),
 ;;; 4. the importing file's directory — the legacy flat rule last, so every
 ;;;    existing flat import resolves exactly as before.
+;;;
+;;; A flat `std/box` is treated as the `std:` import `std:box`, so the same
+;;; `-M std=<dir>` / `IRQ_STD_DIR` / sibling `std/` fallbacks resolve it.
 (define [(import-candidates [name String] [dir String] [mods (Vec String)] [incs (Vec String)]) (Vec String)]
   (let (([out (Vec String)] (vec-new))
       ([colon Int] (str-find name ":"))
@@ -122,6 +131,18 @@
             (vec-push! out (path-join dir name))
             (imp-push-incs out name incs)
             (imp-push-env out name)
+            ;; `std/box` is `std:box` written with a slash: reuse the prefix
+            ;; mapping, the `IRQ_STD_DIR` mapping and the sibling `std/`s.
+            (if (imp-std-slash? name)
+                (let (([rest String] (str-sub name 4 (- (str-len name) 4))))
+                  (begin
+                    (imp-push-mapped out "std" rest (last-segment rest) mods)
+                    (imp-push-env out rest)
+                    (imp-push-incs out rest incs)
+                    (vec-push! out (path-join dir (str-concat "std/" rest)))
+                    (vec-push! out (path-join dir (str-concat "../std/" rest)))
+                    (Unit)))
+                (Unit))
             (Unit))
           (let (([prefix String] (str-sub name 0 colon))
               ([rest String] (imp-subst (str-sub name (+ colon 1) (- (str-len name) (+ colon 1))) 58 "/")))
@@ -133,8 +154,8 @@
               (if (str= prefix "std")
                   (begin
                     (imp-push-env out rest)
-                    (vec-push! out (path-join (path-join dir "std") rest))
-                    (vec-push! out (path-join (path-join dir "../std") rest)))
+                    (vec-push! out (path-join dir (str-concat "std/" rest)))
+                    (vec-push! out (path-join dir (str-concat "../std/" rest))))
                   (Unit))
               ;; 3. include dirs
               (imp-push-incs out (imp-subst name 58 "/") incs)

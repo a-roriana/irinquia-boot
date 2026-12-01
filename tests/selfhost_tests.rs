@@ -2905,3 +2905,339 @@ fn selfhost_letrec_mutual_recursion() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The stage-0 driver resolves `std:` / `std/` imports of a program living
+/// *outside* this repository through `IRQ_STD_DIR`, `-M <prefix>=<dir>` and a
+/// plain `-I` include dir, and `IRQ_RUNTIME_DIR` supplies the prebuilt runtime
+/// object.  This is the multi-repo migration contract: an external project never
+/// writes a relative path into `irinquia-boot/std/`.
+#[test]
+fn stage0_resolves_std_imports_and_the_runtime_from_the_environment() {
+    let dir = scratch("std-dir");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let std_dir = repo_root().join("std");
+    let irq = env!("CARGO_BIN_EXE_irq");
+
+    let slash = dir.join("slash.irq");
+    fs::write(
+        &slash,
+        r#"
+(import std/ord)
+
+(define [(main) Int]
+  (begin
+    (println (int-show 42))
+    (exit 0)))
+"#,
+    )
+    .expect("write slash-import program");
+    let colon = dir.join("colon.irq");
+    fs::write(
+        &colon,
+        r#"
+(import std:ord)
+
+(define [(main) Int]
+  (begin
+    (println (int-show 7))
+    (exit 0)))
+"#,
+    )
+    .expect("write colon-import program");
+
+    // (program, extra compiler args, extra env, expected stdout)
+    let cases: [(&Path, Vec<String>, Vec<(&str, String)>, &str); 3] = [
+        (&slash, Vec::new(), vec![("IRQ_STD_DIR", std_dir.display().to_string())], "42\n"),
+        (&colon, vec!["-M".into(), format!("std={}", std_dir.display())], Vec::new(), "7\n"),
+        (&slash, vec!["-I".into(), repo_root().display().to_string()], Vec::new(), "42\n"),
+    ];
+    for (index, (source, args, envs, expected)) in cases.iter().enumerate() {
+        let bin = dir.join(format!("case{index}"));
+        let mut command = Command::new(irq);
+        // The scratch directory has no `std/`, so only the search path can
+        // resolve the import: the fallbacks cannot hide a broken mechanism.
+        command.current_dir(&dir).arg(source).arg("-o").arg(&bin);
+        for arg in args {
+            command.arg(arg);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let built = command.output().expect("run irq with a std search path");
+        assert!(
+            built.status.success(),
+            "case {index}: irq rejected {}: {}",
+            source.display(),
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = Command::new(&bin).output().expect("run the built program");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "case {index}: program exited {:?}",
+            run.status.code()
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), *expected, "case {index}: stdout");
+    }
+
+    // `IRQ_RUNTIME_DIR` names an installed share directory holding
+    // `irq_runtime.o`: with it set, no runtime source is written anywhere.
+    let share = dir.join("share");
+    let runtime_obj = runtime::build_runtime(&share).expect("build irq_runtime.o");
+    let with_dir = dir.join("with-runtime-dir");
+    let built = Command::new(irq)
+        .current_dir(&dir)
+        .arg(&slash)
+        .arg("-o")
+        .arg(&with_dir)
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_DIR", &share)
+        .env_remove("IRQ_RUNTIME_O")
+        .output()
+        .expect("run irq with IRQ_RUNTIME_DIR");
+    assert!(
+        built.status.success(),
+        "IRQ_RUNTIME_DIR was not honoured: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = Command::new(&with_dir).output().expect("run the IRQ_RUNTIME_DIR build");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+
+    // The same variable must really select that object: a corrupt prebuilt
+    // object makes the link fail instead of silently recompiling the runtime.
+    fs::write(&runtime_obj, b"not an object file").expect("corrupt the prebuilt runtime");
+    let broken = Command::new(irq)
+        .current_dir(&dir)
+        .arg(&slash)
+        .arg("-o")
+        .arg(dir.join("with-broken-runtime"))
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_DIR", &share)
+        .env_remove("IRQ_RUNTIME_O")
+        .output()
+        .expect("run irq with a corrupt IRQ_RUNTIME_DIR object");
+    assert!(
+        !broken.status.success(),
+        "a corrupt IRQ_RUNTIME_DIR/irq_runtime.o was ignored; the embedded runtime was rebuilt"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The `(project ...)` build DSL end to end, driven by the *self-hosted* stage 2.
+///
+/// A real manifest — `(import std/build)` resolved through `IRQ_STD_DIR` /
+/// `-M std=<dir>`, one `(c-obj ...)`, one `(exe ... #:objects ...)` whose root
+/// imports a module through the `-M <module-root>=<dir>` flag the DSL derives,
+/// one `step` and one `do` — must:
+///
+/// * print the same deterministic S-expression plan on every `--plan` run,
+///   without creating a single artefact,
+/// * in exec mode compile the C object, link the executable through
+///   `IRQ_LD_EXTRA`, run the step/do thunks, and produce a binary that really
+///   prints the module's and the C object's answers.
+#[test]
+fn selfhost_project_manifest_plans_and_executes() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("project");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let std_dir = root.join("std");
+    let entry = root.join("selfhost/main.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build_stage = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Stage 0 (`irq`) -> stage 1 -> stage 2; the manifest is compiled by the
+    // self-hosted stage 2 and the executables by whatever `IRQ` names.
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build_stage(&stage1, &entry, &stage2);
+
+    // An external project tree: no relative path into this repository, and a
+    // manifest literally named `build.irq` (the unit it imports is `std:build`,
+    // so the unit lookup must prefer the imported file over the importer).
+    let project = dir.join("project");
+    let src = project.join("src");
+    fs::create_dir_all(&src).expect("create project tree");
+    fs::write(
+        project.join("build.irq"),
+        r#";;; one `(project ...)` manifest, importing the build DSL as `std/build`.
+(import std/build)
+
+(project "demo" #:version "0.1.0"
+  (c-obj geo #:src "geo.c")
+  (exe app #:root "src/app.irq" #:module-root "demo" #:objects (geo))
+  (step "smoke" (println "smoke ok"))
+  (do (println "do ok")))
+"#,
+    )
+    .expect("write the manifest");
+    fs::write(
+        project.join("geo.c"),
+        "long geo_answer(long n) { return n + 40; }\n",
+    )
+    .expect("write geo.c");
+    fs::write(
+        src.join("util.irq"),
+        r#"(define [(demo-greet [who String]) String]
+  (str-concat "hello, " (str-concat who "!")))
+"#,
+    )
+    .expect("write util.irq");
+    fs::write(
+        src.join("app.irq"),
+        r#"(import demo:util)
+
+(extern #:abi C
+  [(geo_answer [n Int]) Int])
+
+(define [(main) Int]
+  (begin
+    (println (demo-greet "irq"))
+    (println (int->str (manual-proof "geo_answer only reads its argument"
+                          (geo_answer 2))))
+    (exit 0)))
+"#,
+    )
+    .expect("write app.irq");
+
+    // Two manifest binaries: one finds the DSL through `IRQ_STD_DIR`, the other
+    // through `-M std=<dir>`; both must behave identically.
+    let manifest_bins = [
+        ("by-env", Vec::new()),
+        (
+            "by-flag",
+            vec!["-M".to_string(), format!("std={}", std_dir.display())],
+        ),
+    ];
+    let mut plans: Vec<String> = Vec::new();
+    for (name, args) in &manifest_bins {
+        let bin = dir.join(format!("manifest-{name}"));
+        let mut command = Command::new(&stage2);
+        command
+            .current_dir(&project)
+            .arg("build.irq")
+            .arg("--build")
+            .arg("-o")
+            .arg(&bin)
+            .env("IRQ_RUNTIME_O", &runtime_obj);
+        if name == &"by-env" {
+            command.env("IRQ_STD_DIR", &std_dir);
+        } else {
+            command.env_remove("IRQ_STD_DIR");
+            for arg in args {
+                command.arg(arg);
+            }
+        }
+        let built = command.output().expect("compile the manifest with stage2");
+        assert!(
+            built.status.success(),
+            "stage2 rejected the manifest ({name}): {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+
+        // `--plan` twice: identical bytes, and no artefact is created.
+        let plan = |program: &Path| {
+            let out = Command::new(program)
+                .current_dir(&project)
+                .arg("--plan")
+                .env("IRQ", &stage2)
+                .env("IRQ_RUNTIME_O", &runtime_obj)
+                .output()
+                .expect("run the manifest --plan");
+            assert!(
+                out.status.success(),
+                "{name}: --plan failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let first = plan(&bin);
+        let second = plan(&bin);
+        assert_eq!(first, second, "{name}: --plan is not deterministic");
+        assert!(
+            !project.join("target").exists(),
+            "{name}: --plan created build artefacts"
+        );
+        plans.push(first);
+    }
+    assert_eq!(plans[0], plans[1], "IRQ_STD_DIR and -M std=<dir> disagree");
+    let expected_plan = "\
+(project \"demo\" \"0.1.0\")
+(c-obj \"geo\" \"geo.c\" \"\" \"target/obj/geo.o\")
+(exe \"app\" \"src/app.irq\" \"demo\" \"\" \"target/obj/geo.o\" \"\")
+(step \"smoke\")
+(do)
+";
+    assert_eq!(plans[0], expected_plan, "unexpected plan");
+
+    // Exec mode: compile the C object, link through `-M demo=src`, run the
+    // step/do thunks and leave `target/bin/app`.  The runtime object is found
+    // through `IRQ_RUNTIME_DIR`, the way an installed `packages.stage2` does.
+    let exec = Command::new(dir.join("manifest-by-env"))
+        .current_dir(&project)
+        .env("IRQ", &stage2)
+        .env("IRQ_RUNTIME_DIR", &dir)
+        .env_remove("IRQ_RUNTIME_O")
+        .output()
+        .expect("run the manifest in exec mode");
+    assert!(
+        exec.status.success(),
+        "exec mode failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&exec.stdout),
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    let exec_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&exec.stdout),
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    assert!(
+        exec_log.contains("cc -c geo.c -o target/obj/geo.o"),
+        "exec mode did not compile the C object:\n{exec_log}"
+    );
+    assert!(
+        exec_log.contains("-M demo=src"),
+        "exec mode did not pass the module-root flag:\n{exec_log}"
+    );
+    assert!(exec_log.contains("smoke ok"), "the step did not run:\n{exec_log}");
+    assert!(exec_log.contains("do ok"), "the do thunk did not run:\n{exec_log}");
+    assert!(project.join("target/obj/geo.o").is_file(), "missing C object");
+    let app = project.join("target/bin/app");
+    assert!(app.is_file(), "missing linked executable");
+    let run = Command::new(&app).output().expect("run the built app");
+    assert_eq!(run.status.code(), Some(0), "app exited {:?}", run.status.code());
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello, irq!\n42\n",
+        "the linked C object or the -M module did not reach the binary"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

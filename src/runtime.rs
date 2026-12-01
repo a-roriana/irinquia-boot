@@ -53,8 +53,24 @@ fn run(command: &mut Command) -> NativeResult<()> {
     Ok(())
 }
 
+/// A prebuilt object inside `IRQ_RUNTIME_DIR`, when that variable names an
+/// installed share directory (`$out/share/irq` of `packages.stage2`).  Both
+/// artefacts are looked up there so a built `irq` works from any directory and
+/// does not need a C compiler for them.
+fn prebuilt(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var("IRQ_RUNTIME_DIR").ok()?;
+    if dir.trim().is_empty() {
+        return None;
+    }
+    let candidate = PathBuf::from(dir).join(name);
+    candidate.is_file().then_some(candidate)
+}
+
 /// Write the embedded runtime next to `dir` and compile it into an object.
 pub fn build_runtime(dir: &Path) -> NativeResult<PathBuf> {
+    if let Some(object) = prebuilt("irq_runtime.o") {
+        return Ok(object);
+    }
     fs::create_dir_all(dir).map_err(|err| fail(format!("cannot create {dir:?}: {err}")))?;
     let source = dir.join("irq_runtime.c");
     let object = dir.join("irq_runtime.o");
@@ -135,6 +151,9 @@ fn llvm_config_args(args: &[&str]) -> NativeResult<Vec<String>> {
 /// The shim includes `<llvm-c/*.h>`, so it is compiled with the include path
 /// from `llvm-config`.
 pub fn build_llvm_shim(dir: &Path) -> NativeResult<PathBuf> {
+    if let Some(object) = prebuilt("irq_llvm.o") {
+        return Ok(object);
+    }
     fs::create_dir_all(dir).map_err(|err| fail(format!("cannot create {dir:?}: {err}")))?;
     let source = dir.join("irq_llvm.c");
     let object = dir.join("irq_llvm.o");

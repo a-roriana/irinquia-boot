@@ -413,7 +413,8 @@ theorem usage_preserves_binderOK {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
     (hdis : m_out.discharged = true)
     (haff : m.lower = .l1 → m.upper = .u1)
     (hmod : m.lower = (tyMod Δ a).lower) :
-    BinderOK (rtOfP σ a) (erase e) := sorry -- TODO(pi)
+    BinderOK (rtOfP σ a) (erase e) :=
+  Proofs.usage_preserves_binderOK ht hfrag hdis haff hmod
 
 theorem usage_preserves_lin_cov {tv : Nat} {Δ : TyEnv tv}
     {e : Expr tv 0 0} {a : Ty tv 0} {Γ_out : Ctx tv 0 0}

@@ -60,6 +60,10 @@ fn slash_path(name: &str) -> String {
 /// 3. `-I` include dirs (and `IRQ_STD_DIR` as one of them),
 /// 4. the importing file's directory — the legacy flat rule last, so every
 ///    existing flat import (`lex`, `../std/box`) resolves exactly as before.
+///
+/// A flat `std/box` is the `std:` import `std:box` written with a slash, so the
+/// same `-M std=<dir>` / `IRQ_STD_DIR` / sibling-`std/` paths resolve it: an
+/// external repository never needs a relative path into this one.
 fn import_candidates(dir: &Path, name: &str, options: &Options) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -103,6 +107,28 @@ fn import_candidates(dir: &Path, name: &str, options: &Options) -> Vec<PathBuf> 
     if !has_prefix {
         // Flat imports keep the legacy rule first: the importing directory.
         push(&mut candidates, dir.join(format!("{name}.irq")));
+        // `std/box` is a `std:` import written with a slash, so the same
+        // `-M std=<dir>` / `IRQ_STD_DIR` / sibling-`std/` fallbacks apply: an
+        // external repo writes `(import std/box)` instead of a relative path
+        // into `irinquia-boot/std/`.
+        if let Some(rest) = name.strip_prefix("std/") {
+            for (p, mdir) in &options.module_paths {
+                if p == "std" {
+                    push(&mut candidates, mdir.join(format!("{rest}.irq")));
+                }
+            }
+            if let Some(sd) = &std_dir {
+                push(&mut candidates, sd.join(format!("{rest}.irq")));
+            }
+            if let Ok(cwd) = env::current_dir() {
+                push(&mut candidates, cwd.join("std").join(format!("{rest}.irq")));
+            }
+            push(&mut candidates, dir.join("std").join(format!("{rest}.irq")));
+            push(&mut candidates, dir.join("../std").join(format!("{rest}.irq")));
+            for idir in &options.include_dirs {
+                push(&mut candidates, idir.join(format!("{rest}.irq")));
+            }
+        }
     } else {
         // 3. include dirs.
         for idir in &options.include_dirs {

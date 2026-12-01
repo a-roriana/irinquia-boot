@@ -1024,17 +1024,36 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
             ),
         ],
     );
-    let mut let_items = vec![
+    // One single-binding `let` per binding, nested right-to-left with the
+    // graph header outermost:
+    //
+    //   (let ((graph (build-graph ...)))
+    //     (let ((c1 ...)) (let ((c2 ...)) <body> (Unit))))
+    //
+    // A single `let` carrying several bindings is re-hoisted by the nanopass
+    // control hoister as soon as a *later* initialiser performs an effect, and
+    // that hoist loses the earlier binders (`(build:obj-path geo)` then reads a
+    // zero); nested frames keep every projection intact.
+    let mut all_bindings = vec![graph_binding];
+    all_bindings.append(&mut bindings);
+    let last = all_bindings.pop().expect("the graph binding");
+    let mut inner_items = vec![
         project_ident(symbols, span, "let"),
-        {
-            let mut all = vec![graph_binding];
-            all.append(&mut bindings);
-            project_list(span, all)
-        },
+        project_list(span, vec![last]),
     ];
-    let_items.append(&mut body);
-    let_items.push(project_list(span, vec![project_ident(symbols, span, "Unit")]));
-    let let_form = project_list(span, let_items);
+    inner_items.append(&mut body);
+    inner_items.push(project_list(span, vec![project_ident(symbols, span, "Unit")]));
+    let mut let_form = project_list(span, inner_items);
+    while let Some(binding) = all_bindings.pop() {
+        let_form = project_list(
+            span,
+            vec![
+                project_ident(symbols, span, "let"),
+                project_list(span, vec![binding]),
+                let_form,
+            ],
+        );
+    }
 
     let build_define = project_list(
         span,

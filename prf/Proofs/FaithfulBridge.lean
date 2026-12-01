@@ -488,139 +488,14 @@ theorem usage_preserves_lin_cov {tv : Nat} {Δ : TyEnv tv}
     exact src_accounting
   · exact noConsumedLoc_of_emptyCells srcS_emptyCells (erase e)
 
+
+
 end Irinquia.Proofs
 
 namespace Irinquia.Proofs
 
-theorem extend_ty {tv d n : Nat} (b : CtxEntry tv d) (Γ : Ctx tv d n) (z : Fin n) :
-    ((Ctx.extend b Γ).get z.succ).ty = (Γ.get z).ty := rfl
-
-theorem extend2_ty {tv d n : Nat} (b1 b2 : CtxEntry tv d) (Γ : Ctx tv d n) (z : Fin n) :
-    ((Ctx.extend b2 (Ctx.extend b1 Γ)).get z.succ.succ).ty = (Γ.get z).ty := rfl
-
 theorem extend_get_succ {tv d n : Nat} (b : CtxEntry tv d) (Γ : Ctx tv d n) (z : Fin n) :
     (Ctx.extend b Γ).get z.succ = Γ.get z := rfl
-
-theorem extend_shiftR_ty {tv d n : Nat} (b : CtxEntry tv (d+1)) (Γ : Ctx tv d n) (z : Fin n) :
-    ((Ctx.extend b (Ctx.shiftR Γ)).get z.succ).ty = (Γ.get z).ty.shiftR := by
-  rw [extend_get_succ]
-  rw [ctx_shiftR_get]; rfl
-
-theorem addLoan_ty {tv d n : Nat} (Γ : Ctx tv d n) (x : Fin n) (l : Loan d) (z : Fin n) :
-    ((Ctx.addLoan Γ x l).get z).ty = (Γ.get z).ty := by
-  by_cases h : x = z
-  · subst h; rw [ctx_addLoan_get_self]
-  · rw [ctx_addLoan_get_ne _ Γ h]
-
-theorem extend_addLoan_shiftR_ty {tv d n : Nat} (b : CtxEntry tv (d+1))
-    (Γ : Ctx tv d n) (x : Fin n) (l : Loan (d+1)) (z : Fin n) :
-    ((Ctx.extend b ((Ctx.shiftR Γ).addLoan x l)).get z.succ).ty = (Γ.get z).ty.shiftR := by
-  rw [extend_get_succ, addLoan_ty, ctx_shiftR_get]; rfl
-
-theorem entryPop_ty {tv d : Nat} (b : CtxEntry tv (d+1)) :
-    (entryPop b).ty = b.ty.strengthen.getD .unit := rfl
-
-theorem typing_out_ty {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    {Γ Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
-    (ht : Typing Δ Γ t a Γ_out) : ∀ z : Fin n, (Γ_out.get z).ty = (Γ.get z).ty := by
-  induction ht with
-  | vVar hl hu =>
-      rename_i d n Γ x m'
-      intro z
-      by_cases hxz : x = z
-      · subst hxz; rw [ctx_setMod_get_self]
-      · rw [ctx_setMod_get_ne _ Γ hxz]
-  | vUnit => intro z; rfl
-  | vPair _ _ ih1 ih2 => intro z; exact (ih2 z).trans (ih1 z)
-  | vInl _ _ ih => intro z; exact ih z
-  | vInr _ _ ih => intro z; exact ih z
-  | vLam hk hcl hb hdis hwa hwb ih =>
-      intro z
-      obtain ⟨h1, h2, h3, -⟩ := hcl z
-      exact h3
-  | tVal _ ih => intro z; exact ih z
-  | tApp _ _ _ ih1 ih2 => intro z; exact (ih2 z).trans (ih1 z)
-  | tLet h1 hk h2 hdis hls hstr ih1 ih2 =>
-      intro z
-      rw [ctx_popLocal_get, entryPop_ty]
-      have hb := ih2 z.succ
-      rw [extend_ty] at hb
-      rw [extend_shiftR_ty] at hb
-      rw [hb, ty_strengthen_shiftR]
-      exact ih1 z
-  | tSplit h1 h2 hdis2 hdis1 ih1 ih2 =>
-      intro z
-      have hb := ih2 z.succ.succ
-      rw [extend2_ty] at hb
-      exact hb.trans (ih1 z)
-  | tCase h1 h2 h3 hdis1 hdis2 ih1 ih2 ih3 =>
-      intro z
-      have hb := ih2 z.succ
-      rw [extend_ty] at hb
-      exact hb.trans (ih1 z)
-  | tFix _ ih => intro z; exact ih z
-  | tAbsurd _ hs ih => intro z; exact (hs z).1.trans (ih z)
-  | tBorrowLocal hcan hb hdis hls hstr ih =>
-      intro z
-      rw [ctx_popLocal_get, entryPop_ty]
-      have hbody := ih z.succ
-      rw [extend_addLoan_shiftR_ty] at hbody
-      rw [extend_ty] at hbody
-      rw [hbody, ty_strengthen_shiftR]
-      rfl
-  | tBorrowOuter hwf hcan hb hdis ih =>
-      intro z
-      have hbody := ih z.succ
-      rw [extend_ty] at hbody
-      rw [extend_ty] at hbody
-      rw [addLoan_ty] at hbody
-      exact hbody
-  | tEndReg hsurv hb ih =>
-      intro z
-      have h := ih z
-      rw [ctx_cut_get, entryCut_ty] at h
-      exact h
-  | tNew _ _ _ _ ih => intro z; exact ih z
-  | tGet _ _ _ _ ih => intro z; exact ih z
-  | tReplace _ _ _ ih1 ih2 => intro z; exact (ih2 z).trans (ih1 z)
-  | tReborrow _ _ _ _ _ ih => intro z; exact ih z
-  | tReborrowNested _ _ _ _ _ _ _ ih => intro z; exact ih z
-  | tToDyn _ ih => intro z; exact ih z
-  | tProjRefFst _ ih => intro z; exact ih z
-  | tProjRefSnd _ ih => intro z; exact ih z
-  | tSplitRef h1 h2 hdis2 hdis1 ih1 ih2 =>
-      intro z
-      have hb := ih2 z.succ.succ
-      rw [extend2_ty] at hb
-      exact hb.trans (ih1 z)
-  | tCaseRef h1 h2 h3 hdis1 hdis2 ih1 ih2 ih3 =>
-      intro z
-      have hb := ih2 z.succ
-      rw [extend_ty] at hb
-      exact hb.trans (ih1 z)
-  | tWithAlgPass h1 hle h2 hdis ih1 ih2 =>
-      intro z
-      have hb := ih2 z.succ
-      rw [extend_ty] at hb
-      exact hb.trans (ih1 z)
-  | tWithAlgAct hproto h1 hle hup h2 hdis hls hstr ih1 ih2 =>
-      intro z
-      rw [ctx_popLocal_get, entryPop_ty]
-      have hbody := ih2 z.succ
-      rw [extend_ty] at hbody
-      rw [extend_shiftR_ty] at hbody
-      rw [hbody, ty_strengthen_shiftR]
-      exact ih1 z
-  | vRoll _ ih => intro z; exact ih z
-  | tUnroll h1 h2 hdis ih1 ih2 =>
-      intro z
-      have hb := ih2 z.succ
-      rw [extend_ty] at hb
-      exact hb.trans (ih1 z)
-  | vAlgAct hk => intro z; rfl
-  | vAlgPass => intro z; rfl
-  | tResume h1 h2 h3 h4 h5 hvK hv ih1 ih2 => intro z; exact (ih2 z).trans (ih1 z)
-  | tSub _ hle ih => intro z; exact (hle z).1.trans (ih z)
 
 /-! ## 3. Modality-level building blocks for the usage invariant -/
 
@@ -1028,7 +903,11 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
               rw [hlin, hsome] at hu
               injection hu with hmeq
               subst hmeq
-              simp [oblCount, erase, bit]
+              -- `bit (x.val == x.val) = 1`: the `Nat` `BEq` reflexivity must come from the
+              -- constructive `faithful_bit_self`, not from the classical `BEq.rfl` instance
+              -- (`Nat`'s `ReflBEq` runs through `Std.LawfulBEqOrd`, hence `TransOrd`).
+              simp only [oblCount, erase]
+              exact faithful_bit_self _
             · intro h4
               exfalso
               cases hcm : (Γ.get x).mod with
@@ -1887,7 +1766,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨d21, d22, d23, d24, d25, d26⟩ := IH2 _ _ hf2 z.succ (by
-            rw [ctx_get_succ, ctx_shiftR_get, ctx_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
+            rw [extend_get_succ, ctx_shiftR_get, extend_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
             exact congrArg Ty.shiftR (hpt.trans (typing_out_ty R1 z).symm))
           simp only [ctx_popLocal_get, entryPop]
 
@@ -1897,13 +1776,13 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
             cases h11 with
             | inl hq1 =>
                 exact d21 (by
-                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                   exact hq1)
             | inr hq1 =>
                 have h1z : (Γ1.get z).mod = Modality.zero :=
                   Modality.eq_zero hq1
                 have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
-                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                   exact h1z)
                 rw [h2z]
                 simp [Modality.zero]
@@ -1913,8 +1792,8 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
             | inl hq1 =>
                 have e1 : oblCount (erase e1) z = 0 := c12 hq hq1.1
                 have e2 : oblCount (erase e2) z.succ = 0 := d22
-                  (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hq1)
-                  (by rw [ctx_get_succ]; exact hout)
+                  (by rw [extend_get_succ, ctx_shiftR_get, entryShiftR]; exact hq1)
+                  (by rw [extend_get_succ]; exact hout)
                 simp only [erase, oblCount]
                 omega
             | inr hq1 =>
@@ -1922,7 +1801,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
                 have h1z : (Γ1.get z).mod = Modality.zero :=
                   Modality.eq_zero hq1
                 have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
-                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                   exact h1z)
                 rw [h2z] at hout
                 simp [Modality.zero] at hout
@@ -1939,20 +1818,20 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
                 by_cases hlin1 : (Γ1.get z).mod = Modality.lin
                 · have e1 : oblCount (erase e1) z = 0 := c12 hq0 hq1.1
                   have e2 : oblCount (erase e2) z.succ = 1 := d23
-                    (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hlin1)
+                    (by rw [extend_get_succ, ctx_shiftR_get, entryShiftR]; exact hlin1)
                     (by
-                      rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                      rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                       show (tyMod Δ ((Γ1.get z).ty.shiftR)).lower = Lower.l1
                       rw [tyMod_shiftR]
                       exact hty1)
-                    (by rw [ctx_get_succ]; exact hout)
+                    (by rw [extend_get_succ]; exact hout)
                   simp only [erase, oblCount]
                   omega
                 · exfalso
                   have h1d : (Γ1.get z).mod = Modality.dep :=
                     Modality.dep_of_qual_ne_lin hq1 hlin1
                   have h2d : (Γ2.get z).mod = Modality.dep := d25 (by
-                    rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                    rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                     exact h1d)
                   rw [h2d] at hout
                   simp [Modality.dep] at hout
@@ -1963,7 +1842,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
                   c13 hlin hty (by rw [h1z]; rfl)
                 have e2 : oblCount (erase e2) z.succ = 0 :=
                   d24 (by
-                    rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                    rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                     rw [h1z]; rfl)
                 simp only [erase, oblCount]
                 omega
@@ -1974,7 +1853,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
               have e1 : oblCount (erase e1) z = 0 := c14 h0
               have e2 : oblCount (erase e2) z.succ = 0 :=
                 d24 (by
-                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                   rw [c16 h0z]; rfl)
               simp only [erase, oblCount]
               omega
@@ -1984,17 +1863,17 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
               have h1d := c15 h0d
               have e2 : oblCount (erase e2) z.succ = 0 :=
                 d24 (by
-                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                   rw [h1d]; rfl)
               simp only [erase, oblCount]
               omega
           · intro hdep
             exact d25 (by
-              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
               exact c15 hdep)
           · intro hzero
             exact d26 (by
-              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
               exact c16 hzero)
   | vLam HK HCL REC HDIS HWA HWB =>
     rename_i d n Γ_in Γ_bodyIn Γ_bodyOut Γ_out r mC a b e m_arg_out IH
@@ -2004,7 +1883,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     | lam _ _ _ _ _ hf =>
       obtain ⟨hcl1, hcl2, hcl3, hl1, hl2, hl3, hdisz, hcase⟩ := HCL z
       obtain ⟨d21, d22, d23, d24, d25, d26⟩ := IH _ _ hf z.succ (by
-        rw [ctx_get_succ]; exact hpt.trans hcl1.symm)
+        rw [extend_get_succ]; exact hpt.trans hcl1.symm)
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · -- clause 1
         intro hq
@@ -2017,7 +1896,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         intro hq hout
         rcases closureEntry_out_qual_zero (HCL z) hq with ⟨_, hzero2⟩ | ⟨hz, _⟩
         · simp only [erase, oblCount]
-          exact d24 (by rw [ctx_get_succ]; rw [hzero2]; rfl)
+          exact d24 (by rw [extend_get_succ]; rw [hzero2]; rfl)
         · rw [hz] at hout
           simp [Modality.zero] at hout
       · -- clause 3
@@ -2030,10 +1909,10 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         · rw [hz] at hout
           rcases bodydisj with hm1 | hzero2
           · simp only [erase, oblCount]
-            exact d23 (by rw [ctx_get_succ]; rw [hm1]; exact hlin)
-              (by rw [ctx_get_succ]; rw [hcl1]; exact hty)
+            exact d23 (by rw [extend_get_succ]; rw [hm1]; exact hlin)
+              (by rw [extend_get_succ]; rw [hcl1]; exact hty)
               (by
-                rw [ctx_get_succ]
+                rw [extend_get_succ]
                 simp only [Modality.discharged] at hdisz
                 exact lower_eq_of_beq hdisz)
           · exfalso
@@ -2075,7 +1954,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         intro hup
         rcases hcase with ⟨hzero, _⟩ | ⟨_, _, hmatch⟩
         · simp only [erase, oblCount]
-          exact d24 (by rw [ctx_get_succ]; rw [hzero]; rfl)
+          exact d24 (by rw [extend_get_succ]; rw [hzero]; rfl)
         · exfalso
           cases hc : mC.upper with
           | u0 =>
@@ -2218,7 +2097,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         | inl hq1 =>
           have e1 : oblCount (erase v) z = 0 := c12 hq hq1.1
           have e2 : oblCount (erase e) z.succ.succ = 0 := d22 hq1
-            (by rw [ctx_get_succ, ctx_get_succ]; exact hout)
+            (by rw [extend_get_succ, extend_get_succ]; exact hout)
           simp only [erase, oblCount]
           omega
         | inr hq1 =>
@@ -2251,7 +2130,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           have e1 : oblCount (erase v) z = 1 :=
             c13 hlin hty (by rw [h1z]; rfl)
           have e2 : oblCount (erase e) z.succ.succ = 0 :=
-            d24 (by rw [ctx_get_succ, ctx_get_succ]; rw [h1z]; rfl)
+            d24 (by rw [extend_get_succ, extend_get_succ]; rw [h1z]; rfl)
           simp only [erase, oblCount]
           omega
       · intro h0
@@ -2260,7 +2139,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
             Modality.eq_zero ⟨hl0, h0⟩
           have e1 : oblCount (erase v) z = 0 := c14 h0
           have e2 : oblCount (erase e) z.succ.succ = 0 :=
-            d24 (by rw [ctx_get_succ, ctx_get_succ]; rw [c16 h0z]; rfl)
+            d24 (by rw [extend_get_succ, extend_get_succ]; rw [c16 h0z]; rfl)
           simp only [erase, oblCount]
           omega
         · have h0d : (Γ0.get z).mod = Modality.dep :=
@@ -2268,7 +2147,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           have e1 : oblCount (erase v) z = 0 := c14 h0
           have h1d := c15 h0d
           have e2 : oblCount (erase e) z.succ.succ = 0 :=
-            d24 (by rw [ctx_get_succ, ctx_get_succ]; rw [h1d]; rfl)
+            d24 (by rw [extend_get_succ, extend_get_succ]; rw [h1d]; rfl)
           simp only [erase, oblCount]
           omega
       · intro hdep
@@ -2303,9 +2182,9 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         | inl hq1 =>
           have ev : oblCount (erase v) z = 0 := c12 hq hq1.1
           have ea : oblCount (erase e1) z.succ = 0 := d22 hq1
-            (by rw [ctx_get_succ]; exact hout)
+            (by rw [extend_get_succ]; exact hout)
           have eb : oblCount (erase e2) z.succ = 0 := f22 hq1
-            (by rw [ctx_get_succ]; exact hout)
+            (by rw [extend_get_succ]; exact hout)
           simp only [erase, oblCount]
           omega
         | inr hq1 =>
@@ -2355,9 +2234,9 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
             Modality.eq_zero ⟨hl0, h0⟩
           have ev : oblCount (erase v) z = 0 := c14 h0
           have ea : oblCount (erase e1) z.succ = 0 :=
-            d24 (by rw [ctx_get_succ]; rw [c16 h0z]; rfl)
+            d24 (by rw [extend_get_succ]; rw [c16 h0z]; rfl)
           have eb : oblCount (erase e2) z.succ = 0 :=
-            f24 (by rw [ctx_get_succ]; rw [c16 h0z]; rfl)
+            f24 (by rw [extend_get_succ]; rw [c16 h0z]; rfl)
           simp only [erase, oblCount]
           omega
         · have h0d : (Γ0.get z).mod = Modality.dep :=
@@ -2365,9 +2244,9 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           have ev : oblCount (erase v) z = 0 := c14 h0
           have h1d := c15 h0d
           have ea : oblCount (erase e1) z.succ = 0 :=
-            d24 (by rw [ctx_get_succ]; rw [h1d]; rfl)
+            d24 (by rw [extend_get_succ]; rw [h1d]; rfl)
           have eb : oblCount (erase e2) z.succ = 0 :=
-            f24 (by rw [ctx_get_succ]; rw [h1d]; rfl)
+            f24 (by rw [extend_get_succ]; rw [h1d]; rfl)
           simp only [erase, oblCount]
           omega
       · intro hdep
@@ -2384,7 +2263,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
       obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
         IH2 _ _ hf2 z.succ (by
-            rw [ctx_get_succ, ctx_shiftR_get, ctx_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
+            rw [extend_get_succ, ctx_shiftR_get, extend_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
             exact congrArg Ty.shiftR (hpt.trans (typing_out_ty R1 z).symm))
       simp only [ctx_popLocal_get, entryPop]
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -2393,12 +2272,12 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         cases h11 with
         | inl hq1 =>
           exact d21 (by
-            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+            rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
             exact hq1)
         | inr hq1 =>
           have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
           have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
-            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+            rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
             exact h1z)
           rw [h2z]
           simp [Modality.zero]
@@ -2408,15 +2287,15 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         | inl hq1 =>
           have ev : oblCount (erase vAlg) z = 0 := c12 hq hq1.1
           have eb : oblCount (erase e) z.succ = 0 := d22
-            (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hq1)
-            (by rw [ctx_get_succ]; exact hout)
+            (by rw [extend_get_succ, ctx_shiftR_get, entryShiftR]; exact hq1)
+            (by rw [extend_get_succ]; exact hout)
           simp only [erase, oblCount]
           omega
         | inr hq1 =>
           exfalso
           have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
           have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
-            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+            rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
             exact h1z)
           rw [h2z] at hout
           simp [Modality.zero] at hout
@@ -2433,20 +2312,20 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           by_cases hlin1 : (Γ1.get z).mod = Modality.lin
           · have ev : oblCount (erase vAlg) z = 0 := c12 hq0 hq1.1
             have eb : oblCount (erase e) z.succ = 1 := d23
-              (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hlin1)
+              (by rw [extend_get_succ, ctx_shiftR_get, entryShiftR]; exact hlin1)
               (by
-                rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
                 show (tyMod Δ ((Γ1.get z).ty.shiftR)).lower = Lower.l1
                 rw [tyMod_shiftR]
                 exact hty1)
-              (by rw [ctx_get_succ]; exact hout)
+              (by rw [extend_get_succ]; exact hout)
             simp only [erase, oblCount]
             omega
           · exfalso
             have h1d : (Γ1.get z).mod = Modality.dep :=
               Modality.dep_of_qual_ne_lin hq1 hlin1
             have h2d : (Γ2.get z).mod = Modality.dep := d25 (by
-              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
               exact h1d)
             rw [h2d] at hout
             simp [Modality.dep] at hout
@@ -2456,7 +2335,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
             c13 hlin hty (by rw [h1z]; rfl)
           have eb : oblCount (erase e) z.succ = 0 :=
             d24 (by
-              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
               rw [h1z]; rfl)
           simp only [erase, oblCount]
           omega
@@ -2467,7 +2346,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           have ev : oblCount (erase vAlg) z = 0 := c14 h0
           have eb : oblCount (erase e) z.succ = 0 :=
             d24 (by
-              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
               rw [c16 h0z]; rfl)
           simp only [erase, oblCount]
           omega
@@ -2477,16 +2356,354 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           have h1d := c15 h0d
           have eb : oblCount (erase e) z.succ = 0 :=
             d24 (by
-              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
               rw [h1d]; rfl)
           simp only [erase, oblCount]
           omega
       · intro hdep
         exact d25 (by
-          rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+          rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
           exact c15 hdep)
       · intro hzero
         exact d26 (by
-          rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+          rw [extend_get_succ, ctx_shiftR_get, entryShiftR]
           exact c16 hzero)
+
+/-! ## 4. Supported types under the region shift, and the binder side condition
+
+`usage_preserves_binderOK` has to answer the machine's `BinderOK` premise from the *usage*
+information of the paired `Typing`/`SupportedFrag` derivation.  The only residue of the
+fragment it needs is that the binder type is a *supported* type: on supported types the erased
+modality `(rtOfP σ a).modality.lower` and the intrinsic modality `(tyMod Δ a).lower` agree
+(the single divergent constructor, `.contD`, is forced to `l1` by `SupportedTy`).
+
+The three pieces below are independent of `Typing`:
+
+* `supportedTy_shiftR` — `SupportedTy` is invariant under the region shift;
+* `supportedFrag_get_supportedTy` — every entry of a fragment context has a supported type
+  (the binder entry included, which is what `usage_preserves_binderOK` needs);
+* `supportedTy_modality_lower` — the modality agreement on supported types.
+-/
+
+theorem reg_le_shift {d : Nat} (a b : Reg d) : Reg.le a.shift b.shift = Reg.le a b := by
+  cases a <;> cases b <;> simp [Reg.shift, Reg.le] <;> omega
+
+theorem reg_le_top_shift {d : Nat} (r : Reg d) : Reg.le .topReg r.shift = Reg.le .topReg r := by
+  cases r <;> rfl
+
+theorem reg_wfAt_shift {d : Nat} (r b : Reg d) : (r.shift).wfAt (b.shift) = r.wfAt b := by
+  cases r <;> cases b <;> simp [Reg.shift, Reg.wfAt, Reg.le] <;> omega
+
+theorem wfAt_shiftR {tv d : Nat} (r : Reg d) (a : Ty tv d) :
+    (a.shiftR).wfAt r.shift = a.wfAt r := by
+  induction a with
+  | var i => rfl
+  | unit => rfl
+  | bot => rfl
+  | prod x y ihx ihy => simp only [Ty.shiftR, Ty.wfAt, ihx, ihy]
+  | sum x y ihx ihy => simp only [Ty.shiftR, Ty.wfAt, ihx, ihy]
+  | mu body ih => simp only [Ty.shiftR, Ty.wfAt, ih]
+  | arrow r' m x y ihx ihy =>
+      simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift, ihx, ihy]
+  | forallTy k body ih => simp only [Ty.shiftR, Ty.wfAt, ih]
+  | forallReg r' m bd a ih => simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift, ih]
+  | forallMod m1 m2 a ih => simp only [Ty.shiftR, Ty.wfAt, ih]
+  | forallSig s a ih => simp only [Ty.shiftR, Ty.wfAt, ih]
+  | algPass r' m s aid => simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift]
+  | algAct r' m g bd aid ih => simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift, ih]
+  | dyn s bd ih => simp only [Ty.shiftR, Ty.wfAt, ih]
+  | ref r' m a ih => simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift, ih]
+  | contP r' m g q => simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift]
+  | contD r' m g q bd ih => simp only [Ty.shiftR, Ty.wfAt, reg_wfAt_shift, ih]
+
+theorem tyPlain_shiftR {tv d : Nat} (a : Ty tv d) : TyPlain (a.shiftR) = TyPlain a := by
+  induction a with
+  | var i => rfl
+  | unit => rfl
+  | bot => rfl
+  | prod x y ihx ihy => simp only [Ty.shiftR, ihx, ihy, TyPlain]
+  | sum x y ihx ihy => simp only [Ty.shiftR, ihx, ihy, TyPlain]
+  | mu body ih => simp only [Ty.shiftR, ih, TyPlain]
+  | arrow r m x y ihx ihy => simp only [Ty.shiftR, ihx, ihy, TyPlain]
+  | forallTy k body ih => simp only [Ty.shiftR, ih, TyPlain]
+  | forallReg r m bd a ih => simp only [Ty.shiftR, ih, TyPlain]
+  | forallMod m1 m2 a ih => simp only [Ty.shiftR, ih, TyPlain]
+  | forallSig s a ih => simp only [Ty.shiftR, ih, TyPlain]
+  | algPass r m s aid => rfl
+  | algAct r m g bd aid ih => simp only [Ty.shiftR, ih, TyPlain]
+  | dyn s bd => rfl
+  | ref r m a => rfl
+  | contP r m g q => rfl
+  | contD r m g q bd => rfl
+
+theorem occTV_shiftR {tv d : Nat} (n : Nat) (a : Ty tv d) :
+    Ty.occTV n (a.shiftR) = Ty.occTV n a := by
+  induction a generalizing n with
+  | var i => rfl
+  | unit => rfl
+  | bot => rfl
+  | prod x y ihx ihy => simp only [Ty.shiftR, Ty.occTV, ihx, ihy]
+  | sum x y ihx ihy => simp only [Ty.shiftR, Ty.occTV, ihx, ihy]
+  | mu body ih => simp only [Ty.shiftR, Ty.occTV]; exact ih (n + 1)
+  | arrow r m x y ihx ihy => simp only [Ty.shiftR, Ty.occTV, ihx, ihy]
+  | forallTy k body ih => simp only [Ty.shiftR, Ty.occTV]; exact ih (n + 1)
+  | forallReg r m bd a ih => simp only [Ty.shiftR, Ty.occTV, ih]
+  | forallMod m1 m2 a ih => simp only [Ty.shiftR, Ty.occTV, ih]
+  | forallSig s a ih => simp only [Ty.shiftR, Ty.occTV, ih]
+  | algPass r m s aid => rfl
+  | algAct r m g bd aid ih => simp only [Ty.shiftR, Ty.occTV, ih]
+  | dyn s bd ih => simp only [Ty.shiftR, Ty.occTV, ih]
+  | ref r m a ih => simp only [Ty.shiftR, Ty.occTV, ih]
+  | contP r m g q => rfl
+  | contD r m g q bd ih => simp only [Ty.shiftR, Ty.occTV, ih]
+
+theorem muFlat_shiftR {tv d : Nat} (body : Ty (tv + 1) d) :
+    Ty.muFlat (body.shiftR) = Ty.muFlat body := by
+  simp only [Ty.muFlat, occTV_shiftR]
+
+/-- The supported-type predicate is invariant under the `+1` region shift. -/
+theorem supportedTy_shiftR {tv d : Nat} : ∀ (Δ : TyEnv tv) (a : Ty tv d),
+    SupportedTy Δ (a.shiftR) = SupportedTy Δ a := by
+  intro Δ a
+  induction a with
+  | var i => rfl
+  | unit => rfl
+  | bot => rfl
+  | prod x y ihx ihy => simp only [Ty.shiftR, SupportedTy, ihx Δ, ihy Δ]
+  | sum x y ihx ihy => simp only [Ty.shiftR, SupportedTy, ihx Δ, ihy Δ]
+  | mu body ih => simp only [Ty.shiftR, SupportedTy, muFlat_shiftR]; rw [ih]
+  | arrow r m x y ihx ihy =>
+      simp only [Ty.shiftR, SupportedTy, wfAt_shiftR, reg_le_top_shift, tyPlain_shiftR,
+        ihx Δ, ihy Δ]
+  | forallTy k body ih => rfl
+  | forallReg r m bd a ih => rfl
+  | forallMod m1 m2 a ih => rfl
+  | forallSig s a ih => rfl
+  | algPass r m s aid => rfl
+  | algAct r m g bd aid ih => simp only [Ty.shiftR, SupportedTy, ih Δ]
+  | dyn s bd => rfl
+  | ref r m a ih => simp only [Ty.shiftR, SupportedTy, wfAt_shiftR, ih Δ]
+  | contP r m g q => rfl
+  | contD r m g q bd ih => simp only [Ty.shiftR, SupportedTy, ih Δ]
+
+theorem supportedTy_shiftR_inv {tv d : Nat} {Δ : TyEnv tv} {a : Ty tv d}
+    (h : SupportedTy Δ (a.shiftR) = true) : SupportedTy Δ a = true := by
+  rw [supportedTy_shiftR] at h
+  exact h
+
+/-- Every entry of a fragment context carries a supported type.  Each rule of the fragment
+    either leaves the context alone, extends it with a supported binder type, or shifts it by
+    one region (`letIn`, `withAlgAct`) / cuts it (`endReg`), both of which preserve the types;
+    the leaves (`var`, `unit`, `algPass`, `algAct`, `lam`) carry `SupportedCtx` outright. -/
+theorem supportedFrag_get_supportedTy {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
+    {Γ : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d} (hf : SupportedFrag Δ Γ t a) :
+    ∀ x : Fin n, SupportedTy Δ (Γ.get x).ty = true := by
+  induction hf with
+  | var x hctx => exact fun y => (hctx y).1
+  | unit hctx => exact fun y => (hctx y).1
+  | pair h1 h2 ih1 ih2 => exact ih1
+  | inl h1 hsty ih => exact ih
+  | inr h1 hsty ih => exact ih
+  | algPass hctx hsty => exact fun y => (hctx y).1
+  | algAct hctx hsty => exact fun y => (hctx y).1
+  | val h1 ih => exact ih
+  | letIn h1 hsty hq h2 hstr ih1 ih2 => exact ih1
+  | split h1 s1 s2 q1 q2 h2 ih1 ih2 => exact ih1
+  | endReg h1 ih =>
+      intro x
+      have h := ih x
+      rwa [ctx_cut_get, entryCut_ty] at h
+  | new hr hnp hsty h1 ih => exact ih
+  | get hm hobl h1 ih => exact ih
+  | replace h1 h2 ih1 ih2 => exact ih1
+  | withAlgPass hm0 h1 h2 ih1 ih2 => exact ih1
+  | withAlgAct hm0 h1 h2 hstr ih1 ih2 =>
+      intro x
+      have h := ih2 x.succ
+      rwa [extend_get_succ, ctx_shiftR_get, entryShiftR_ty, supportedTy_shiftR] at h
+  | lam hctx hsty h0 h1 hq hbody ih => exact fun y => (hctx y).1
+  | app h1 h2 ih1 ih2 => exact ih1
+  | case h1 s1 s2 q1 q2 h3 h4 hflow h0 ihv ihe1 ihe2 => exact ihv
+  | roll h1 hmf hsty ih => exact ih
+  | unroll h1 hmf hsty hq h2 ih1 ih2 => exact ih1
+  | fix h1 hrec hwf hnp hobl ih => exact ih
+  | resume hmK h1 h2 hb hp ih1 ih2 => exact ih1
+
+theorem lower_eq_l1_of_beq {l : Lower} (h : (l == .l1) = true) : l = .l1 := by
+  cases l
+  · exact (Bool.false_ne_true h).elim
+  · rfl
+
+/-- On a *supported* type the intrinsic modality and the erased modality agree on the `l0`
+    obligation.  The only constructor where `tyMod` and `rtOfP` can disagree is `.contD`, whose
+    erasure is always the linear `.contD _ _`; `SupportedTy` forces such a handle to be
+    `l1`/`u1`, so the agreement holds. -/
+theorem supportedTy_modality_lower {tv d : Nat} : ∀ (Δ : TyEnv tv) (σ : Fin d → Nat)
+    (a : Ty tv d), SupportedTy Δ a = true →
+      (rtOfP σ a).modality.lower = (tyMod Δ a).lower := by
+  intro Δ σ a
+  induction a with
+  | var i => intro h; simp [SupportedTy] at h
+  | unit => intro _; rfl
+  | bot => intro _; rfl
+  | prod x y ihx ihy =>
+      intro h
+      simp only [SupportedTy, Bool.and_eq_true] at h
+      simp only [rtOfP, RTy.modality, tyMod, Modality.meet, ihx Δ σ h.1, ihy Δ σ h.2]
+  | sum x y ihx ihy =>
+      intro h
+      simp only [SupportedTy, Bool.and_eq_true] at h
+      simp only [rtOfP, RTy.modality, tyMod, Modality.meet, ihx Δ σ h.1, ihy Δ σ h.2]
+  | mu body ih =>
+      intro h
+      simp only [SupportedTy, Bool.and_eq_true] at h
+      simp only [rtOfP, RTy.modality, tyMod]
+      exact ih (Δ.extendTy .type) σ h.2
+  | arrow r m x y ihx ihy =>
+      intro _
+      rcases m with ⟨lo, up⟩
+      cases lo <;> rfl
+  | forallTy k body ih => intro h; simp [SupportedTy] at h
+  | forallReg r m bd a ih => intro h; simp [SupportedTy] at h
+  | forallMod m1 m2 a ih => intro h; simp [SupportedTy] at h
+  | forallSig s a ih => intro h; simp [SupportedTy] at h
+  | algPass r m s aid =>
+      intro _
+      rcases m with ⟨lo, up⟩
+      cases lo <;> rfl
+  | algAct r m g bd aid ih =>
+      intro _
+      rcases m with ⟨lo, up⟩
+      cases lo <;> rfl
+  | dyn s bd ih => intro _; rfl
+  | ref r m a ih =>
+      intro _
+      rcases m with ⟨lo, up⟩
+      cases lo <;> rfl
+  | contP r m g q =>
+      intro _
+      rcases m with ⟨lo, up⟩
+      cases lo <;> rfl
+  | contD r m g q bd ih =>
+      intro h
+      simp only [SupportedTy, Bool.and_eq_true] at h
+      rcases m with ⟨lo, up⟩
+      cases lo
+      · exact absurd h.1.1 Bool.false_ne_true
+      · rfl
+
+/-- **The binder side condition from usage information.**  A binder of type `a` and modality
+    `m` whose body `e` is typed-and-supported, whose output modality is discharged, and whose
+    input modality matches the intrinsic modality of `a`, is a legitimate runtime binder:
+    either the erasure of `a` is droppable, or the body consumes the binder exactly once. -/
+theorem usage_preserves_binderOK {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    {Γ_in Γ_out : Ctx tv d n} {a b : Ty tv d} {m m_out : Modality}
+    {e : Expr tv d (n + 1)} {σ : Fin d → Nat}
+    (ht : Typing Δ (Ctx.extend ⟨a, m, []⟩ Γ_in) e b (Ctx.extend ⟨a, m_out, []⟩ Γ_out))
+    (hfrag : SupportedFrag Δ (Ctx.extend ⟨a, m, []⟩ Γ_in) e b)
+    (hdis : m_out.discharged = true)
+    (haff : m.lower = .l1 → m.upper = .u1)
+    (hmod : m.lower = (tyMod Δ a).lower) :
+    BinderOK (rtOfP σ a) (erase e) := by
+  have hsup : SupportedTy Δ a = true := supportedFrag_get_supportedTy hfrag 0
+  have hlow : (rtOfP σ a).modality.lower = (tyMod Δ a).lower :=
+    supportedTy_modality_lower Δ σ a hsup
+  cases hl : m.lower with
+  | l0 => exact Or.inl (by rw [hlow, ← hmod, hl])
+  | l1 =>
+      refine Or.inr ?_
+      -- the binder is `lin`, and the `Typing` output entry is discharged, so the body
+      -- consumes it exactly once (clause K3 of the usage invariant).
+      have hlin : m = Modality.lin := by
+        have hu : m.upper = .u1 := haff hl
+        rcases m with ⟨lo, up⟩
+        simp only [Modality.lin]
+        rw [show lo = Lower.l1 from hl, show up = Upper.u1 from hu]
+      have htyl : (tyMod Δ a).lower = .l1 := by rw [← hmod, hl]
+      have hdis' : m_out.lower = .l0 :=
+        lower_eq_of_beq (by simpa [Modality.discharged] using hdis)
+      have hkey : oblCount (erase e) (0 : Fin (n + 1)) = 1 :=
+        (usage_lin_gen ht (Ctx.extend ⟨a, m, []⟩ Γ_in) b hfrag (0 : Fin (n + 1)) rfl).2.2.1
+          hlin htyl hdis'
+      have hce := oblCount_eq_usesLevel (sizeOf (erase e)) (N := n + 1) (erase e) rfl
+        (0 : Fin (n + 1))
+      exact hce.symm.trans hkey
+
+/-! ## 5. Binder side conditions in the shapes the erasure induction needs
+
+`usage_preserves_binderOK` is stated for the *exact* context shapes `⟨a, m, []⟩` on the way in
+and `⟨a, m_out, []⟩` on the way out.  Two rules of the paired `Typing` derivation present
+different shapes, and both are consumed by the bridge:
+
+* **`tLet`** returns the binder entry with an arbitrary loan list
+  `⟨a.shiftR, m_x_out, ls_x_out⟩` (`ls_x_out.filterMap Loan.strengthen = []`), so the empty-loan
+  shape does not apply;
+* **`vLam`** binds its body variable at modality `Modality.meet (tyMod Δ a) m`, so the `hmod`
+  premise (`m.lower = (tyMod Δ a).lower`) is not available verbatim.
+
+Both are recovered from `usage_preserves_binderOK`; neither needs new usage information — loans
+are irrelevant to the occurrence count, and the `meet` shape is resolved by a case split on
+`(tyMod Δ a).lower`. -/
+
+/-- The binder side condition with an arbitrary loan list on the *output* entry (`tLet`). -/
+theorem usage_binderOK_loans {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    {Γ_in Γ_out : Ctx tv d n} {a b : Ty tv d} {m m_out : Modality} {ls : List (Loan d)}
+    {e : Expr tv d (n + 1)} {σ : Fin d → Nat}
+    (ht : Typing Δ (Ctx.extend ⟨a, m, []⟩ Γ_in) e b (Ctx.extend ⟨a, m_out, ls⟩ Γ_out))
+    (hfrag : SupportedFrag Δ (Ctx.extend ⟨a, m, []⟩ Γ_in) e b)
+    (hdis : m_out.discharged = true)
+    (haff : m.lower = .l1 → m.upper = .u1)
+    (hmod : m.lower = (tyMod Δ a).lower) :
+    BinderOK (rtOfP σ a) (erase e) := by
+  have hsup : SupportedTy Δ a = true := supportedFrag_get_supportedTy hfrag 0
+  have hlow : (rtOfP σ a).modality.lower = (tyMod Δ a).lower :=
+    supportedTy_modality_lower Δ σ a hsup
+  cases hl : m.lower with
+  | l0 => exact Or.inl (by rw [hlow, ← hmod, hl])
+  | l1 =>
+      refine Or.inr ?_
+      have hlin : m = Modality.lin := by
+        have hu : m.upper = .u1 := haff hl
+        rcases m with ⟨lo, up⟩
+        simp only [Modality.lin]
+        rw [show lo = Lower.l1 from hl, show up = Upper.u1 from hu]
+      have htyl : (tyMod Δ a).lower = .l1 := by rw [← hmod, hl]
+      have hdis' : m_out.lower = .l0 :=
+        lower_eq_of_beq (by simpa [Modality.discharged] using hdis)
+      have hkey : oblCount (erase e) (0 : Fin (n + 1)) = 1 :=
+        (usage_lin_gen ht (Ctx.extend ⟨a, m, []⟩ Γ_in) b hfrag (0 : Fin (n + 1)) rfl).2.2.1
+          hlin htyl hdis'
+      have hce := oblCount_eq_usesLevel (sizeOf (erase e)) (N := n + 1) (erase e) rfl
+        (0 : Fin (n + 1))
+      exact hce.symm.trans hkey
+
+/-- The binder side condition for `vLam`'s body: the bound variable's modality is
+    `Modality.meet (tyMod Δ a) m`.  On a *supported* `a` the `meet` either keeps the `l0`
+    obligation (so the affine branch of `BinderOK` applies) or collapses to `lin`, where the
+    `hmod` premise of `usage_preserves_binderOK` holds definitionally. -/
+theorem usage_binderOK_meet {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    {Γ_in Γ_out : Ctx tv d n} {a b : Ty tv d} {m m_out : Modality}
+    {e : Expr tv d (n + 1)} {σ : Fin d → Nat}
+    (ht : Typing Δ (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ_in) e b
+      (Ctx.extend ⟨a, m_out, []⟩ Γ_out))
+    (hfrag : SupportedFrag Δ (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ_in) e b)
+    (hdis : m_out.discharged = true)
+    (haff : (Modality.meet (tyMod Δ a) m).lower = .l1 →
+      (Modality.meet (tyMod Δ a) m).upper = .u1) :
+    BinderOK (rtOfP σ a) (erase e) := by
+  have hsup : SupportedTy Δ a = true := supportedFrag_get_supportedTy hfrag 0
+  have hlow : (rtOfP σ a).modality.lower = (tyMod Δ a).lower :=
+    supportedTy_modality_lower Δ σ a hsup
+  cases hl : (tyMod Δ a).lower with
+  | l0 => exact Or.inl (by rw [hlow, hl])
+  | l1 =>
+      -- `meet` then has `lower = l1`, so its `upper = u1` by `haff`: the binder is exactly `lin`,
+      -- and `lin.lower = l1 = (tyMod Δ a).lower` discharges `hmod`.
+      have hbl : (Modality.meet (tyMod Δ a) m).lower = .l1 := by
+        show Lower.add (tyMod Δ a).lower m.lower = .l1
+        rw [hl]
+        rfl
+      refine usage_preserves_binderOK ht hfrag hdis haff ?_
+      rw [hbl, hl]
+
 end Irinquia.Proofs

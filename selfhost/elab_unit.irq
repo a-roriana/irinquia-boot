@@ -72,14 +72,23 @@
             (loop (- i 1))))))))
 
 ;;; The unit an `(import name)` refers to, by base name or `(module path)` name.
+;;;
+;;; Two units may share a base name — a manifest `build.irq` that imports
+;;; `std:build` — so a match that is the importing unit itself is accepted only
+;;; when nothing else matches: `(import std/build)` in `build.irq` must resolve
+;;; to `std/build.irq`, never to the file doing the import.
 (define [(unit-find [p Prog] [name String]) Int]
   (let (([last String] (last-segment name)))
-    (let loop (([u Int] 0))
+    (let loop (([u Int] 0) ([self Int] -1))
       (if (>= u (unit-count p))
-        -1
-        (if (or (str= (unit-base p u) last) (str= (unit-name p u) last))
-          u
-          (loop (+ u 1)))))))
+        self
+        (if (or (str= (unit-name p u) name)
+                (str= (unit-base p u) last)
+                (str= (unit-name p u) last))
+          (if (= u (cur-unit p))
+            (loop (+ u 1) u)
+            u)
+          (loop (+ u 1) self))))))
 
 ;;; One `(import mod ImportMod*)` clause, as an 8-slot tuple:
 ;;;
@@ -979,8 +988,10 @@
 (define [(proj-sym [a Arena] [text String]) Int]
   (proj-node a KIND-SYM text))
 
+;;; A string node carries the *raw* source text, quotes included (the lexer
+;;; stores `"geo"`, not `geo`), so a synthesized literal has to quote itself.
 (define [(proj-str [a Arena] [text String]) Int]
-  (proj-node a KIND-STR text))
+  (proj-node a KIND-STR (str-concat "\"" (str-concat text "\""))))
 
 ;;; Move `node` under `parent`: truncate its old sibling chain first, so the
 ;;; new chain never leaks into the soon-unreachable original form.
@@ -1348,6 +1359,52 @@
         (append-child a call thunk)
         call))))
 
+;;; `(let (<binding>) <inner>)` — one wrapper frame.
+(define [(proj-let-around [a Arena] [binding Int] [inner Int]) Int]
+  (let (([form Int] (proj-node a KIND-LIST ""))
+        ([blist Int] (proj-node a KIND-LIST "")))
+    (begin
+      (append-child a blist binding)
+      (append-child a form (proj-sym a "let"))
+      (append-child a form blist)
+      (append-child a form inner)
+      form)))
+
+;;; `(let ((<last binding>)) <body...> (Unit))`: the innermost frame, whose
+;;; single binder is the last target clause (the graph header when there is
+;;; none).
+(define [(proj-inner-let [a Arena] [g Int] [binds (Vec Int)] [body (Vec Int)]) Int]
+  (let (([form Int] (proj-node a KIND-LIST ""))
+        ([blist Int] (proj-node a KIND-LIST ""))
+        ([unitlist Int] (proj-node a KIND-LIST "")))
+    (begin
+      (append-child a blist
+        (if (= (vec-len binds) 0) g (vec-at binds (- (vec-len binds) 1))))
+      (append-child a form (proj-sym a "let"))
+      (append-child a form blist)
+      (let xloop (([x Int] 0))
+        (if (>= x (vec-len body))
+            0
+            (begin (append-child a form (vec-at body x)) (xloop (+ x 1)))))
+      (append-child a unitlist (proj-sym a "Unit"))
+      (append-child a form unitlist)
+      form)))
+
+;;; Wrap one single-binding `let` per earlier binding, right-to-left, with the
+;;; graph header outermost: the manifest's declaration order is the evaluation
+;;; order, and every initialiser stays in the scope of the binders before it.
+;;;
+;;; One `let` carrying several bindings would be re-hoisted by the nanopass
+;;; control hoister as soon as a *later* initialiser performs an effect, and
+;;; that hoist loses the earlier binders (`(build:obj-path geo)` then reads a
+;;; zero); nested single-binding frames keep every projection intact.
+(define [(proj-wrap-binds [a Arena] [g Int] [binds (Vec Int)] [inner Int]) Int]
+  (let (([n Int] (vec-len binds)))
+    (let loop (([w Int] (- n 2)) ([acc Int] inner))
+      (if (< w 0)
+          (if (= n 0) acc (proj-let-around a g acc))
+          (loop (- w 1) (proj-let-around a (vec-at binds w) acc))))))
+
 ;;; Splice a validated `(project ...)` at root `i`: `build` replaces the form,
 ;;; `main` is appended with the same leaf unit.
 (define [(proj-splice [p Prog] [i Int]) Int]
@@ -1390,9 +1447,8 @@
           (proj-adopt a gcall ver-node)
           (append-child a gbinding (proj-sym a "graph"))
           (append-child a gbinding gcall)
-          (let (([blist Int] (proj-node a KIND-LIST ""))
-                ([letform Int] (proj-node a KIND-LIST ""))
-                ([unitlist Int] (proj-node a KIND-LIST ""))
+          (let (([letform Int] (proj-inner-let a gbinding binds body))
+                ([nested Int] (proj-wrap-binds a gbinding binds letform))
                 ([header Int] (proj-node a KIND-BRACKET ""))
                 ([buildfn Int] (proj-node a KIND-LIST ""))
                 ([rowentry Int] (proj-node a KIND-LIST ""))
@@ -1402,21 +1458,6 @@
                 ([mainfn Int] (proj-node a KIND-LIST ""))
                 ([maindef Int] (proj-node a KIND-LIST "")))
             (begin
-              ;; binding list: graph first, then the target clauses
-              (append-child a blist gbinding)
-              (let bloop (([b Int] 0))
-                (if (>= b (vec-len binds))
-                    (Unit)
-                    (begin (append-child a blist (vec-at binds b)) (bloop (+ b 1)))))
-              ;; `(let (<bindings>) <step/do...> (Unit))`
-              (append-child a letform (proj-sym a "let"))
-              (append-child a letform blist)
-              (let xloop (([x Int] 0))
-                (if (>= x (vec-len body))
-                    (Unit)
-                    (begin (append-child a letform (vec-at body x)) (xloop (+ x 1)))))
-              (append-child a unitlist (proj-sym a "Unit"))
-              (append-child a letform unitlist)
               ;; `(define #:pub #:row ((Build)) [(build) Unit] <let>)`
               (append-child a buildfn (proj-sym a "build"))
               (append-child a header buildfn)
@@ -1428,7 +1469,7 @@
               (append-child a bdef (proj-sym a "#:row"))
               (append-child a bdef row)
               (append-child a bdef header)
-              (append-child a bdef letform)
+              (append-child a bdef nested)
               ;; `(define [(main) Int] (build:run-cli build))`
               (append-child a mainfn (proj-sym a "main"))
               (append-child a mainhdr mainfn)
@@ -1457,7 +1498,7 @@
               (if (and (= (kind-of p form) KIND-LIST)
                        (str= (name-of p (head-of p form)) "project"))
                   (if (= (proj-check p form) 1)
-                      (begin (proj-splice p i) (println (print-arena a)) 0)
+                      (begin (proj-splice p i) 0)
                       0)
                   0)
               (loop (+ i 1))))))))
