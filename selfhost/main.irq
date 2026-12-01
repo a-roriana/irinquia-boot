@@ -37,11 +37,33 @@
 
 (define [(usage) Int]
   (begin
-    (println "usage: selfhost <source.irq> [--tokens|--parse|--roundtrip|--emit-llvm|--emit-obj|--build|--check|--passes] [-o <out>]")
+    (println "usage: selfhost <source.irq> [--tokens|--parse|--roundtrip|--emit-llvm|--emit-obj|--build|--check|--passes] [-o <out>] [-M <prefix>=<dir>] [-I <dir>]")
     (exit 2)))
 
-(define [(pick [i Int]) String]
-  (if (< i (argc)) (argv i) ""))
+;;; Every value following `flag` in argv (e.g. all `-M prefix=dir` specs).
+(define [(flag-values [flag String]) (Vec String)]
+  (let (([out (Vec String)] (vec-new)))
+    (let loop (([i Int] 1))
+      (if (>= i (argc))
+          out
+          (if (str= (argv i) flag)
+              (if (< (+ i 1) (argc))
+                  (begin (vec-push! out (argv (+ i 1))) (loop (+ i 2)))
+                  out)
+              (loop (+ i 1)))))))
+
+;;; The positional arguments: every argv entry that is neither a known flag
+;;; (`-M`, `-I`, `-o`) nor the value of one.  `[0]` is the source, `[1]` the
+;;; mode — the same contract the old `pick 2` had, with flags allowed anywhere.
+(define [(pos-args) (Vec String)]
+  (let (([out (Vec String)] (vec-new)))
+    (let loop (([i Int] 1))
+      (if (>= i (argc))
+          out
+          (let (([a String] (argv i)))
+            (if (or (str= a "-M") (str= a "-I") (str= a "-o"))
+                (loop (+ i 2))
+                (begin (vec-push! out a) (loop (+ i 1)))))))))
 
 (define [(find-output-path) String]
   (let loop (([i Int] 2))
@@ -61,6 +83,126 @@
   (if (= (str-len dir) 0)
       (str-concat name ".irq")
       (str-concat dir (str-concat "/" (str-concat name ".irq")))))
+
+;;; --- module search paths (`-M`, `-I`, `IRQ_STD_DIR`) -----------------------
+
+;;; `s` with every `ch` replaced by `rep` (`std:build` -> `std/build`).
+(define [(imp-subst [s String] [ch Int] [rep String]) String]
+  (let (([n Int] (str-len s)))
+    (let loop (([i Int] 0) ([acc String] ""))
+      (if (>= i n)
+          acc
+          (loop (+ i 1)
+                (str-concat acc (if (= (str-at s i) ch) rep (str-sub s i 1))))))))
+
+;;; The first candidate that exists (non-empty read), or "".
+(define [(first-existing [cands (Vec String)]) String]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len cands))
+        ""
+        (let (([c String] (vec-at cands i)))
+          (if (> (str-len (read-file c)) 0) c (loop (+ i 1)))))))
+
+;;; Every candidate file for `(import name)` read from a file in `dir`, in
+;;; resolution order:
+;;;
+;;; 1. registered `-M <prefix>=<dir>` mappings (canonical prefix imports),
+;;; 2. `IRQ_STD_DIR` / `dir/std` / `dir/../std` fallbacks for `std:` imports,
+;;; 3. `-I` include dirs (and `IRQ_STD_DIR` as one of them),
+;;; 4. the importing file's directory — the legacy flat rule last, so every
+;;;    existing flat import resolves exactly as before.
+(define [(import-candidates [name String] [dir String] [mods (Vec String)] [incs (Vec String)]) (Vec String)]
+  (let (([out (Vec String)] (vec-new))
+      ([colon Int] (str-find name ":"))
+      ([last String] (last-segment name)))
+    (begin
+      (if (< colon 0)
+          ;; flat import: the importing directory first (legacy), then -I.
+          (begin
+            (vec-push! out (path-join dir name))
+            (imp-push-incs out name incs)
+            (imp-push-env out name)
+            (Unit))
+          (let (([prefix String] (str-sub name 0 colon))
+              ([rest String] (imp-subst (str-sub name (+ colon 1) (- (str-len name) (+ colon 1))) 58 "/")))
+            (begin
+              ;; 1. registered prefix mappings
+              (imp-push-mapped out prefix rest last mods)
+              ;; 2. `std:` fallbacks: the env var first, then the `std/`
+              ;;    directory next to (or above) the importing file.
+              (if (str= prefix "std")
+                  (begin
+                    (imp-push-env out rest)
+                    (vec-push! out (path-join (path-join dir "std") rest))
+                    (vec-push! out (path-join (path-join dir "../std") rest)))
+                  (Unit))
+              ;; 3. include dirs
+              (imp-push-incs out (imp-subst name 58 "/") incs)
+              (imp-push-incs out last incs)
+              ;; 4. the importing file's directory (full path, then legacy flat)
+              (vec-push! out (path-join dir (imp-subst name 58 "/")))
+              (vec-push! out (path-join dir last))
+              ;; the raw name keeps the pre-search-path behavior as a last resort
+              (vec-push! out (path-join dir name))
+              (Unit))))
+      out)))
+
+;;; `-M <prefix>=<dir>`: push `dir/rest.irq` and `dir/last.irq` for `prefix`.
+(define [(imp-push-mapped [out (Vec String)] [prefix String] [rest String] [last String] [mods (Vec String)]) Int]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len mods))
+        0
+        (let (([spec String] (vec-at mods i)))
+          (let (([eq Int] (str-find spec "=")))
+            (begin
+              (if (and (>= eq 0) (str= (str-sub spec 0 eq) prefix))
+                  (let (([mdir String] (str-sub spec (+ eq 1) (- (str-len spec) (+ eq 1)))))
+                    (begin
+                      (vec-push! out (path-join mdir rest))
+                      (vec-push! out (path-join mdir last))
+                      (Unit)))
+                  (Unit))
+              (loop (+ i 1))))))))
+
+;;; Push `dir/sub.irq` for every `-I dir`.
+(define [(imp-push-incs [out (Vec String)] [sub String] [incs (Vec String)]) Int]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len incs))
+        0
+        (begin (vec-push! out (path-join (vec-at incs i) sub)) (loop (+ i 1))))))
+
+;;; Push `IRQ_STD_DIR/sub.irq` when the variable is set.
+(define [(imp-push-env [out (Vec String)] [sub String]) Int]
+  (manual-proof
+    (let (([d String] (irq_getenv "IRQ_STD_DIR")))
+      (if (= 0 (str-len d))
+          0
+          (begin (vec-push! out (path-join d sub)) 0)))))
+
+;;; The first existing candidate for `(import name)` from `path`, or "".
+(define [(resolve-import [name String] [path String] [mods (Vec String)] [incs (Vec String)]) String]
+  (first-existing (import-candidates name (path-dir path) mods incs)))
+
+;;; `IRQ_RUNTIME_O`, else `IRQ_RUNTIME_DIR/irq_runtime.o`, else the runtime
+;;; next to the source's repository root — so `--build` works from any cwd.
+(define [(runtime-object [src String]) String]
+  (manual-proof
+    (let (([o String] (irq_getenv "IRQ_RUNTIME_O")))
+      (if (> (str-len o) 0)
+          o
+          (let (([d String] (irq_getenv "IRQ_RUNTIME_DIR")))
+            (if (> (str-len d) 0)
+                (str-concat d "/irq_runtime.o")
+                (let (([cands (Vec String)] (vec-new))
+                    ([sdir String] (path-dir src)))
+                  (begin
+                    (if (> (str-len sdir) 0)
+                        (begin
+                          (vec-push! cands (str-concat sdir "/../runtime/irq_runtime.o"))
+                          (Unit))
+                        (Unit))
+                    (vec-push! cands "runtime/irq_runtime.o")
+                    (first-existing cands)))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Module loading: `(import name)` splices `name.irq` from the source directory
@@ -109,7 +251,7 @@
         0
         (begin (vec-push! (ar-units a) uid) (loop (+ i 1))))))
 
-(define [(load-file [a Arena] [path String] [seen (Vec String)]) Int]
+(define [(load-file [a Arena] [path String] [seen (Vec String)] [mods (Vec String)] [incs (Vec String)]) Int]
   (if (= (seen? seen path) 1)
       0
       (begin
@@ -130,7 +272,10 @@
                           (let (([node Int] (vec-at (ar-roots a) i)))
                             (begin
                               (if (= (is-import a node) 1)
-                                  (load-file a (path-join (path-dir path) (import-name a node)) seen)
+                                  (let (([target String] (resolve-import (import-name a node) path mods incs)))
+                                    (if (= 0 (str-len target))
+                                        0
+                                        (load-file a target seen mods incs)))
                                   0)
                               (loop (+ i 1))))))))))))))
 
@@ -147,11 +292,13 @@
                 0)))
         a))))
 
-;;; A whole program: the file plus every transitively imported module.
+;;; A whole program: the file plus every transitively imported module.  The
+;;; `-M` / `-I` search paths come straight from argv, so every reporting mode
+;;; resolves imports identically without threading them through each `report-*`.
 (define [(module-arena [path String]) Arena]
   (let (([a Arena] (new-arena)))
     (begin
-      (load-file a path (vec-new))
+      (load-file a path (vec-new) (flag-values "-M") (flag-values "-I"))
       a)))
 
 ;;; ---------------------------------------------------------------------------
@@ -246,10 +393,11 @@
           0
           (exit 1))))))
 
-;;; `cc -o <exe> <obj> <runtime.o> <extra>`; the runtime object and any extra
-;;; link flags come from the environment so this file needs no build knowledge.
-(define [(build-command [obj String] [out String]) String]
-  (manual-proof (let (([rt String] (irq_getenv "IRQ_RUNTIME_O")))
+;;; `cc -o <exe> <obj> <runtime.o> <extra>`; the runtime object comes from
+;;; `IRQ_RUNTIME_O` / `IRQ_RUNTIME_DIR` / the source tree (see `runtime-object`),
+;;; and any extra link flags from `IRQ_LD_EXTRA`.
+(define [(build-command [src String] [obj String] [out String]) String]
+  (manual-proof (let (([rt String] (runtime-object src)))
     (let (([extra String] (irq_getenv "IRQ_LD_EXTRA")))
       (if (= 0 (str-len rt))
         ""
@@ -267,9 +415,9 @@
   (manual-proof (if (= 0 (str-len out))
     (begin (println "selfhost: --build requires -o <exe>") (exit 2))
     (let (([obj String] (str-concat out ".o")))
-      (let (([cmd String] (build-command obj out)))
+      (let (([cmd String] (build-command path obj out)))
         (if (= 0 (str-len cmd))
-          (begin (println "selfhost: set IRQ_RUNTIME_O to irq_runtime.o") (exit 2))
+          (begin (println "selfhost: set IRQ_RUNTIME_O or IRQ_RUNTIME_DIR to the irq_runtime.o object") (exit 2))
           (let (([p Prog] (elab-check (module-arena path))))
             (if (> (report-elab path p) 0)
               (exit 1)
@@ -337,6 +485,9 @@
     (else (report-parse path))))
 
 (define [(main) Int]
-  (if (< (argc) 2)
-      (usage)
-      (run (argv 1) (pick 2) (find-output-path))))
+  (let (([args (Vec String)] (pos-args)))
+    (if (< (vec-len args) 1)
+        (usage)
+        (run (vec-at args 0)
+             (if (>= (vec-len args) 2) (vec-at args 1) "")
+             (find-output-path)))))

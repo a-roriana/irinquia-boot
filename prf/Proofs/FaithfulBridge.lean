@@ -752,5 +752,1741 @@ theorem useOut_trans : ∀ {m m' m'' : Modality}, UseOut m m' → UseOut m' m'' 
       simp only [UseOut, Modality.use, Option.some.injEq] at h2
       exact h2.symm
 
-end Irinquia.Proofs
+/-! ## Usage linearity invariant (strengthened form of `usage_preserves_linearity`)
 
+Pointwise on the context index, writing `qual(m)` for `m.lower = l1 ∧ m.upper ≤ u1`:
+
+* **K1** a `qual` input entry leaves the rule as either a `qual` entry or a zeroed
+  (`l0,u0`) entry;
+* **K2** a `qual` input entry whose output still has `lower = l1` was never consumed;
+* **K3** an input entry that is exactly `lin` and whose output dropped to `l0` was
+  consumed exactly once;
+* **K4** an input entry with `upper = u0` can never be used;
+* **K5** a `dep` input entry stays `dep`;
+* **K6** a `zero` input entry stays `zero`.
+
+The six clauses are closed by every rule of a paired `Typing`/`SupportedFrag`
+derivation and imply the catalogue statement (for an input that is exactly `lin`,
+K1 puts the output in `qual ∪ {zero}`, so K2 and K3 apply). -/
+
+def usageQual (m : Modality) : Prop :=
+  m.lower = .l1 ∧ Upper.le m.upper .u1 = true
+
+theorem Modality.eq_zero {m : Modality} (h : m.lower = .l0 ∧ m.upper = .u0) :
+    m = Modality.zero := by
+  cases hcm : m with
+  | mk lo up =>
+      rw [hcm] at h
+      rcases h with ⟨rfl, rfl⟩
+      rfl
+
+theorem Modality.eq_dep {m : Modality} (h : m.lower = .l1 ∧ m.upper = .u0) :
+    m = Modality.dep := by
+  cases hcm : m with
+  | mk lo up =>
+      rw [hcm] at h
+      rcases h with ⟨rfl, rfl⟩
+      rfl
+
+theorem Modality.dep_of_ne_l0 {m : Modality} (h0 : m.upper = .u0)
+    (hl : m.lower ≠ .l0) : m = Modality.dep := by
+  cases hcm : m with
+  | mk lo up =>
+      rw [hcm] at hl h0
+      have hlo : lo = Lower.l1 := by
+        cases lo with
+        | l0 => exact absurd rfl hl
+        | l1 => rfl
+      rw [hlo]
+      exact Modality.eq_dep ⟨rfl, h0⟩
+
+theorem Modality.dep_of_qual_ne_lin {m : Modality} (hq : usageQual m)
+    (hne : m ≠ Modality.lin) : m = Modality.dep := by
+  cases hcm : m with
+  | mk lo up =>
+      rw [hcm] at hq hne
+      have hlo : lo = Lower.l1 := hq.1
+      rw [hlo] at hne ⊢
+      cases up with
+      | u0 => exact Modality.eq_dep ⟨rfl, rfl⟩
+      | u1 => exact False.elim (hne rfl)
+      | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
+
+theorem usageQual_entryCut {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
+    (hq : usageQual b.mod) : usageQual (entryCut k b).mod := by
+  simp only [entryCut]
+  by_cases h : b.ty.survivesCut k = true
+  · simp only [h, ite_true]; exact hq
+  · simp only [h]; exact ⟨hq.1, rfl⟩
+
+theorem entryCut_upper_u0 {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
+    (h : b.mod.upper = .u0) : (entryCut k b).mod.upper = .u0 := by
+  simp only [entryCut]
+  by_cases h2 : b.ty.survivesCut k = true
+  · simp only [h2, ite_true]; exact h
+  · simp only [h2]; rfl
+
+theorem entryCut_dep {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
+    (h : b.mod = Modality.dep) : (entryCut k b).mod = Modality.dep := by
+  simp only [entryCut]
+  by_cases h2 : b.ty.survivesCut k = true
+  · simp only [h2, ite_true]; exact h
+  · simp only [h2]; rw [h]; rfl
+
+theorem entryCut_zero {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
+    (h : b.mod = Modality.zero) : (entryCut k b).mod = Modality.zero := by
+  simp only [entryCut]
+  by_cases h2 : b.ty.survivesCut k = true
+  · simp only [h2, ite_true]; exact h
+  · simp only [h2]; rw [h]; rfl
+
+theorem Upper.le_trans3 {a b c : Upper} (h1 : Upper.le a b = true)
+    (h2 : Upper.le b c = true) : Upper.le a c = true := by
+  cases a <;> cases b <;> cases c <;> simp [Upper.le] at h1 h2 ⊢
+
+theorem Modality.zero_of_le_zero {m : Modality} (h : Modality.le Modality.zero m = true) :
+    m = Modality.zero := by
+  cases hcm : m with
+  | mk lo up =>
+      rw [hcm] at h
+      simp only [Modality.le, Modality.zero, Upper.le, Bool.and_eq_true] at h
+      rcases h with ⟨h1, h2⟩
+      have hup : up = Upper.u0 := by
+        cases up with
+        | u0 => rfl
+        | u1 => exact absurd h2 (by simp)
+        | uomega => exact absurd h2 (by simp)
+      subst hup
+      have hlo : lo = Lower.l0 := by
+        cases lo with
+        | l0 => rfl
+        | l1 =>
+            have h' : (Lower.l0 == Lower.l1) = false := rfl
+            have h'' : (Upper.u0 == Upper.uomega) = false := rfl
+            rw [h', h''] at h1
+            simp [Lower.le] at h1
+      subst hlo
+      rfl
+
+theorem Modality.dep_of_le_dep {m : Modality} (h : Modality.le Modality.dep m = true) :
+    m = Modality.dep := by
+  cases hcm : m with
+  | mk lo up =>
+      rw [hcm] at h
+      simp only [Modality.le, Modality.dep, Upper.le, Bool.and_eq_true] at h
+      rcases h with ⟨h1, h2⟩
+      have hup : up = Upper.u0 := by
+        cases up with
+        | u0 => rfl
+        | u1 => exact absurd h2 (by simp)
+        | uomega => exact absurd h2 (by simp)
+      subst hup
+      have hlo : lo = Lower.l1 := by
+        cases lo with
+        | l0 =>
+            have h' : (Lower.l1 == Lower.l0) = false := rfl
+            have h'' : (Upper.u0 == Upper.uomega) = false := rfl
+            rw [h', h''] at h1
+            simp [Lower.le] at h1
+        | l1 => rfl
+      subst hlo
+      rfl
+
+/-- The output entry of a closure capture is `qual` or `zero` when the input entry is
+    `qual` (droppable/unlimited linear). -/
+theorem closureEntry_out_qual_zero {tv d : Nat} {r : Reg d} {m : Modality}
+    {bIn bBodyIn bBodyOut bOut : CtxEntry tv d}
+    (h : ClosureEntry r m bIn bBodyIn bBodyOut bOut)
+    (hq : usageQual bIn.mod) :
+    (bOut.mod = bIn.mod ∧ bBodyIn.mod = Modality.zero) ∨
+      (bOut.mod = Modality.zero ∧ (bBodyIn.mod = bIn.mod ∨ bBodyIn.mod = Modality.zero)) := by
+  obtain ⟨_, _, _, _, _, _, _, hcase⟩ := h
+  rcases hcase with ⟨hzero, hout⟩ | ⟨_, hmu, hmatch⟩
+  · exact Or.inl ⟨hout, hzero⟩
+  · simp only [usageQual] at hq
+    cases hc : m.upper with
+    | u0 => exact False.elim (absurd hc hmu)
+    | uomega =>
+        cases hcm : m.lower with
+        | l0 =>
+            cases hbm : bIn.mod with
+            | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hq
+                cases up with
+                | u0 => simp at hmatch
+                | u1 => simp at hmatch
+                | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
+        | l1 =>
+            cases hbm : bIn.mod with
+            | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hq
+                cases up with
+                | u0 => simp at hmatch
+                | u1 => simp at hmatch
+                | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
+    | u1 =>
+        cases hcm : m.lower with
+        | l0 =>
+            cases hbm : bIn.mod with
+            | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hq
+                cases up with
+                | u0 =>
+                    have hl1 : lo = Lower.l1 := hq.1
+                    rw [hl1] at hmatch
+                    simp at hmatch
+                | u1 =>
+                    have hl1 : lo = Lower.l1 := hq.1
+                    rw [hl1] at hmatch
+                    simp at hmatch
+                | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
+        | l1 =>
+            cases hbm : bIn.mod with
+            | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hq
+                cases up with
+                | u0 => simp at hmatch
+                | u1 =>
+                    simp only at hmatch
+                    rcases hmatch with ⟨hm1, hbo⟩
+                    have hz : bOut.mod = Modality.zero := hbo
+                    exact Or.inr ⟨hz, Or.inl hm1⟩
+                | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
+
+set_option linter.unusedVariables false in
+theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
+    {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
+    (ht : Typing Δ Γ_in t a Γ_out) :
+    ∀ (F_in : Ctx tv d n) (aF : Ty tv d), SupportedFrag Δ F_in t aF →
+      ∀ z : Fin n, (F_in.get z).ty = (Γ_in.get z).ty →
+        (usageQual (Γ_in.get z).mod →
+          (((Γ_out.get z).mod.lower = .l1 ∧
+              Upper.le (Γ_out.get z).mod.upper .u1 = true) ∨
+            ((Γ_out.get z).mod.lower = .l0 ∧ (Γ_out.get z).mod.upper = .u0))) ∧
+        (usageQual (Γ_in.get z).mod →
+          ((Γ_out.get z).mod.lower = .l1 → oblCount (erase t) z = 0)) ∧
+        ((Γ_in.get z).mod = Modality.lin →
+          (tyMod Δ (Γ_in.get z).ty).lower = .l1 →
+            ((Γ_out.get z).mod.lower = .l0 → oblCount (erase t) z = 1)) ∧
+        ((Γ_in.get z).mod.upper = .u0 → oblCount (erase t) z = 0) ∧
+        ((Γ_in.get z).mod = Modality.dep → (Γ_out.get z).mod = Modality.dep) ∧
+        ((Γ_in.get z).mod = Modality.zero → (Γ_out.get z).mod = Modality.zero) := by
+  induction ht with
+  | vVar hl hu =>
+      rename_i d n Γ x m'
+      intro F_in aF hfrag
+      cases hfrag with
+      | var x hg =>
+          intro z hpt
+          by_cases hx : z = x
+          · rw [hx]
+            have hmod : (Γ.setMod x m').get x = ⟨(Γ.get x).ty, m', (Γ.get x).loans⟩ :=
+              ctx_setMod_get_self Γ x m'
+            rw [hmod]
+            refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+            · intro hq
+              cases hcm : (Γ.get x).mod with
+              | mk lo up =>
+                  rw [hcm] at hq hu
+                  cases up with
+                  | u0 =>
+                      have hnone : Modality.use ⟨lo, Upper.u0⟩ = none := rfl
+                      rw [hnone] at hu
+                      simp at hu
+                  | u1 =>
+                      have hsome : Modality.use ⟨lo, Upper.u1⟩
+                        = some ⟨Lower.l0, Upper.u0⟩ := rfl
+                      rw [hsome] at hu
+                      injection hu with hmeq
+                      subst hmeq
+                      exact Or.inr (by simp)
+                  | uomega => exact absurd hq (by simp [usageQual, Upper.le])
+            · intro hq hout
+              cases hcm : (Γ.get x).mod with
+              | mk lo up =>
+                  rw [hcm] at hq hu
+                  cases up with
+                  | u0 =>
+                      have hnone : Modality.use ⟨lo, Upper.u0⟩ = none := rfl
+                      rw [hnone] at hu
+                      simp at hu
+                  | u1 =>
+                      have hsome : Modality.use ⟨lo, Upper.u1⟩
+                        = some ⟨Lower.l0, Upper.u0⟩ := rfl
+                      rw [hsome] at hu
+                      injection hu with hmeq
+                      subst hmeq
+                      simp at hout
+                  | uomega => exact absurd hq (by simp [usageQual, Upper.le])
+            · intro hlin _hty hout
+              have hsome : Modality.use Modality.lin
+                = some ⟨Lower.l0, Upper.u0⟩ := rfl
+              rw [hlin, hsome] at hu
+              injection hu with hmeq
+              subst hmeq
+              simp [oblCount, erase, bit]
+            · intro h4
+              exfalso
+              cases hcm : (Γ.get x).mod with
+              | mk lo up =>
+                  rw [hcm] at h4 hu
+                  cases up with
+                  | u0 =>
+                      have hnone : Modality.use ⟨lo, Upper.u0⟩ = none := rfl
+                      rw [hnone] at hu
+                      simp at hu
+                  | u1 => simp at h4
+                  | uomega => simp at h4
+            · intro hdep
+              exfalso
+              cases hcm : (Γ.get x).mod with
+              | mk lo up =>
+                  rw [hcm] at hdep hu
+                  cases up with
+                  | u0 =>
+                      have hnone : Modality.use ⟨lo, Upper.u0⟩ = none := rfl
+                      rw [hnone] at hu
+                      simp at hu
+                  | u1 => simp [Modality.dep] at hdep
+                  | uomega => simp [Modality.dep] at hdep
+            · intro hzero
+              exfalso
+              cases hcm : (Γ.get x).mod with
+              | mk lo up =>
+                  rw [hcm] at hzero hu
+                  cases up with
+                  | u0 =>
+                      have hnone : Modality.use ⟨lo, Upper.u0⟩ = none := rfl
+                      rw [hnone] at hu
+                      simp at hu
+                  | u1 => simp [Modality.zero] at hzero
+                  | uomega => simp [Modality.zero] at hzero
+          · have hne : (Ctx.setMod Γ x m').get z = Γ.get z :=
+              ctx_setMod_get_ne n Γ (fun hc => hx hc.symm) m'
+            rw [hne]
+            refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+            · intro hq
+              exact Or.inl hq
+            · intro _h _hout
+              simp only [oblCount, erase]
+              rw [bit_zero_iff]
+              exact fun h => hx (Fin.ext h).symm
+            · intro hlin _hty hout
+              exfalso
+              rw [hlin] at hout
+              simp [Modality.lin] at hout
+            · intro _h
+              simp only [oblCount, erase]
+              rw [bit_zero_iff]
+              exact fun h => hx (Fin.ext h).symm
+            · intro hdep
+              rw [hdep]
+            · intro hzero
+              rw [hzero]
+  | vUnit =>
+      intro F_in aF hfrag
+      cases hfrag with
+      | unit hg =>
+          intro z hpt
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · refine fun hq => Or.inl hq
+          · refine fun _h _o => rfl
+          · refine fun hlin _hty hout => absurd hout (by rw [hlin]; simp [Modality.lin])
+          · refine fun _h => rfl
+          · refine fun hdep => hdep
+          · refine fun hzero => hzero
+  | vPair h1 h2 =>
+      rename_i d n Γ0 Γ1 Γ2 v1 v2 a1 a2 ih1 ih2
+      intro F_in aF hfrag
+      cases hfrag with
+      | pair hf1 hf2 =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := ih1 F_in _ hf1 z hpt
+          obtain ⟨c21, c22, c23, c24, c25, c26⟩ := ih2 F_in _ hf2 z
+            (hpt.trans (typing_out_ty h1 z).symm)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 => exact c21 hq1
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            cases hc1 : c11 hq with
+            | inl hq1 =>
+                have e1 : oblCount (erase v1) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase v2) z = 0 := c22 hq1 hout
+                simp only [erase, oblCount] at e1 e2 ⊢
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty h1 z]
+              exact hty
+            cases hc1 : c11 hq0 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase v1) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase v2) z = 1 := c23 hlin1 hty1 hout
+                  simp only [erase, oblCount] at e1 e2 ⊢
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d := c25 h1d
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase v1) z = 1 :=
+                  c13 hlin hty (by rw [h1z]; rfl)
+                have e2 : oblCount (erase v2) z = 0 :=
+                  c24 (by rw [h1z]; rfl)
+                simp only [erase, oblCount] at e1 e2 ⊢
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase v1) z = 0 := c14 h0
+              have e2 : oblCount (erase v2) z = 0 :=
+                c24 (by rw [c16 h0z]; rfl)
+              simp only [erase, oblCount] at e1 e2 ⊢
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase v1) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase v2) z = 0 :=
+                c24 (by rw [h1d]; rfl)
+              simp only [erase, oblCount] at e1 e2 ⊢
+              omega
+          · intro hdep
+            exact c25 (c15 hdep)
+          · intro hzero
+            exact c26 (c16 hzero)
+
+  | vInl _ hk =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | inl hf hs =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | vInr _ hk =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | inr hf hs =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | tVal _ =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | val hf =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | tFix REC =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | fix hf _ _ _ _ =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | tNew _ _ _ REC =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | new _ _ _ hf =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | tGet _ _ _ REC =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | get _ _ hf =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | vRoll REC =>
+      rename_i IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | roll hf _ _ =>
+          intro z hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in _ hf z hpt
+          simp only [erase, oblCount]
+          exact ⟨c1, c2, c3, c4, c5, c6⟩
+  | vAlgAct HK =>
+      intro F_in aF hfrag
+      cases hfrag with
+      | algAct hg hs =>
+          intro z hpt
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq; exact Or.inl hq
+          · intro _h _o; exact rfl
+          · intro hlin _hty hout
+            exfalso
+            rw [hlin] at hout
+            simp [Modality.lin] at hout
+          · intro _h; exact rfl
+          · intro hdep; exact hdep
+          · intro hzero; exact hzero
+  | vAlgPass =>
+      intro F_in aF hfrag
+      cases hfrag with
+      | algPass hg hs =>
+          intro z hpt
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq; exact Or.inl hq
+          · intro _h _o; exact rfl
+          · intro hlin _hty hout
+            exfalso
+            rw [hlin] at hout
+            simp [Modality.lin] at hout
+          · intro _h; exact rfl
+          · intro hdep; exact hdep
+          · intro hzero; exact hzero
+
+  | tAbsurd _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tBorrowLocal _ _ _ _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tBorrowOuter _ _ _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tReborrow _ _ _ _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tReborrowNested _ _ _ _ _ _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tToDyn _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tProjRefFst _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tProjRefSnd _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tSplitRef _ _ _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tCaseRef _ _ _ _ _ =>
+      intro F_in aF hfrag
+      cases hfrag
+  | tReplace HK R1 R2 =>
+      rename_i d n Γ0 Γ1 Γ2 r v1 v2 a IH1 IH2
+      intro F_in aF hfrag
+      cases hfrag with
+      | replace hf1 hf2 =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+          obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 F_in _ hf2 z
+            (hpt.trans (typing_out_ty R1 z).symm)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 => exact c21 hq1
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                have e1 : oblCount (erase v1) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase v2) z = 0 := c22 hq1 hout
+                simp only [erase, oblCount]
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty R1 z]
+              exact hty
+            have h11 := c11 hq0
+            cases h11 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase v1) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase v2) z = 1 := c23 hlin1 hty1 hout
+                  simp only [erase, oblCount]
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d := c25 h1d
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase v1) z = 1 :=
+                  c13 hlin hty (by rw [h1z]; rfl)
+                have e2 : oblCount (erase v2) z = 0 :=
+                  c24 (by rw [h1z]; rfl)
+                simp only [erase, oblCount]
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase v1) z = 0 := c14 h0
+              have e2 : oblCount (erase v2) z = 0 :=
+                c24 (by rw [c16 h0z]; rfl)
+              simp only [erase, oblCount]
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase v1) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase v2) z = 0 :=
+                c24 (by rw [h1d]; rfl)
+              simp only [erase, oblCount]
+              omega
+          · intro hdep
+            exact c25 (c15 hdep)
+          · intro hzero
+            exact c26 (c16 hzero)
+  | tResume P IR DD OB HUP R1 R2 =>
+      rename_i d n Γ0 Γ1 Γ2 r g proto qD beta qP mK vK v bRet IH1 IH2
+      intro F_in aF hfrag
+      cases hfrag with
+      | resume _ hf1 hf2 _ _ =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+          obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 F_in _ hf2 z
+            (hpt.trans (typing_out_ty R1 z).symm)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 => exact c21 hq1
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                have e1 : oblCount (erase vK) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase v) z = 0 := c22 hq1 hout
+                simp only [erase, oblCount]
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty R1 z]
+              exact hty
+            have h11 := c11 hq0
+            cases h11 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase vK) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase v) z = 1 := c23 hlin1 hty1 hout
+                  simp only [erase, oblCount]
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d := c25 h1d
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase vK) z = 1 :=
+                  c13 hlin hty (by rw [h1z]; rfl)
+                have e2 : oblCount (erase v) z = 0 :=
+                  c24 (by rw [h1z]; rfl)
+                simp only [erase, oblCount]
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase vK) z = 0 := c14 h0
+              have e2 : oblCount (erase v) z = 0 :=
+                c24 (by rw [c16 h0z]; rfl)
+              simp only [erase, oblCount]
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase vK) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase v) z = 0 :=
+                c24 (by rw [h1d]; rfl)
+              simp only [erase, oblCount]
+              omega
+          · intro hdep
+            exact c25 (c15 hdep)
+          · intro hzero
+            exact c26 (c16 hzero)
+
+  | tSub REC HCX =>
+      rename_i d n Γ_in Γ_mid Γ_out t a IH
+      intro F_in aF hfrag
+      intro z hpt
+      obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH F_in aF hfrag z hpt
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      · intro hq
+        cases h11 : c1 hq with
+        | inl hq1 =>
+            left
+            obtain ⟨_, _, hlem⟩ := HCX z
+            simp only [Modality.le, Bool.and_eq_true] at hlem
+            rcases hlem with ⟨hA, hB⟩
+            cases hc : (Γ_out.get z).mod.lower with
+            | l0 =>
+                exfalso
+                rw [hq1.1, hc] at hA
+                have h' : (Lower.l1 == Lower.l0) = false := rfl
+                rw [h'] at hA
+                simp [Lower.le] at hA
+            | l1 =>
+                exact ⟨rfl, Upper.le_trans3 hB hq1.2⟩
+        | inr hq1 =>
+            right
+            have h1z : (Γ_mid.get z).mod = Modality.zero := Modality.eq_zero hq1
+            obtain ⟨_, _, hlem⟩ := HCX z
+            rw [h1z] at hlem
+            have h2z := Modality.zero_of_le_zero hlem
+            rw [h2z]
+            simp [Modality.zero]
+      · intro hq hout
+        cases h11 : c1 hq with
+        | inl hq1 => exact c2 hq hq1.1
+        | inr hq1 =>
+            exfalso
+            have h1z : (Γ_mid.get z).mod = Modality.zero := Modality.eq_zero hq1
+            obtain ⟨_, _, hlem⟩ := HCX z
+            rw [h1z] at hlem
+            have h2z := Modality.zero_of_le_zero hlem
+            rw [h2z] at hout
+            simp [Modality.zero] at hout
+      · intro hlin hty hout
+        have hq0 : usageQual (Γ_in.get z).mod := by
+          rw [hlin]
+          exact ⟨rfl, rfl⟩
+        cases h11 : c1 hq0 with
+        | inl hq1 =>
+            by_cases hlin1 : (Γ_mid.get z).mod = Modality.lin
+            · exfalso
+              obtain ⟨_, _, hlem⟩ := HCX z
+              simp only [Modality.le] at hlem
+              rw [hlin1, hout] at hlem
+              have h1' : (Modality.lin.lower == Lower.l0) = false := rfl
+              have h2' : (Lower.le Modality.lin.lower Lower.l0) = false := rfl
+              have h3' : (Modality.lin.upper == Upper.uomega) = false := rfl
+              rw [h1', h2', h3'] at hlem
+              simp at hlem
+            · exfalso
+              have h1d : (Γ_mid.get z).mod = Modality.dep :=
+                Modality.dep_of_qual_ne_lin hq1 hlin1
+              obtain ⟨_, _, hlem⟩ := HCX z
+              rw [h1d] at hlem
+              have h2z := Modality.dep_of_le_dep hlem
+              rw [h2z] at hout
+              simp [Modality.dep] at hout
+        | inr hq1 =>
+            have h1z : (Γ_mid.get z).mod = Modality.zero := Modality.eq_zero hq1
+            exact c3 hlin hty (by rw [h1z]; rfl)
+      · intro h0
+        exact c4 h0
+      · intro hdep
+        have h1d := c5 hdep
+        obtain ⟨_, _, hlem⟩ := HCX z
+        rw [h1d] at hlem
+        exact Modality.dep_of_le_dep hlem
+      · intro hzero
+        have h1z := c6 hzero
+        obtain ⟨_, _, hlem⟩ := HCX z
+        rw [h1z] at hlem
+        exact Modality.zero_of_le_zero hlem
+  | tApp R1 R2 HLE =>
+      rename_i d n Γ0 Γ1 Γ2 v1 v2 r m a b IH1 IH2
+      intro F_in aF hfrag
+      cases hfrag with
+      | app hf1 hf2 =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+          obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 F_in _ hf2 z
+            (hpt.trans (typing_out_ty R1 z).symm)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 => exact c21 hq1
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                have e1 : oblCount (erase v1) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase v2) z = 0 := c22 hq1 hout
+                simp only [erase, oblCount]
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z := c26 h1z
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty R1 z]
+              exact hty
+            have h11 := c11 hq0
+            cases h11 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase v1) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase v2) z = 1 := c23 hlin1 hty1 hout
+                  simp only [erase, oblCount]
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d := c25 h1d
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase v1) z = 1 :=
+                  c13 hlin hty (by rw [h1z]; rfl)
+                have e2 : oblCount (erase v2) z = 0 :=
+                  c24 (by rw [h1z]; rfl)
+                simp only [erase, oblCount]
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase v1) z = 0 := c14 h0
+              have e2 : oblCount (erase v2) z = 0 :=
+                c24 (by rw [c16 h0z]; rfl)
+              simp only [erase, oblCount]
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase v1) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase v2) z = 0 :=
+                c24 (by rw [h1d]; rfl)
+              simp only [erase, oblCount]
+              omega
+          · intro hdep
+            exact c25 (c15 hdep)
+          · intro hzero
+            exact c26 (c16 hzero)
+
+  | tUnroll R1 R2 HDIS =>
+      rename_i d n Γ0 Γ1 Γ2 v body e b m_out IH1 IH2
+      intro F_in aF hfrag
+      cases hfrag with
+      | unroll hf1 _ _ _ hf2 =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+          obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 _ _ hf2 z.succ
+            (hpt.trans (typing_out_ty R1 z).symm)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 => exact c21 hq1
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z : (Γ2.get z).mod = Modality.zero := c26 h1z
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                have e1 : oblCount (erase v) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase e) z.succ = 0 := c22 hq1 hout
+                simp only [erase, oblCount]
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z : (Γ2.get z).mod = Modality.zero := c26 h1z
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty R1 z]
+              exact hty
+            have h11 := c11 hq0
+            cases h11 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase v) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase e) z.succ = 1 := c23 hlin1 hty1 hout
+                  simp only [erase, oblCount]
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d : (Γ2.get z).mod = Modality.dep := c25 h1d
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase v) z = 1 :=
+                  c13 hlin hty (by
+                    show (Γ1.get z).mod.lower = Lower.l0
+                    rw [h1z]; rfl)
+                have e2 : oblCount (erase e) z.succ = 0 :=
+                  c24 (by
+                    show (Γ1.get z).mod.upper = Upper.u0
+                    rw [h1z]; rfl)
+                simp only [erase, oblCount]
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase v) z = 0 := c14 h0
+              have e2 : oblCount (erase e) z.succ = 0 :=
+                c24 (by
+                  show (Γ1.get z).mod.upper = Upper.u0
+                  rw [c16 h0z]; rfl)
+              simp only [erase, oblCount]
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase v) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase e) z.succ = 0 :=
+                c24 (by
+                  show (Γ1.get z).mod.upper = Upper.u0
+                  rw [h1d]; rfl)
+              simp only [erase, oblCount]
+              omega
+          · intro hdep
+            exact c25 (c15 hdep)
+          · intro hzero
+            exact c26 (c16 hzero)
+  | tEndReg H REC =>
+      rename_i d n Γ_in Γ_out k e b IH
+      intro F_in aF hfrag
+      cases hfrag with
+      | endReg hf =>
+          intro z hpt
+          have hcutpt : ((Ctx.cut k F_in).get z).ty = ((Ctx.cut k Γ_in).get z).ty := by
+            rw [ctx_cut_get, ctx_cut_get, entryCut_ty, entryCut_ty]
+            exact hpt
+          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH (Ctx.cut k F_in) _ hf z hcutpt
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            exact c1 (by rw [ctx_cut_get]; exact usageQual_entryCut k _ hq)
+          · intro hq hout
+            exact c2 (by rw [ctx_cut_get]; exact usageQual_entryCut k _ hq) hout
+          · intro hlin hty hout
+            by_cases hcut : ((Ctx.cut k Γ_in).get z).mod = Modality.lin
+            · exact c3 hcut (by rw [ctx_cut_get, entryCut_ty]; exact hty) hout
+            · exfalso
+              rw [ctx_cut_get] at hcut
+              have hcut' : (entryCut k (Γ_in.get z)).mod ≠ Modality.lin := hcut
+              have h1d : (entryCut k (Γ_in.get z)).mod = Modality.dep := by
+                simp only [entryCut]
+                by_cases hs : (Γ_in.get z).ty.survivesCut k
+                · simp only [entryCut, hs, ite_true] at hcut'⊢
+                  rw [hlin] at hcut'
+                  exact False.elim (absurd rfl hcut')
+                · simp only [hs]
+                  rw [hlin]
+                  simp [Modality.lin, Modality.dep]
+              have h1d' : ((Ctx.cut k Γ_in).get z).mod = Modality.dep := by
+                rw [ctx_cut_get]
+                exact h1d
+              have h2d := c5 h1d'
+              rw [h2d] at hout
+              simp [Modality.dep] at hout
+          · intro h0
+            exact c4 (by rw [ctx_cut_get]; exact entryCut_upper_u0 k _ h0)
+          · intro hdep
+            exact c5 (by rw [ctx_cut_get]; exact entryCut_dep k _ hdep)
+          · intro hzero
+            exact c6 (by rw [ctx_cut_get]; exact entryCut_zero k _ hzero)
+  | tWithAlgPass R1 HLE R2 HDIS =>
+      rename_i d n Γ0 Γ1 Γ2 r rAlg m0 sig aid vAlg e bRet m0_out IH1 IH2
+      intro F_in aF hfrag
+      cases hfrag with
+      | withAlgPass _ hf1 hf2 =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+          obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 _ _ hf2 z.succ
+            (hpt.trans (typing_out_ty R1 z).symm)
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 => exact c21 hq1
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z : (Γ2.get z).mod = Modality.zero := c26 h1z
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                have e1 : oblCount (erase vAlg) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase e) z.succ = 0 := c22 hq1 hout
+                simp only [erase, oblCount]
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z : (Γ2.get z).mod = Modality.zero := c26 h1z
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty R1 z]
+              exact hty
+            have h11 := c11 hq0
+            cases h11 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase vAlg) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase e) z.succ = 1 := c23 hlin1 hty1 hout
+                  simp only [erase, oblCount]
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d : (Γ2.get z).mod = Modality.dep := c25 h1d
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase vAlg) z = 1 :=
+                  c13 hlin hty (by
+                    show (Γ1.get z).mod.lower = Lower.l0
+                    rw [h1z]; rfl)
+                have e2 : oblCount (erase e) z.succ = 0 :=
+                  c24 (by
+                    show (Γ1.get z).mod.upper = Upper.u0
+                    rw [h1z]; rfl)
+                simp only [erase, oblCount]
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase vAlg) z = 0 := c14 h0
+              have e2 : oblCount (erase e) z.succ = 0 :=
+                c24 (by
+                  show (Γ1.get z).mod.upper = Upper.u0
+                  rw [c16 h0z]; rfl)
+              simp only [erase, oblCount]
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase vAlg) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase e) z.succ = 0 :=
+                c24 (by
+                  show (Γ1.get z).mod.upper = Upper.u0
+                  rw [h1d]; rfl)
+              simp only [erase, oblCount]
+              omega
+          · intro hdep
+            exact c25 (c15 hdep)
+          · intro hzero
+            exact c26 (c16 hzero)
+
+  | tLet R1 HK R2 HDIS HLS HSTR =>
+      rename_i d n Γ0 Γ1 Γ2 e1 e2 a bBody b m_x_out ls_x_out IH1 IH2
+      intro F_in aF hfrag
+      cases hfrag with
+      | letIn hf1 _ _ hf2 _ =>
+          intro z hpt
+          obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+          obtain ⟨d21, d22, d23, d24, d25, d26⟩ := IH2 _ _ hf2 z.succ (by
+            rw [ctx_get_succ, ctx_shiftR_get, ctx_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
+            exact congrArg Ty.shiftR (hpt.trans (typing_out_ty R1 z).symm))
+          simp only [ctx_popLocal_get, entryPop]
+
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro hq
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                exact d21 (by
+                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  exact hq1)
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
+                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  exact h1z)
+                rw [h2z]
+                simp [Modality.zero]
+          · intro hq hout
+            have h11 := c11 hq
+            cases h11 with
+            | inl hq1 =>
+                have e1 : oblCount (erase e1) z = 0 := c12 hq hq1.1
+                have e2 : oblCount (erase e2) z.succ = 0 := d22
+                  (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hq1)
+                  (by rw [ctx_get_succ]; exact hout)
+                simp only [erase, oblCount]
+                omega
+            | inr hq1 =>
+                exfalso
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
+                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  exact h1z)
+                rw [h2z] at hout
+                simp [Modality.zero] at hout
+          · intro hlin hty hout
+            have hq0 : usageQual (Γ0.get z).mod := by
+              rw [hlin]
+              exact ⟨rfl, rfl⟩
+            have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+              rw [typing_out_ty R1 z]
+              exact hty
+            have h11 := c11 hq0
+            cases h11 with
+            | inl hq1 =>
+                by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+                · have e1 : oblCount (erase e1) z = 0 := c12 hq0 hq1.1
+                  have e2 : oblCount (erase e2) z.succ = 1 := d23
+                    (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hlin1)
+                    (by
+                      rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                      show (tyMod Δ ((Γ1.get z).ty.shiftR)).lower = Lower.l1
+                      rw [tyMod_shiftR]
+                      exact hty1)
+                    (by rw [ctx_get_succ]; exact hout)
+                  simp only [erase, oblCount]
+                  omega
+                · exfalso
+                  have h1d : (Γ1.get z).mod = Modality.dep :=
+                    Modality.dep_of_qual_ne_lin hq1 hlin1
+                  have h2d : (Γ2.get z).mod = Modality.dep := d25 (by
+                    rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                    exact h1d)
+                  rw [h2d] at hout
+                  simp [Modality.dep] at hout
+            | inr hq1 =>
+                have h1z : (Γ1.get z).mod = Modality.zero :=
+                  Modality.eq_zero hq1
+                have e1 : oblCount (erase e1) z = 1 :=
+                  c13 hlin hty (by rw [h1z]; rfl)
+                have e2 : oblCount (erase e2) z.succ = 0 :=
+                  d24 (by
+                    rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                    rw [h1z]; rfl)
+                simp only [erase, oblCount]
+                omega
+          · intro h0
+            by_cases hl0 : (Γ0.get z).mod.lower = .l0
+            · have h0z : (Γ0.get z).mod = Modality.zero :=
+                Modality.eq_zero ⟨hl0, h0⟩
+              have e1 : oblCount (erase e1) z = 0 := c14 h0
+              have e2 : oblCount (erase e2) z.succ = 0 :=
+                d24 (by
+                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [c16 h0z]; rfl)
+              simp only [erase, oblCount]
+              omega
+            · have h0d : (Γ0.get z).mod = Modality.dep :=
+                Modality.dep_of_ne_l0 h0 hl0
+              have e1 : oblCount (erase e1) z = 0 := c14 h0
+              have h1d := c15 h0d
+              have e2 : oblCount (erase e2) z.succ = 0 :=
+                d24 (by
+                  rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                  rw [h1d]; rfl)
+              simp only [erase, oblCount]
+              omega
+          · intro hdep
+            exact d25 (by
+              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              exact c15 hdep)
+          · intro hzero
+            exact d26 (by
+              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              exact c16 hzero)
+  | vLam HK HCL REC HDIS HWA HWB =>
+    rename_i d n Γ_in Γ_bodyIn Γ_bodyOut Γ_out r mC a b e m_arg_out IH
+    intro F_in aF hfrag
+    intro z hpt
+    cases hfrag with
+    | lam _ _ _ _ _ hf =>
+      obtain ⟨hcl1, hcl2, hcl3, hl1, hl2, hl3, hdisz, hcase⟩ := HCL z
+      obtain ⟨d21, d22, d23, d24, d25, d26⟩ := IH _ _ hf z.succ (by
+        rw [ctx_get_succ]; exact hpt.trans hcl1.symm)
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      · -- clause 1
+        intro hq
+        rcases closureEntry_out_qual_zero (HCL z) hq with ⟨hout2, _⟩ | ⟨hz, _⟩
+        · rw [hout2]
+          exact Or.inl hq
+        · rw [hz]
+          simp [Modality.zero]
+      · -- clause 2
+        intro hq hout
+        rcases closureEntry_out_qual_zero (HCL z) hq with ⟨_, hzero2⟩ | ⟨hz, _⟩
+        · simp only [erase, oblCount]
+          exact d24 (by rw [ctx_get_succ]; rw [hzero2]; rfl)
+        · rw [hz] at hout
+          simp [Modality.zero] at hout
+      · -- clause 3
+        intro hlin hty hout
+        have hq : usageQual (Γ_in.get z).mod := by rw [hlin]; exact ⟨rfl, rfl⟩
+        rcases closureEntry_out_qual_zero (HCL z) hq with ⟨hout2, _⟩ | ⟨hz, bodydisj⟩
+        · rw [hout2] at hout
+          rw [hlin] at hout
+          exact absurd hout (by simp [Modality.lin])
+        · rw [hz] at hout
+          rcases bodydisj with hm1 | hzero2
+          · simp only [erase, oblCount]
+            exact d23 (by rw [ctx_get_succ]; rw [hm1]; exact hlin)
+              (by rw [ctx_get_succ]; rw [hcl1]; exact hty)
+              (by
+                rw [ctx_get_succ]
+                simp only [Modality.discharged] at hdisz
+                exact lower_eq_of_beq hdisz)
+          · exfalso
+            rcases hcase with ⟨_, hout2⟩ | ⟨_, _, hmatch⟩
+            · rw [hout2] at hz
+              rw [hlin] at hz
+              simp [Modality.lin, Modality.zero] at hz
+            rw [hlin] at hmatch
+            simp only [Modality.lin] at hmatch
+            cases hc : mC.upper with
+            | u0 =>
+              cases hcm : mC.lower with
+              | l0 =>
+                rw [hc, hcm] at hmatch
+                simp at hmatch
+              | l1 =>
+                rw [hc, hcm] at hmatch
+                simp at hmatch
+            | u1 =>
+              cases hcm : mC.lower with
+              | l0 =>
+                rw [hc, hcm] at hmatch
+                simp at hmatch
+              | l1 =>
+                rw [hc, hcm] at hmatch
+                simp only at hmatch
+                rcases hmatch with ⟨hm1, _⟩
+                rw [hzero2] at hm1
+                simp [Modality.zero] at hm1
+            | uomega =>
+              cases hcm : mC.lower with
+              | l0 =>
+                rw [hc, hcm] at hmatch
+                simp at hmatch
+              | l1 =>
+                rw [hc, hcm] at hmatch
+                simp at hmatch
+      · -- clause 4
+        intro hup
+        rcases hcase with ⟨hzero, _⟩ | ⟨_, _, hmatch⟩
+        · simp only [erase, oblCount]
+          exact d24 (by rw [ctx_get_succ]; rw [hzero]; rfl)
+        · exfalso
+          cases hc : mC.upper with
+          | u0 =>
+            cases hcm : mC.lower with
+            | l0 =>
+              cases hbm : (Γ_in.get z).mod with
+              | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hup
+                have hu : up = Upper.u0 := hup
+                rw [hu] at hmatch
+                simp at hmatch
+            | l1 =>
+              cases hbm : (Γ_in.get z).mod with
+              | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hup
+                have hu : up = Upper.u0 := hup
+                rw [hu] at hmatch
+                simp at hmatch
+          | u1 =>
+            cases hcm : mC.lower with
+            | l0 =>
+              cases hbm : (Γ_in.get z).mod with
+              | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hup
+                have hu : up = Upper.u0 := hup
+                rw [hu] at hmatch
+                simp at hmatch
+            | l1 =>
+              cases hbm : (Γ_in.get z).mod with
+              | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hup
+                have hu : up = Upper.u0 := hup
+                rw [hu] at hmatch
+                simp at hmatch
+          | uomega =>
+            cases hcm : mC.lower with
+            | l0 =>
+              cases hbm : (Γ_in.get z).mod with
+              | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hup
+                have hu : up = Upper.u0 := hup
+                rw [hu] at hmatch
+                simp at hmatch
+            | l1 =>
+              cases hbm : (Γ_in.get z).mod with
+              | mk lo up =>
+                rw [hc, hcm, hbm] at hmatch
+                rw [hbm] at hup
+                have hu : up = Upper.u0 := hup
+                rw [hu] at hmatch
+                simp at hmatch
+      · -- clause 5
+        intro hdep
+        rcases hcase with ⟨_, hout2⟩ | ⟨_, _, hmatch⟩
+        · rw [hout2]
+          exact hdep
+        · cases hc : mC.upper with
+          | u0 =>
+            cases hcm : mC.lower with
+            | l0 =>
+              rw [hc, hcm, hdep] at hmatch
+              simp at hmatch
+            | l1 =>
+              rw [hc, hcm, hdep] at hmatch
+              simp at hmatch
+          | u1 =>
+            cases hcm : mC.lower with
+            | l0 =>
+              rw [hc, hcm, hdep] at hmatch
+              simp [Modality.dep] at hmatch
+            | l1 =>
+              rw [hc, hcm, hdep] at hmatch
+              simp [Modality.dep] at hmatch
+          | uomega =>
+            cases hcm : mC.lower with
+            | l0 =>
+              rw [hc, hcm, hdep] at hmatch
+              simp [Modality.dep] at hmatch
+            | l1 =>
+              rw [hc, hcm, hdep] at hmatch
+              simp [Modality.dep] at hmatch
+      · -- clause 6
+        intro hzero
+        rcases hcase with ⟨hzero2, hout2⟩ | ⟨_, _, hmatch⟩
+        · rw [hout2]
+          exact hzero
+        · cases hc : mC.upper with
+          | u0 =>
+            cases hcm : mC.lower with
+            | l0 =>
+              rw [hc, hcm, hzero] at hmatch
+              simp at hmatch
+            | l1 =>
+              rw [hc, hcm, hzero] at hmatch
+              simp at hmatch
+          | u1 =>
+            cases hcm : mC.lower with
+            | l0 =>
+              rw [hc, hcm, hzero] at hmatch
+              simp [Modality.zero] at hmatch
+            | l1 =>
+              rw [hc, hcm, hzero] at hmatch
+              simp [Modality.zero] at hmatch
+          | uomega =>
+            cases hcm : mC.lower with
+            | l0 =>
+              rw [hc, hcm, hzero] at hmatch
+              simp [Modality.zero] at hmatch
+            | l1 =>
+              rw [hc, hcm, hzero] at hmatch
+              simp [Modality.zero] at hmatch
+
+  | tSplit R1 R2 HDIS2 HDIS1 =>
+    rename_i d n Γ0 Γ1 Γ2 v a1 a2 b e m1_out m2_out IH1 IH2
+    intro F_in aF hfrag
+    intro z hpt
+    cases hfrag with
+    | split hf1 _ _ _ _ hf =>
+      obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+      obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
+        IH2 _ _ hf z.succ.succ (hpt.trans (typing_out_ty R1 z).symm)
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      · intro hq
+        have h11 := c11 hq
+        cases h11 with
+        | inl hq1 => exact d21 hq1
+        | inr hq1 =>
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have h2z : (Γ2.get z).mod = Modality.zero := d26 h1z
+          rw [h2z]
+          simp [Modality.zero]
+      · intro hq hout
+        have h11 := c11 hq
+        cases h11 with
+        | inl hq1 =>
+          have e1 : oblCount (erase v) z = 0 := c12 hq hq1.1
+          have e2 : oblCount (erase e) z.succ.succ = 0 := d22 hq1
+            (by rw [ctx_get_succ, ctx_get_succ]; exact hout)
+          simp only [erase, oblCount]
+          omega
+        | inr hq1 =>
+          exfalso
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have h2z : (Γ2.get z).mod = Modality.zero := d26 h1z
+          rw [h2z] at hout
+          simp [Modality.zero] at hout
+      · intro hlin hty hout
+        have hq0 : usageQual (Γ0.get z).mod := by rw [hlin]; exact ⟨rfl, rfl⟩
+        have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+          rw [typing_out_ty R1 z]
+          exact hty
+        have h11 := c11 hq0
+        cases h11 with
+        | inl hq1 =>
+          by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+          · have e1 : oblCount (erase v) z = 0 := c12 hq0 hq1.1
+            have e2 : oblCount (erase e) z.succ.succ = 1 := d23 hlin1 hty1 hout
+            simp only [erase, oblCount]
+            omega
+          · exfalso
+            have h1d : (Γ1.get z).mod = Modality.dep :=
+              Modality.dep_of_qual_ne_lin hq1 hlin1
+            have h2d : (Γ2.get z).mod = Modality.dep := d25 h1d
+            rw [h2d] at hout
+            simp [Modality.dep] at hout
+        | inr hq1 =>
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have e1 : oblCount (erase v) z = 1 :=
+            c13 hlin hty (by rw [h1z]; rfl)
+          have e2 : oblCount (erase e) z.succ.succ = 0 :=
+            d24 (by rw [ctx_get_succ, ctx_get_succ]; rw [h1z]; rfl)
+          simp only [erase, oblCount]
+          omega
+      · intro h0
+        by_cases hl0 : (Γ0.get z).mod.lower = .l0
+        · have h0z : (Γ0.get z).mod = Modality.zero :=
+            Modality.eq_zero ⟨hl0, h0⟩
+          have e1 : oblCount (erase v) z = 0 := c14 h0
+          have e2 : oblCount (erase e) z.succ.succ = 0 :=
+            d24 (by rw [ctx_get_succ, ctx_get_succ]; rw [c16 h0z]; rfl)
+          simp only [erase, oblCount]
+          omega
+        · have h0d : (Γ0.get z).mod = Modality.dep :=
+            Modality.dep_of_ne_l0 h0 hl0
+          have e1 : oblCount (erase v) z = 0 := c14 h0
+          have h1d := c15 h0d
+          have e2 : oblCount (erase e) z.succ.succ = 0 :=
+            d24 (by rw [ctx_get_succ, ctx_get_succ]; rw [h1d]; rfl)
+          simp only [erase, oblCount]
+          omega
+      · intro hdep
+        exact d25 (c15 hdep)
+      · intro hzero
+        exact d26 (c16 hzero)
+
+  | tCase R1 R2 R3 HDIS1 HDIS2 =>
+    rename_i d n Γ0 Γ1 Γ_out v a1 a2 b e1 e2 m1_out m2_out IH1 IH2 IH3
+    intro F_in aF hfrag
+    intro z hpt
+    cases hfrag with
+    | case hf1 _ _ _ _ hf2 hf3 hflow huses =>
+      obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+      obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
+        IH2 _ _ hf2 z.succ (hpt.trans (typing_out_ty R1 z).symm)
+      obtain ⟨f21, f22, f23, f24, f25, f26⟩ :=
+        IH3 _ _ hf3 z.succ (hpt.trans (typing_out_ty R1 z).symm)
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      · intro hq
+        have h11 := c11 hq
+        cases h11 with
+        | inl hq1 => exact d21 hq1
+        | inr hq1 =>
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have h2z : (Γ_out.get z).mod = Modality.zero := d26 h1z
+          rw [h2z]
+          simp [Modality.zero]
+      · intro hq hout
+        have h11 := c11 hq
+        cases h11 with
+        | inl hq1 =>
+          have ev : oblCount (erase v) z = 0 := c12 hq hq1.1
+          have ea : oblCount (erase e1) z.succ = 0 := d22 hq1
+            (by rw [ctx_get_succ]; exact hout)
+          have eb : oblCount (erase e2) z.succ = 0 := f22 hq1
+            (by rw [ctx_get_succ]; exact hout)
+          simp only [erase, oblCount]
+          omega
+        | inr hq1 =>
+          exfalso
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have h2z : (Γ_out.get z).mod = Modality.zero := d26 h1z
+          rw [h2z] at hout
+          simp [Modality.zero] at hout
+      · intro hlin hty hout
+        have hq0 : usageQual (Γ0.get z).mod := by rw [hlin]; exact ⟨rfl, rfl⟩
+        have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+          rw [typing_out_ty R1 z]
+          exact hty
+        have htyF : (tyMod Δ (F_in.get z).ty).lower = .l1 := by
+          rw [hpt]
+          exact hty
+        have huses0 : oblCount (erase e1) z.succ = 0 ∧ oblCount (erase e2) z.succ = 0 :=
+          huses z htyF
+        have h11 := c11 hq0
+        cases h11 with
+        | inl hq1 =>
+          by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+          · have ev : oblCount (erase v) z = 0 := c12 hq0 hq1.1
+            have ea : oblCount (erase e1) z.succ = 1 := d23 hlin1 hty1 hout
+            have eb : oblCount (erase e2) z.succ = 1 := f23 hlin1 hty1 hout
+            have hz1 := huses0.1
+            have hz2 := huses0.2
+            simp only [erase, oblCount]
+            omega
+          · exfalso
+            have h1d : (Γ1.get z).mod = Modality.dep :=
+              Modality.dep_of_qual_ne_lin hq1 hlin1
+            have h2d : (Γ_out.get z).mod = Modality.dep := d25 h1d
+            rw [h2d] at hout
+            simp [Modality.dep] at hout
+        | inr hq1 =>
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have ev : oblCount (erase v) z = 1 :=
+            c13 hlin hty (by rw [h1z]; rfl)
+          have hz1 := huses0.1
+          have hz2 := huses0.2
+          simp only [erase, oblCount]
+          omega
+      · intro h0
+        by_cases hl0 : (Γ0.get z).mod.lower = .l0
+        · have h0z : (Γ0.get z).mod = Modality.zero :=
+            Modality.eq_zero ⟨hl0, h0⟩
+          have ev : oblCount (erase v) z = 0 := c14 h0
+          have ea : oblCount (erase e1) z.succ = 0 :=
+            d24 (by rw [ctx_get_succ]; rw [c16 h0z]; rfl)
+          have eb : oblCount (erase e2) z.succ = 0 :=
+            f24 (by rw [ctx_get_succ]; rw [c16 h0z]; rfl)
+          simp only [erase, oblCount]
+          omega
+        · have h0d : (Γ0.get z).mod = Modality.dep :=
+            Modality.dep_of_ne_l0 h0 hl0
+          have ev : oblCount (erase v) z = 0 := c14 h0
+          have h1d := c15 h0d
+          have ea : oblCount (erase e1) z.succ = 0 :=
+            d24 (by rw [ctx_get_succ]; rw [h1d]; rfl)
+          have eb : oblCount (erase e2) z.succ = 0 :=
+            f24 (by rw [ctx_get_succ]; rw [h1d]; rfl)
+          simp only [erase, oblCount]
+          omega
+      · intro hdep
+        exact d25 (c15 hdep)
+      · intro hzero
+        exact d26 (c16 hzero)
+
+  | tWithAlgAct HP R1 HLE HUP R2 HDIS HLS HSTR =>
+    rename_i d n Γ0 Γ1 Γ2 r rAlg m0 g proto aid vAlg e bBody bRet m0_out ls0_out IH1 IH2
+    intro F_in aF hfrag
+    intro z hpt
+    cases hfrag with
+    | withAlgAct _ hf1 hf2 _ =>
+      obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
+      obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
+        IH2 _ _ hf2 z.succ (by
+            rw [ctx_get_succ, ctx_shiftR_get, ctx_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
+            exact congrArg Ty.shiftR (hpt.trans (typing_out_ty R1 z).symm))
+      simp only [ctx_popLocal_get, entryPop]
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      · intro hq
+        have h11 := c11 hq
+        cases h11 with
+        | inl hq1 =>
+          exact d21 (by
+            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+            exact hq1)
+        | inr hq1 =>
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
+            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+            exact h1z)
+          rw [h2z]
+          simp [Modality.zero]
+      · intro hq hout
+        have h11 := c11 hq
+        cases h11 with
+        | inl hq1 =>
+          have ev : oblCount (erase vAlg) z = 0 := c12 hq hq1.1
+          have eb : oblCount (erase e) z.succ = 0 := d22
+            (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hq1)
+            (by rw [ctx_get_succ]; exact hout)
+          simp only [erase, oblCount]
+          omega
+        | inr hq1 =>
+          exfalso
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have h2z : (Γ2.get z).mod = Modality.zero := d26 (by
+            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+            exact h1z)
+          rw [h2z] at hout
+          simp [Modality.zero] at hout
+      · intro hlin hty hout
+        have hq0 : usageQual (Γ0.get z).mod := by
+          rw [hlin]
+          exact ⟨rfl, rfl⟩
+        have hty1 : (tyMod Δ (Γ1.get z).ty).lower = .l1 := by
+          rw [typing_out_ty R1 z]
+          exact hty
+        have h11 := c11 hq0
+        cases h11 with
+        | inl hq1 =>
+          by_cases hlin1 : (Γ1.get z).mod = Modality.lin
+          · have ev : oblCount (erase vAlg) z = 0 := c12 hq0 hq1.1
+            have eb : oblCount (erase e) z.succ = 1 := d23
+              (by rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]; exact hlin1)
+              (by
+                rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+                show (tyMod Δ ((Γ1.get z).ty.shiftR)).lower = Lower.l1
+                rw [tyMod_shiftR]
+                exact hty1)
+              (by rw [ctx_get_succ]; exact hout)
+            simp only [erase, oblCount]
+            omega
+          · exfalso
+            have h1d : (Γ1.get z).mod = Modality.dep :=
+              Modality.dep_of_qual_ne_lin hq1 hlin1
+            have h2d : (Γ2.get z).mod = Modality.dep := d25 (by
+              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              exact h1d)
+            rw [h2d] at hout
+            simp [Modality.dep] at hout
+        | inr hq1 =>
+          have h1z : (Γ1.get z).mod = Modality.zero := Modality.eq_zero hq1
+          have ev : oblCount (erase vAlg) z = 1 :=
+            c13 hlin hty (by rw [h1z]; rfl)
+          have eb : oblCount (erase e) z.succ = 0 :=
+            d24 (by
+              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [h1z]; rfl)
+          simp only [erase, oblCount]
+          omega
+      · intro h0
+        by_cases hl0 : (Γ0.get z).mod.lower = .l0
+        · have h0z : (Γ0.get z).mod = Modality.zero :=
+            Modality.eq_zero ⟨hl0, h0⟩
+          have ev : oblCount (erase vAlg) z = 0 := c14 h0
+          have eb : oblCount (erase e) z.succ = 0 :=
+            d24 (by
+              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [c16 h0z]; rfl)
+          simp only [erase, oblCount]
+          omega
+        · have h0d : (Γ0.get z).mod = Modality.dep :=
+            Modality.dep_of_ne_l0 h0 hl0
+          have ev : oblCount (erase vAlg) z = 0 := c14 h0
+          have h1d := c15 h0d
+          have eb : oblCount (erase e) z.succ = 0 :=
+            d24 (by
+              rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+              rw [h1d]; rfl)
+          simp only [erase, oblCount]
+          omega
+      · intro hdep
+        exact d25 (by
+          rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+          exact c15 hdep)
+      · intro hzero
+        exact d26 (by
+          rw [ctx_get_succ, ctx_shiftR_get, entryShiftR]
+          exact c16 hzero)
+end Irinquia.Proofs

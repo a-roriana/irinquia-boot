@@ -955,14 +955,524 @@
               expected)))))))
 
 ;;; `elab-program`: declarations first, then a worklist of instance bodies.
-(define [(elab-program [p Prog]) Int]
-  (let (([n Int] (vec-len (ar-roots (. p arena)))))
+;;; ---------------------------------------------------------------------------
+;;; `(project ...)` desugaring (the build DSL)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; A `(project "name" [#:version "v"] clause...)` root expands — before any
+;;; registration pass sees it — into the two defines the DSL specifies:
+;;;
+;;;   (define #:pub #:row ((Build)) [(build) Unit] (let (...) ... (Unit)))
+;;;   (define [(main) Int] (build:run-cli build))
+;;;
+;;; The `let` bindings are the target clauses in declaration order (a leading
+;;; `graph` binding emits the project header through `build-graph`); `step` /
+;;; `do` clauses become thunked calls in the `let` body, so `--plan` evaluates
+;;; none of their expressions.  `proj-check` records a diagnostic on the exact
+;;; offending node — a malformed clause, a duplicate target id, an unknown or
+;;; repeated `#:keyword`, an undeclared `#:deps`/`#:objects` reference — and
+;;; leaves the form untouched; `proj-splice` runs only for a valid form.
+
+(define [(proj-node [a Arena] [kind Int] [text String]) Int]
+  (add-node a kind text 0))
+
+(define [(proj-sym [a Arena] [text String]) Int]
+  (proj-node a KIND-SYM text))
+
+(define [(proj-str [a Arena] [text String]) Int]
+  (proj-node a KIND-STR text))
+
+;;; Move `node` under `parent`: truncate its old sibling chain first, so the
+;;; new chain never leaks into the soon-unreachable original form.
+(define [(proj-adopt [a Arena] [parent Int] [node Int]) Int]
+  (begin (set-node-next a node -1) (append-child a parent node)))
+
+;;; Append `value`, or `fallback` when the keyword was omitted.
+(define [(proj-arg [a Arena] [parent Int] [value Int] [fallback Int]) Int]
+  (if (< value 0) (append-child a parent fallback) (proj-adopt a parent value)))
+
+;;; Every child of `node`, read before any adoption mutates the chain.
+(define [(proj-children [p Prog] [node Int]) (Vec Int)]
+  (let (([out (Vec Int)] (vec-new)))
     (begin
-      ;; SH-7: learn the module/import structure first, so registration and every
-      ;; later reference resolve under the right unit.
-      (register-units p)
-      ;; SH-8: the built-in `PlaceElab` heads (`.`, `&*`, `.*`, `ref:proj`)
-      (places-init p)
+      (let loop (([cur Int] (head-of p node)))
+        (if (< cur 0)
+            (Unit)
+            (begin (vec-push! out cur) (loop (next-of p cur)))))
+      out)))
+
+;;; Is `node` a `#:kw`-prefixed symbol?
+(define [(proj-kw-tag? [p Prog] [node Int]) Int]
+  (if (and (= (kind-of p node) KIND-SYM)
+           (>= (str-len (name-of p node)) 2)
+           (str= (str-sub (name-of p node) 0 2) "#:"))
+      1
+      0))
+
+;;; The keyword without its `#:`.
+(define [(proj-kw-name [p Prog] [node Int]) String]
+  (str-sub (name-of p node) 2 (- (str-len (name-of p node)) 2)))
+
+;;; Clause head -> role: 1 dep, 2 c-obj, 3 lib, 4 exe, 5 step, 6 do, 0 unknown.
+(define [(proj-role [head String]) Int]
+  (cond
+    ((str= head "dep") 1)
+    ((str= head "c-obj") 2)
+    ((str= head "lib") 3)
+    ((str= head "exe") 4)
+    ((str= head "step") 5)
+    ((str= head "do") 6)
+    (else 0)))
+
+(define [(proj-role-name [role Int]) String]
+  (cond
+    ((= role 1) "dep")
+    ((= role 2) "c-obj")
+    ((= role 3) "lib")
+    ((= role 4) "exe")
+    (else "target")))
+
+;;; The `(build-* ...)` call a target clause lowers to.
+(define [(proj-builder [role Int]) String]
+  (cond
+    ((= role 1) "build-dep")
+    ((= role 2) "build-c-obj")
+    ((= role 3) "build-lib")
+    (else "build-exe")))
+
+;;; Which `#:keyword`s each target clause accepts.
+(define [(proj-kw-ok [role Int] [kw String]) Int]
+  (cond
+    ((= role 1) (if (str= kw "path") 1 0))
+    ((= role 2) (if (or (str= kw "src") (str= kw "cflags")) 1 0))
+    ((= role 3)
+      (if (or (str= kw "root") (str= kw "module-root") (str= kw "deps")) 1 0))
+    ((= role 4)
+      (if (or (str= kw "root") (str= kw "module-root") (str= kw "deps")
+              (str= kw "objects") (str= kw "link-flags"))
+          1
+          0))
+    (else 0)))
+
+;;; The one keyword a target clause cannot omit ("" = none).
+(define [(proj-need [role Int]) String]
+  (cond
+    ((= role 1) "path")
+    ((= role 2) "src")
+    ((= role 4) "root")
+    (else "")))
+
+;;; Is `name` in `names`?
+(define [(proj-has [names (Vec String)] [name String]) Int]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len names))
+        0
+        (if (str= (vec-at names i) name) 1 (loop (+ i 1))))))
+
+;;; The index of `text` in `declared`, or -1.
+(define [(proj-declared [declared (Vec String)] [text String]) Int]
+  (let loop (([i Int] 0))
+    (if (>= i (vec-len declared))
+        -1
+        (if (str= (vec-at declared i) text) i (loop (+ i 1))))))
+
+;;; One diagnostic, reported as a failure (0).
+(define [(proj-diag [p Prog] [at Int] [msg String]) Int]
+  (begin (diag p at msg) 0))
+
+;;; `` `<head><tail>` `` — the exact wording shared with the stage-0 desugarer.
+(define [(proj-msg [head String] [tail String]) String]
+  (str-concat "`" (str-concat head tail)))
+
+;;; May a `mode` (`deps` / `objects`) reference a target of `role`?
+(define [(proj-role-allowed [mode String] [role Int]) Int]
+  (cond
+    ((str= mode "deps") (if (or (= role 1) (= role 3)) 1 0))
+    (else (if (= role 2) 1 0))))
+
+;;; The value node of `kw` among `kids` (pairs start at index 2), or -1.
+(define [(proj-kv [p Prog] [kids (Vec Int)] [kw String]) Int]
+  (let (([cnt Int] (vec-len kids)))
+    (let loop (([k Int] 2))
+      (if (>= (+ k 1) cnt)
+          -1
+          (if (and (= (proj-kw-tag? p (vec-at kids k)) 1)
+                   (str= (proj-kw-name p (vec-at kids k)) kw))
+              (vec-at kids (+ k 1))
+              (loop (+ k 2)))))))
+
+;;; One `#:deps` / `#:objects` entry must be a declared id of an accepted role.
+(define [(proj-check-ref [p Prog] [entry Int] [head String] [kw String]
+                         [mode String] [declared (Vec String)] [roles (Vec Int)]) Int]
+  (if (not (= (kind-of p entry) KIND-SYM))
+      (proj-diag p entry (proj-msg head "` `#:kw` entries must be target ids"))
+      (let (([text String] (name-of p entry))
+            ([index Int] (proj-declared declared (name-of p entry))))
+        (if (< index 0)
+            (proj-diag p entry (proj-msg head (str-concat "` references unknown target `" (str-concat text "`"))))
+            (if (= (proj-role-allowed mode (vec-at roles index)) 0)
+                (proj-diag p entry
+                  (proj-msg head
+                    (str-concat "` `#:"
+                      (str-concat kw
+                        (str-concat "` cannot use a `"
+                          (str-concat (proj-role-name (vec-at roles index))
+                            "` target here"))))))
+                1)))))
+
+;;; Validate a whole `#:deps` / `#:objects` value node.
+(define [(proj-check-refs [p Prog] [value Int] [head String] [kw String]
+                          [mode String] [declared (Vec String)] [roles (Vec Int)]) Int]
+  (if (and (/= (kind-of p value) KIND-LIST) (/= (kind-of p value) KIND-BRACKET))
+      (proj-diag p value (proj-msg head (str-concat "` `#:" (str-concat kw "` expects a list like (id ...)"))))
+      (let loop (([entry Int] (head-of p value)))
+        (if (< entry 0)
+            1
+            (if (= (proj-check-ref p entry head kw mode declared roles) 1)
+                (loop (next-of p entry))
+                0)))))
+
+;;; Scan a target clause's keyword pairs and check its required keyword.
+(define [(proj-check-kws [p Prog] [clause Int] [role Int] [head String]) Int]
+  (let (([kids (Vec Int)] (proj-children p clause))
+        ([have (Vec String)] (vec-new)))
+    (let loop (([k Int] 2))
+      (if (>= k (vec-len kids))
+          (let (([need String] (proj-need role)))
+            (if (= (str-len need) 0)
+                1
+                (if (= (proj-has have need) 1)
+                    1
+                    (proj-diag p clause (proj-msg head (str-concat "` requires `#:" (str-concat need "`")))))))
+          (let (([kw-node Int] (vec-at kids k)))
+            (if (= (proj-kw-tag? p kw-node) 0)
+                (proj-diag p kw-node (proj-msg head "` takes `#:keyword` arguments"))
+                (let (([kw String] (proj-kw-name p kw-node)))
+                  (if (= (proj-kw-ok role kw) 0)
+                      (proj-diag p kw-node (proj-msg head (str-concat "` does not accept `#:" (str-concat kw "`"))))
+                      (if (= (proj-has have kw) 1)
+                          (proj-diag p kw-node
+                            (str-concat "duplicate `#:" (str-concat kw (str-concat "` in `" (str-concat head "`")))))
+                          (if (>= (+ k 1) (vec-len kids))
+                              (proj-diag p kw-node (str-concat "`#:" (str-concat kw "` needs a value")))
+                              (begin (vec-push! have kw) (loop (+ k 2)))))))))))))
+
+;;; Full validation of one target clause (role 1-4).
+(define [(proj-check-target [p Prog] [clause Int] [role Int]
+                            [declared (Vec String)] [roles (Vec Int)]) Int]
+  (let (([kids (Vec Int)] (proj-children p clause))
+        ([head String] (name-of p (head-of p clause))))
+    (if (< (vec-len kids) 2)
+        (proj-diag p clause (proj-msg head "` expects a target id"))
+        (let (([id-node Int] (vec-at kids 1)))
+          (if (or (not (= (kind-of p id-node) KIND-SYM)) (= (proj-kw-tag? p id-node) 1))
+              (proj-diag p id-node (proj-msg head "` expects a target id"))
+              (let (([index Int] (proj-declared declared (name-of p id-node))))
+                (if (>= index 0)
+                    (proj-diag p id-node
+                      (str-concat "duplicate target id `" (str-concat (name-of p id-node) "`")))
+                    (if (= (proj-check-kws p clause role head) 0)
+                        0
+                        (let (([deps Int] (proj-kv p kids "deps"))
+                              ([objects Int] (proj-kv p kids "objects")))
+                          (cond
+                            ((and (>= deps 0)
+                                  (= (proj-check-refs p deps head "deps" "deps" declared roles) 0)) 0)
+                            ((and (>= objects 0)
+                                  (= (proj-check-refs p objects head "objects" "objects" declared roles) 0)) 0)
+                            (else 1)))))))))))
+
+;;; `step` / `do` clauses defer their expressions into thunks.
+(define [(proj-check-thunk [p Prog] [clause Int] [role Int]) Int]
+  (let (([kids (Vec Int)] (proj-children p clause)))
+    (if (= role 6)
+        (if (< (vec-len kids) 2)
+            (proj-diag p clause "`do` expects at least one expression")
+            1)
+        (if (/= (vec-len kids) 3)
+            (proj-diag p clause "`step` expects a step name string and one expression")
+            (if (not (= (kind-of p (vec-at kids 1)) KIND-STR))
+                (proj-diag p (vec-at kids 1) "`step` expects a step name string")
+                1)))))
+
+;;; Validate a whole `(project ...)` form; 1 = safe to splice.
+(define [(proj-check [p Prog] [form Int]) Int]
+  (let (([kids (Vec Int)] (proj-children p form)))
+    (if (< (vec-len kids) 2)
+        (proj-diag p form "`project` expects a name string")
+        (if (not (= (kind-of p (vec-at kids 1)) KIND-STR))
+            (proj-diag p (vec-at kids 1) "`project` expects a name string")
+            (let walk (([k Int] 2)
+                       ([declared (Vec String)] (vec-new))
+                       ([roles (Vec Int)] (vec-new))
+                       ([version-seen Int] 0))
+              (if (>= k (vec-len kids))
+                  1
+                  (let (([node Int] (vec-at kids k)))
+                    (if (and (= (kind-of p node) KIND-SYM) (= (proj-kw-tag? p node) 1))
+                        (let (([kw String] (proj-kw-name p node)))
+                          (if (not (str= kw "version"))
+                              (proj-diag p node (str-concat "unknown `#:" (str-concat kw "` in `project`")))
+                              (if (= version-seen 1)
+                                  (proj-diag p node "duplicate `#:version`")
+                                  (if (>= (+ k 1) (vec-len kids))
+                                      (proj-diag p node "`#:version` needs a value")
+                                      (walk (+ k 2) declared roles 1)))))
+                        (let (([is-list Int] (if (= (kind-of p node) KIND-LIST) 1 0))
+                              ([head String] (if (= (kind-of p node) KIND-LIST)
+                                               (name-of p (head-of p node))
+                                               "")))
+                          (let (([role Int] (if (= is-list 1) (proj-role head) 0)))
+                            (if (= role 0)
+                                (if (= (str-len head) 0)
+                                    (proj-diag p node "unknown project clause")
+                                    (proj-diag p node (str-concat "unknown project clause `" (str-concat head "`"))))
+                                (if (>= role 5)
+                                    (if (= (proj-check-thunk p node role) 1)
+                                        (walk (+ k 1) declared roles version-seen)
+                                        0)
+                                    (if (= (proj-check-target p node role declared roles) 0)
+                                        0
+                                        (begin
+                                          (vec-push! declared (name-of p (child p node 1)))
+                                          (vec-push! roles role)
+                                          (walk (+ k 1) declared roles version-seen)))))))))))))))
+
+;;; `(str-concat a (str-concat " " b))` over `parts` (a Vec of nodes); `""`
+;;; when empty — the same join the stage-0 desugarer emits.
+(define [(proj-join [a Arena] [parts (Vec Int)]) Int]
+  (if (= (vec-len parts) 0)
+      (proj-str a "")
+      (let loop (([k Int] (- (vec-len parts) 1))
+                 ([acc Int] (vec-at parts (- (vec-len parts) 1))))
+        (if (<= k 0)
+            acc
+            (let (([space Int] (proj-node a KIND-LIST ""))
+                  ([cat Int] (proj-node a KIND-LIST "")))
+              (begin
+                (append-child a space (proj-sym a "str-concat"))
+                (append-child a space (proj-str a " "))
+                (append-child a space acc)
+                (append-child a cat (proj-sym a "str-concat"))
+                (append-child a cat (vec-at parts (- k 1)))
+                (append-child a cat space)
+                (loop (- k 1) cat)))))))
+
+;;; One reference projection: `(build:dep-flag id)` / `build:lib-flag` /
+;;; `build:obj-path`, chosen from the referenced clause's role.
+(define [(proj-ref-part [a Arena] [text String] [declared (Vec String)]
+                        [roles (Vec Int)]) Int]
+  (let (([part Int] (proj-node a KIND-LIST ""))
+        ([index Int] (proj-declared declared text)))
+    (begin
+      (append-child a part
+        (proj-sym a (cond
+                      ((= (vec-at roles index) 1) "build:dep-flag")
+                      ((= (vec-at roles index) 3) "build:lib-flag")
+                      (else "build:obj-path"))))
+      (append-child a part (proj-sym a text))
+      part)))
+
+;;; The joined projection expression for a `#:deps` / `#:objects` keyword.
+(define [(proj-refs [p Prog] [a Arena] [kids (Vec Int)] [kw String]
+                    [declared (Vec String)] [roles (Vec Int)]) Int]
+  (let (([value Int] (proj-kv p kids kw)))
+    (if (< value 0)
+        (proj-str a "")
+        (let (([entries (Vec Int)] (proj-children p value))
+              ([parts (Vec Int)] (vec-new)))
+          (begin
+            (let eloop (([e Int] 0))
+              (if (>= e (vec-len entries))
+                  (Unit)
+                  (begin
+                    (vec-push! parts
+                      (proj-ref-part a (name-of p (vec-at entries e)) declared roles))
+                    (eloop (+ e 1)))))
+            (proj-join a parts))))))
+
+;;; One target clause -> its `let` binding node (valid form assumed).
+(define [(proj-binding [p Prog] [a Arena] [clause Int] [role Int]
+                       [declared (Vec String)] [roles (Vec Int)]) Int]
+  (let (([kids (Vec Int)] (proj-children p clause))
+        ([call Int] (proj-node a KIND-LIST ""))
+        ([binding Int] (proj-node a KIND-LIST ""))
+        ([id-text String] (name-of p (child p clause 1))))
+    (begin
+      (append-child a call (proj-sym a (proj-builder role)))
+      (append-child a call (proj-str a id-text))
+      (cond
+        ((= role 1)
+          (proj-arg a call (proj-kv p kids "path") (proj-str a "")))
+        ((= role 2)
+          (begin
+            (proj-arg a call (proj-kv p kids "src") (proj-str a ""))
+            (proj-arg a call (proj-kv p kids "cflags") (proj-str a ""))))
+        ((= role 3)
+          (begin
+            (proj-arg a call (proj-kv p kids "root") (proj-str a ""))
+            (proj-arg a call (proj-kv p kids "module-root") (proj-str a id-text))
+            (append-child a call (proj-refs p a kids "deps" declared roles))))
+        (else
+          (begin
+            (proj-arg a call (proj-kv p kids "root") (proj-str a ""))
+            (proj-arg a call (proj-kv p kids "module-root") (proj-str a ""))
+            (append-child a call (proj-refs p a kids "deps" declared roles))
+            (append-child a call (proj-refs p a kids "objects" declared roles))
+            (proj-arg a call (proj-kv p kids "link-flags") (proj-str a "")))))
+      ;; the `deps` / `objects` keyword may hold the joined expression itself
+      (proj-adopt a binding (child p clause 1))
+      (append-child a binding call)
+      binding)))
+
+;;; A `step` / `do` clause -> its `let` body call with a deferred thunk.
+(define [(proj-thunk-call [p Prog] [a Arena] [clause Int] [role Int]) Int]
+  (let (([kids (Vec Int)] (proj-children p clause))
+        ([call Int] (proj-node a KIND-LIST ""))
+        ([thunk Int] (proj-node a KIND-LIST ""))
+        ([unit Int] (proj-node a KIND-LIST "")))
+    (begin
+      (append-child a call (proj-sym a (if (= role 5) "build-step" "build-do")))
+      (if (= role 5)
+          (proj-adopt a call (vec-at kids 1))
+          0)
+      (append-child a thunk (proj-sym a "lambda"))
+      (append-child a thunk (proj-node a KIND-LIST ""))
+      (let eloop (([e Int] (if (= role 5) 2 1)))
+        (if (>= e (vec-len kids))
+            (Unit)
+            (begin (proj-adopt a thunk (vec-at kids e)) (eloop (+ e 1)))))
+      (append-child a thunk unit)
+      (begin
+        (append-child a unit (proj-sym a "Unit"))
+        (append-child a call thunk)
+        call))))
+
+;;; Splice a validated `(project ...)` at root `i`: `build` replaces the form,
+;;; `main` is appended with the same leaf unit.
+(define [(proj-splice [p Prog] [i Int]) Int]
+  (let (([a Arena] (. p arena))
+        ([form Int] (vec-at (ar-roots a) i))
+        ([uid Int] (root-unit-of p i))
+        ([kids (Vec Int)] (proj-children p form))
+        ([binds (Vec Int)] (vec-new))
+        ([body (Vec Int)] (vec-new))
+        ([declared (Vec String)] (vec-new))
+        ([roles (Vec Int)] (vec-new))
+        ([version (Vec Int)] (vec-new)))
+    (begin
+      ;; pass 1: clauses -> binding / body nodes, in declaration order
+      (let pass (([k Int] 2))
+        (if (>= k (vec-len kids))
+            (Unit)
+            (let (([node Int] (vec-at kids k)))
+              (if (and (= (kind-of p node) KIND-SYM) (= (proj-kw-tag? p node) 1))
+                  (begin (vec-push! version (vec-at kids (+ k 1))) (pass (+ k 2)))
+                  (let (([role Int] (proj-role (name-of p (head-of p node)))))
+                    (begin
+                      (if (>= role 5)
+                          (vec-push! body (proj-thunk-call p a node role))
+                          (begin
+                            (vec-push! binds
+                              (proj-binding p a node role declared roles))
+                            (vec-push! declared (name-of p (child p node 1)))
+                            (vec-push! roles role)))
+                      (pass (+ k 1))))))))
+      ;; `(graph (build-graph "name" "version"))` — the header binding
+      (let (([gcall Int] (proj-node a KIND-LIST ""))
+            ([gbinding Int] (proj-node a KIND-LIST ""))
+            ([ver-node Int] (if (> (vec-len version) 0)
+                                (vec-at version 0)
+                                (proj-str a ""))))
+        (begin
+          (append-child a gcall (proj-sym a "build-graph"))
+          (proj-adopt a gcall (vec-at kids 1))
+          (proj-adopt a gcall ver-node)
+          (append-child a gbinding (proj-sym a "graph"))
+          (append-child a gbinding gcall)
+          (let (([blist Int] (proj-node a KIND-LIST ""))
+                ([letform Int] (proj-node a KIND-LIST ""))
+                ([unitlist Int] (proj-node a KIND-LIST ""))
+                ([header Int] (proj-node a KIND-BRACKET ""))
+                ([buildfn Int] (proj-node a KIND-LIST ""))
+                ([rowentry Int] (proj-node a KIND-LIST ""))
+                ([row Int] (proj-node a KIND-LIST ""))
+                ([bdef Int] (proj-node a KIND-LIST ""))
+                ([mainhdr Int] (proj-node a KIND-BRACKET ""))
+                ([mainfn Int] (proj-node a KIND-LIST ""))
+                ([maindef Int] (proj-node a KIND-LIST "")))
+            (begin
+              ;; binding list: graph first, then the target clauses
+              (append-child a blist gbinding)
+              (let bloop (([b Int] 0))
+                (if (>= b (vec-len binds))
+                    (Unit)
+                    (begin (append-child a blist (vec-at binds b)) (bloop (+ b 1)))))
+              ;; `(let (<bindings>) <step/do...> (Unit))`
+              (append-child a letform (proj-sym a "let"))
+              (append-child a letform blist)
+              (let xloop (([x Int] 0))
+                (if (>= x (vec-len body))
+                    (Unit)
+                    (begin (append-child a letform (vec-at body x)) (xloop (+ x 1)))))
+              (append-child a unitlist (proj-sym a "Unit"))
+              (append-child a letform unitlist)
+              ;; `(define #:pub #:row ((Build)) [(build) Unit] <let>)`
+              (append-child a buildfn (proj-sym a "build"))
+              (append-child a header buildfn)
+              (append-child a header (proj-sym a "Unit"))
+              (append-child a rowentry (proj-sym a "Build"))
+              (append-child a row rowentry)
+              (append-child a bdef (proj-sym a "define"))
+              (append-child a bdef (proj-sym a "#:pub"))
+              (append-child a bdef (proj-sym a "#:row"))
+              (append-child a bdef row)
+              (append-child a bdef header)
+              (append-child a bdef letform)
+              ;; `(define [(main) Int] (build:run-cli build))`
+              (append-child a mainfn (proj-sym a "main"))
+              (append-child a mainhdr mainfn)
+              (append-child a mainhdr (proj-sym a "Int"))
+              (append-child a maindef (proj-sym a "define"))
+              (append-child a maindef mainhdr)
+              (let (([run Int] (proj-node a KIND-LIST "")))
+                (begin
+                  (append-child a run (proj-sym a "build:run-cli"))
+                  (append-child a run (proj-sym a "build"))
+                  (append-child a maindef run)))
+              ;; roots: `build` replaces the form, `main` joins its unit
+              (vec-set! (ar-roots a) i bdef)
+              (vec-push! (ar-roots a) maindef)
+              (vec-push! (ar-units a) uid)
+              0)))))))
+
+;;; Desugar every `(project ...)` root in place (before registration).
+(define [(expand-projects [p Prog]) Int]
+  (let (([a Arena] (. p arena)))
+    (let loop (([i Int] 0))
+      (if (>= i (vec-len (ar-roots a)))
+          0
+          (let (([form Int] (vec-at (ar-roots a) i)))
+            (begin
+              (if (and (= (kind-of p form) KIND-LIST)
+                       (str= (name-of p (head-of p form)) "project"))
+                  (if (= (proj-check p form) 1)
+                      (begin (proj-splice p i) (println (print-arena a)) 0)
+                      0)
+                  0)
+              (loop (+ i 1))))))))
+
+(define [(elab-program [p Prog]) Int]
+  (begin
+    ;; SH-7: learn the module/import structure first, so registration and every
+    ;; later reference resolve under the right unit.
+    (register-units p)
+    ;; SH-8: the built-in `PlaceElab` heads (`.`, `&*`, `.*`, `ref:proj`)
+    (places-init p)
+    ;; `(project ...)` desugars into `build` + `main` before any registration
+    ;; pass sees it (see `expand-projects` above).
+    (expand-projects p)
+    (let (([n Int] (vec-len (ar-roots (. p arena)))))
       (let loop (([i Int] 0))
         (if (>= i n)
           0
@@ -983,7 +1493,9 @@
               (cur-unit-set p (root-unit-of p i))
               (if (= (kind-of p form) KIND-LIST)
                 (let (([op String] (name-of p (head-of p form))))
-                  (if (str= op "define-sig") (register-sig p form) 0))
+                  (begin
+                    (if (str= op "define-sig") (register-sig p form) 0)
+                    0))
                 0)
               (loop2 (+ i 1))))))
       (let loop2b (([i Int] 0))

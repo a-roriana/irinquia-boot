@@ -1,0 +1,287 @@
+;;; std/build.irq — the `(project ...)` build DSL: capability, algebras, CLI.
+;;;
+;;; A manifest is a file that imports `std:build` and declares one
+;;; `(project "name" ...)` form.  The compiler desugars it into
+;;;
+;;;   (define #:pub #:row ((Build)) [(build) Unit] (let (...) ... (Unit)))
+;;;   (define [(main) Int] (build:run-cli build))
+;;;
+;;; so every registration call inside `build` runs through the `Build`
+;;; capability: `build:run-cli` installs `build-plan` for `--plan` (a
+;;; deterministic S-expression listing with zero side effects) or
+;;; `build-exec` for real work (compiling C objects with `cc`, invoking the
+;;; `irq` compiler with `-M <prefix>=<dir>` flags, linking executables, and
+;;; running `step`/`do` thunks).
+;;;
+;;; Exec mode runs in the manifest's working directory and reads:
+;;;
+;;;   IRQ            the `irq` compiler to invoke   (default `irq` on PATH)
+;;;   IRQ_CC         the C compiler for `c-obj`     (default `cc`)
+;;;   IRQ_RUNTIME_O  the `irq_runtime.o` object, required when `IRQ` is the
+;;;                  self-hosted compiler (`--build` links against it)
+;;;
+;;; CLI: `--plan` prints the plan; with no argument exec builds every
+;;; target and runs every step; a non-flag argument selects exactly the
+;;; target/step of that id (`--all` clears a selection).  `target/obj` and
+;;; `target/bin` hold the artifacts.
+
+(module std:build)
+
+;;; The two host hooks: shell out and read the build environment.
+(extern #:abi C
+  [(irq_system [command String]) Int]
+  [(irq_getenv [name String]) String])
+
+;;; --- records -------------------------------------------------------------
+
+(define-type #:pub BuildGraph
+  (BuildGraph [name String] [version String]))
+
+(define-type #:pub Dep
+  (Dep [id String] [path String]))
+
+(define-type #:pub CObj
+  (CObj [id String] [src String] [cflags String] [out String]))
+
+(define-type #:pub Lib
+  (Lib [id String] [root String] [module-root String] [deps String]))
+
+(define-type #:pub Exe
+  (Exe [id String] [root String] [module-root String] [deps String]
+       [objects String] [link-flags String] [out String]))
+
+(define-type #:pub Step
+  (Step [name String]))
+
+;;; --- the `Build` capability ---------------------------------------------
+;;;
+;;; Every item is a 2-state `#:effect`, so `build-plan` and `build-exec` are
+;;; two algebras over one signature and the active one is chosen at run time
+;;; by `build:run-cli`.
+
+(define-sig #:pub Build
+  [#:effect (build-graph [name String] [version String]) BuildGraph]
+  [#:effect (build-dep [id String] [path String]) Dep]
+  [#:effect (build-c-obj [id String] [src String] [cflags String]) CObj]
+  [#:effect (build-lib [id String] [root String] [module-root String] [deps String]) Lib]
+  [#:effect (build-exe [id String] [root String] [module-root String]
+                       [deps String] [objects String] [link-flags String]) Exe]
+  [#:effect (build-step [name String] [body (fn Unit)]) Unit]
+  [#:effect (build-do [body (fn Unit)]) Unit])
+
+;;; --- projection helpers (the desugared manifest calls these) -------------
+
+;;; `-M <id>=<path>` — a `(dep ...)` clause's contribution to a dependent's
+;;; compiler command line.
+(define #:pub [(build:dep-flag [d Dep]) String]
+  (str-concat "-M " (str-concat (. d id) (str-concat "=" (. d path)))))
+
+;;; `-M <module-root>=<root>` — a `(lib ...)` clause's contribution.
+(define #:pub [(build:lib-flag [l Lib]) String]
+  (str-concat "-M " (str-concat (. l module-root) (str-concat "=" (. l root)))))
+
+;;; The object file a `(c-obj ...)` clause compiles into; also the link-time
+;;; argument for `(exe ... #:objects (id ...))`.
+(define #:pub [(build:obj-path [c CObj]) String]
+  (str-concat "target/obj/" (str-concat (. c id) ".o")))
+
+;;; --- small string helpers (private) --------------------------------------
+
+;;; `"<s>"` — a quoted argument.
+(define [(q [s String]) String]
+  (str-concat "\"" (str-concat s "\"")))
+
+;;; `(head`, then `nda` appends ` "arg"`, and the closers append `)`: a
+;;; deterministic one-line S-expression node without any splitting.
+(define [(nd0 [head String]) String] (str-concat "(" head))
+(define [(nda [s String] [a String]) String]
+  (str-concat s (str-concat " " (q a))))
+(define [(nd1 [h String] [a String]) String]
+  (str-concat (nda (nd0 h) a) ")"))
+(define [(nd2 [h String] [a String] [b String]) String]
+  (str-concat (nda (nda (nd0 h) a) b) ")"))
+(define [(nd4 [h String] [a String] [b String] [c String] [d String]) String]
+  (str-concat (nda (nda (nda (nda (nd0 h) a) b) c) d) ")"))
+(define [(nd6 [h String] [a String] [b String] [c String] [d String] [e String] [f String]) String]
+  (str-concat (nda (nda (nda (nda (nda (nda (nd0 h) a) b) c) d) e) f) ")"))
+
+;;; --- host helpers (private) ----------------------------------------------
+
+;;; Echo `cmd`, run it through the shell, and abort the build on failure.
+(define [(build:sh [cmd String]) Unit]
+  (begin
+    (println (str-concat "+ " cmd))
+    (let (([st Int] (manual-proof "irq_system runs cmd in a shell and returns its wait status"
+                         (irq_system cmd))))
+      (if (= st 0)
+          (Unit)
+          (begin (eprint (str-concat "irq-build: command failed: " cmd)) (exit 1))))))
+
+;;; The `irq` compiler invoked for `(exe ...)` clauses.
+(define [(build:compiler) String]
+  (let (([e String] (manual-proof "IRQ names the compiler; unset reads as the default"
+                       (irq_getenv "IRQ"))))
+    (if (> (str-len e) 0) e "irq")))
+
+;;; The C compiler used for `(c-obj ...)` clauses.
+(define [(build:cc) String]
+  (let (([e String] (manual-proof "IRQ_CC names the C compiler; unset reads as the default"
+                       (irq_getenv "IRQ_CC"))))
+    (if (> (str-len e) 0) e "cc")))
+
+(define [(build:obj-file [id String]) String]
+  (str-concat "target/obj/" (str-concat id ".o")))
+
+(define [(build:bin-file [id String]) String]
+  (str-concat "target/bin/" id))
+
+;;; The directory part of `path` (`selfhost/main.irq` -> `selfhost`).
+(define [(build:dir-of [path String]) String]
+  (let loop (([i Int] (- (str-len path) 1)))
+    (if (< i 0)
+        ""
+        (if (= (str-at path i) 47)
+            (str-sub path 0 i)
+            (loop (- i 1))))))
+
+;;; ` -M <module-root>=<dir-of-root>` for an `(exe ...)` clause, or "" when
+;;; no module root was given (or the root sits in the working directory).
+(define [(build:mr-flag [root String] [module-root String]) String]
+  (if (= (str-len module-root) 0)
+      ""
+      (let (([dir String] (build:dir-of root)))
+        (if (= (str-len dir) 0)
+            ""
+            (str-concat " -M " (str-concat module-root (str-concat "=" dir)))))))
+
+;;; The two-phase exe command: the driver compiles and links the root with
+;;; the c-objects and link flags carried in `IRQ_LD_EXTRA` (both drivers
+;;; splice that variable into a shell command, so `$(...)` still expands).
+(define [(build:exe-cmd [id String] [root String] [module-root String]
+                        [deps String] [objects String] [link-flags String]) String]
+  (let (([ld String] (if (= (str-len link-flags) 0)
+                         objects
+                         (str-concat objects (str-concat " " link-flags)))))
+    (str-concat "IRQ_LD_EXTRA='" 
+      (str-concat ld
+        (str-concat "' "
+          (str-concat (build:compiler)
+            (str-concat " "
+              (str-concat root
+                (str-concat " --build -o "
+                  (str-concat (build:bin-file id)
+                    (str-concat " "
+                      (str-concat deps (build:mr-flag root module-root)))))))))))))
+
+;;; --- argv scanning (both algebras live in one process) -------------------
+
+;;; `#t` iff `--plan` appears anywhere after the program name.
+(define [(build:plan?) Bool]
+  (let loop (([i Int] 1))
+    (if (>= i (argc))
+        #f
+        (if (str= (argv i) "--plan") #t (loop (+ i 1))))))
+
+;;; The selected target/step id: the first argv entry after the program
+;;; name that is not a `--flag` ("" = build/run everything).
+(define [(build:selected) String]
+  (let loop (([i Int] 1))
+    (if (>= i (argc))
+        ""
+        (let (([a String] (argv i)))
+          (if (str= a "--plan")
+              (loop (+ i 1))
+              (if (str= a "--exec")
+                  (loop (+ i 1))
+                  (if (str= a "--all")
+                      (loop (+ i 1))
+                      a)))))))
+
+;;; Does this id participate in this run?  No selection means yes.
+(define [(build:requested? [id String]) Bool]
+  (let (([sel String] (build:selected)))
+    (if (= (str-len sel) 0) #t (str= sel id))))
+
+;;; --- PlanAlgebra: `--plan` prints, nothing else happens -------------------
+
+(define-alg (Build) #:as build-plan
+  (define #:effect (build-graph [name String] [version String] #:cont k)
+    (begin (println (nd2 "project" name version))
+      (continue k (BuildGraph name version))))
+  (define #:effect (build-dep [id String] [path String] #:cont k)
+    (begin (println (nd2 "dep" id path))
+      (continue k (Dep id path))))
+  (define #:effect (build-c-obj [id String] [src String] [cflags String] #:cont k)
+    (begin (println (nd4 "c-obj" id src cflags (build:obj-file id)))
+      (continue k (CObj id src cflags (build:obj-file id)))))
+  (define #:effect (build-lib [id String] [root String] [module-root String] [deps String] #:cont k)
+    (begin (println (nd4 "lib" id root module-root deps))
+      (continue k (Lib id root module-root deps))))
+  (define #:effect (build-exe [id String] [root String] [module-root String]
+                             [deps String] [objects String] [link-flags String] #:cont k)
+    (begin (println (nd6 "exe" id root module-root deps objects link-flags))
+      (continue k (Exe id root module-root deps objects link-flags (build:bin-file id)))))
+  (define #:effect (build-step [name String] [body (fn Unit)] #:cont k)
+    (begin (println (nd1 "step" name))
+      (continue k (Step name))))
+  (define #:effect (build-do [body (fn Unit)] #:cont k)
+    (begin (println "(do)")
+      (continue k (Unit)))))
+
+;;; --- ExecAlgebra: real compilation, linking and step execution ------------
+
+(define-alg (Build) #:as build-exec
+  (define #:effect (build-graph [name String] [version String] #:cont k)
+    (continue k (BuildGraph name version)))
+  (define #:effect (build-dep [id String] [path String] #:cont k)
+    (continue k (Dep id path)))
+  (define #:effect (build-c-obj [id String] [src String] [cflags String] #:cont k)
+    (let (([out String] (build:obj-file id)))
+      (begin
+        (if (build:requested? id)
+            (build:sh
+              (str-concat (build:cc)
+                (str-concat " -c "
+                  (str-concat src
+                    (str-concat " -o "
+                      (str-concat out
+                        (if (= (str-len cflags) 0)
+                            ""
+                            (str-concat " " cflags))))))))
+            (Unit))
+        (continue k (CObj id src cflags out)))))
+  (define #:effect (build-lib [id String] [root String] [module-root String] [deps String] #:cont k)
+    (continue k (Lib id root module-root deps)))
+  (define #:effect (build-exe [id String] [root String] [module-root String]
+                             [deps String] [objects String] [link-flags String] #:cont k)
+    (let (([out String] (build:bin-file id)))
+      (begin
+        (if (build:requested? id)
+            (build:sh (build:exe-cmd id root module-root deps objects link-flags))
+            (Unit))
+        (continue k (Exe id root module-root deps objects link-flags out)))))
+  (define #:effect (build-step [name String] [body (fn Unit)] #:cont k)
+    (begin
+      ;; The thunk call sits inside a `(begin ... (Unit))` so both `if`
+      ;; branches are ordinary `Unit` values (a bare closure call in a
+      ;; branch lowers without a known result type in stage 0).
+      (if (build:requested? name) (begin (body) (Unit)) (Unit))
+      (continue k (Step name))))
+  (define #:effect (build-do [body (fn Unit)] #:cont k)
+    (begin
+      (if (str= (build:selected) "") (begin (body) (Unit)) (Unit))
+      (continue k (Unit)))))
+
+;;; --- the entry point ------------------------------------------------------
+
+;;; Run one build: `--plan` prints the deterministic plan and touches
+;;; nothing; otherwise every requested target is compiled/linked and every
+;;; requested `step`/`do` thunk runs, in declaration order (targets first,
+;;; then steps).
+(define #:pub [(build:run-cli [f (fn Unit)]) Int]
+  (if (build:plan?)
+      (begin (with-alg (build-plan) (f)) 0)
+      (begin
+        (build:sh "mkdir -p target/obj target/bin")
+        (with-alg (build-exec) (f))
+        0)))

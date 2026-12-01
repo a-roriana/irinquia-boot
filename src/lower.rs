@@ -165,6 +165,15 @@ impl Ty {
         matches!(self, Ty::Unknown)
     }
 
+    /// Layout-level compatibility for annotations: a global function value
+    /// (`FuncSpace::Module`) satisfies any `(fn ...)` annotation (and vice
+    /// versa) — the distinction only matters for closure conversion, which
+    /// happens after this check.
+    fn fits(&self, expected: &Ty) -> bool {
+        self == expected
+            || (matches!(self, Ty::Fn(_)) && matches!(expected, Ty::Fn(_)))
+    }
+
     fn describe(&self) -> String {
         match self {
             Ty::Unit => "Unit".to_string(),
@@ -537,6 +546,564 @@ pub fn lower_program(
 }
 
 // ---------------------------------------------------------------------------
+// `(project ...)` desugaring (the build DSL)
+// ---------------------------------------------------------------------------
+//
+// A `(project "name" [#:version "v"] clause...)` form expands — before any
+// collection — into the two defines of the build DSL:
+//
+//   (define #:pub #:row ((Build)) [(build) Unit] (let (...) ... (Unit)))
+//   (define [(main) Int] (build:run-cli build))
+//
+// The `let` bindings are the target clauses in declaration order (a leading
+// `graph` binding emits the project header through `build-graph`); `step` /
+// `do` clauses become thunked calls in the `let` body, so `--plan` evaluates
+// none of their expressions.  Diagnostics point at the exact clause, id or
+// keyword that caused them.
+
+/// The clause heads a `(project ...)` accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectClause {
+    Dep,
+    CObj,
+    Lib,
+    Exe,
+    Step,
+    Do,
+}
+
+impl ProjectClause {
+    fn from_head(head: &str) -> Option<Self> {
+        match head {
+            "dep" => Some(Self::Dep),
+            "c-obj" => Some(Self::CObj),
+            "lib" => Some(Self::Lib),
+            "exe" => Some(Self::Exe),
+            "step" => Some(Self::Step),
+            "do" => Some(Self::Do),
+            _ => None,
+        }
+    }
+
+    fn head(self) -> &'static str {
+        match self {
+            Self::Dep => "dep",
+            Self::CObj => "c-obj",
+            Self::Lib => "lib",
+            Self::Exe => "exe",
+            Self::Step => "step",
+            Self::Do => "do",
+        }
+    }
+
+    /// The `(build-* ...)` call a target clause lowers to; `None` for the
+    /// thunked `step` / `do` clauses, whose calls sit in the `let` body.
+    fn builder(self) -> Option<&'static str> {
+        match self {
+            Self::Dep => Some("build-dep"),
+            Self::CObj => Some("build-c-obj"),
+            Self::Lib => Some("build-lib"),
+            Self::Exe => Some("build-exe"),
+            Self::Step | Self::Do => None,
+        }
+    }
+}
+
+/// A fresh node carrying `span`.
+fn project_node(elem: Elem, span: Span) -> Ast {
+    Ast { span, quoted: false, elem }
+}
+
+fn project_ident(symbols: &mut SymbolCons, span: Span, name: &str) -> Ast {
+    project_node(Elem::Ident(symbols.mk(name.to_string())), span)
+}
+
+fn project_str(span: Span, text: &str) -> Ast {
+    project_node(Elem::Lit(Lit::Str(text.to_string())), span)
+}
+
+fn project_list(span: Span, items: Vec<Ast>) -> Ast {
+    project_node(Elem::List(items), span)
+}
+
+fn project_bracket(span: Span, items: Vec<Ast>) -> Ast {
+    project_node(Elem::Bracket(items), span)
+}
+
+/// The text of a form's head symbol, if it is a list with an ident head.
+fn project_head(symbols: &SymbolCons, form: &Ast) -> Option<String> {
+    let head = form.as_list()?.first()?.as_ident()?;
+    symbols.proj_cloned(head)
+}
+
+/// `(str-concat a (str-concat " " b))` over `parts`; `""` when empty.
+fn project_join(symbols: &mut SymbolCons, span: Span, parts: Vec<Ast>) -> Ast {
+    let mut parts = parts.into_iter().rev();
+    let Some(mut joined) = parts.next() else {
+        return project_str(span, "");
+    };
+    for part in parts {
+        let space = project_list(
+            span,
+            vec![
+                project_ident(symbols, span, "str-concat"),
+                project_str(span, " "),
+                joined,
+            ],
+        );
+        joined = project_list(
+            span,
+            vec![project_ident(symbols, span, "str-concat"), part, space],
+        );
+    }
+    joined
+}
+
+/// `(lambda () e1 ... en (Unit))` — a deferred `step` / `do` body.
+fn project_thunk(symbols: &mut SymbolCons, span: Span, exprs: Vec<Ast>) -> Ast {
+    let mut body = exprs;
+    body.push(project_list(span, vec![project_ident(symbols, span, "Unit")]));
+    let mut items = vec![
+        project_ident(symbols, span, "lambda"),
+        project_list(span, Vec::new()),
+    ];
+    items.extend(body);
+    project_list(span, items)
+}
+
+/// A `#:deps` / `#:objects` list: every entry must be the id of an earlier
+/// target clause of an accepted role, projected through its std helper and
+/// joined with single spaces.
+fn project_refs(
+    value: &Ast,
+    clause: &Ast,
+    head: &str,
+    keyword: &str,
+    accepted: &[&'static str],
+    symbols: &mut SymbolCons,
+    declared: &[(String, &'static str)],
+) -> Result<Ast, LowerError> {
+    let Some(entries) = value.as_list() else {
+        return Err(LowerError::at(
+            value,
+            format!("`{head}` `#:{keyword}` expects a list like (id ...)"),
+        ));
+    };
+    let span = clause.span;
+    let mut parts = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(symbol) = entry.as_ident() else {
+            return Err(LowerError::at(
+                entry,
+                format!("`{head}` `#:{keyword}` entries must be target ids"),
+            ));
+        };
+        let text = symbols.proj_cloned(symbol).unwrap_or_default();
+        let Some((_, role)) = declared.iter().find(|(id, _)| *id == text) else {
+            return Err(LowerError::at(
+                entry,
+                format!("`{head}` references unknown target `{text}`"),
+            ));
+        };
+        if !accepted.contains(role) {
+            return Err(LowerError::at(
+                entry,
+                format!("`{head}` `#:{keyword}` cannot use a `{role}` target here"),
+            ));
+        }
+        let helper = match *role {
+            "dep" => "build:dep-flag",
+            "lib" => "build:lib-flag",
+            "c-obj" => "build:obj-path",
+            _ => unreachable!(),
+        };
+        parts.push(project_list(
+            span,
+            vec![
+                project_ident(symbols, span, helper),
+                project_node(Elem::Ident(symbol), entry.span),
+            ],
+        ));
+    }
+    Ok(project_join(symbols, span, parts))
+}
+
+/// One `(dep|c-obj|lib|exe ...)` clause -> its `let` binding and its id.
+fn project_target_binding(
+    clause: &Ast,
+    kind: ProjectClause,
+    symbols: &mut SymbolCons,
+    declared: &[(String, &'static str)],
+) -> Result<(Ast, String), LowerError> {
+    let raw = clause.as_list().unwrap_or(&[]);
+    let items: Vec<&Ast> = raw.iter().collect();
+    let head = kind.head();
+    let id_ast = items
+        .get(1)
+        .copied()
+        .ok_or_else(|| LowerError::at(clause, format!("`{head}` expects a target id")))?;
+    let id_symbol = id_ast.as_ident().filter(|symbol| {
+        symbols
+            .proj_cloned(*symbol)
+            .is_some_and(|text| !text.starts_with("#:"))
+    });
+    let Some(id_symbol) = id_symbol else {
+        return Err(LowerError::at(id_ast, format!("`{head}` expects a target id")));
+    };
+    let id_text = symbols.proj_cloned(id_symbol).unwrap_or_default();
+
+    // Keyword arguments: each clause accepts its own set, once each.
+    let mut seen: Vec<String> = Vec::new();
+    let mut path: Option<Ast> = None;
+    let mut src: Option<Ast> = None;
+    let mut cflags: Option<Ast> = None;
+    let mut root: Option<Ast> = None;
+    let mut module_root: Option<Ast> = None;
+    let mut deps: Option<Ast> = None;
+    let mut objects: Option<Ast> = None;
+    let mut link_flags: Option<Ast> = None;
+    let mut index = 2;
+    while index < items.len() {
+        let item = items[index];
+        let keyword = item
+            .as_ident()
+            .and_then(|symbol| symbols.proj_cloned(symbol))
+            .and_then(|text| text.strip_prefix("#:").map(str::to_string));
+        let Some(keyword) = keyword else {
+            return Err(LowerError::at(item, format!("`{head}` takes `#:keyword` arguments")));
+        };
+        if seen.iter().any(|prior| *prior == keyword) {
+            return Err(LowerError::at(item, format!("duplicate `#:{keyword}` in `{head}`")));
+        }
+        let Some(value) = items.get(index + 1).copied() else {
+            return Err(LowerError::at(item, format!("`#:{keyword}` needs a value")));
+        };
+        let accepted = match (kind, keyword.as_str()) {
+            (ProjectClause::Dep, "path") => { path = Some(value.clone()); true }
+            (ProjectClause::CObj, "src") => { src = Some(value.clone()); true }
+            (ProjectClause::CObj, "cflags") => { cflags = Some(value.clone()); true }
+            (ProjectClause::Lib, "root") => { root = Some(value.clone()); true }
+            (ProjectClause::Lib, "module-root") => { module_root = Some(value.clone()); true }
+            (ProjectClause::Lib, "deps") => { deps = Some(value.clone()); true }
+            (ProjectClause::Exe, "root") => { root = Some(value.clone()); true }
+            (ProjectClause::Exe, "module-root") => { module_root = Some(value.clone()); true }
+            (ProjectClause::Exe, "deps") => { deps = Some(value.clone()); true }
+            (ProjectClause::Exe, "objects") => { objects = Some(value.clone()); true }
+            (ProjectClause::Exe, "link-flags") => { link_flags = Some(value.clone()); true }
+            _ => false,
+        };
+        if !accepted {
+            return Err(LowerError::at(item, format!("`{head}` does not accept `#:{keyword}`")));
+        }
+        seen.push(keyword);
+        index += 2;
+    }
+
+    let span = clause.span;
+    let id_literal = project_str(id_ast.span, &id_text);
+    let mut args = vec![
+        project_ident(symbols, span, kind.builder().expect("target clause")),
+        id_literal.clone(),
+    ];
+    match kind {
+        ProjectClause::Dep => {
+            let path = path.ok_or_else(|| LowerError::at(clause, "`dep` requires `#:path`"))?;
+            args.push(path);
+        }
+        ProjectClause::CObj => {
+            let src = src.ok_or_else(|| LowerError::at(clause, "`c-obj` requires `#:src`"))?;
+            args.push(src);
+            args.push(cflags.unwrap_or_else(|| project_str(span, "")));
+        }
+        ProjectClause::Lib => {
+            args.push(root.unwrap_or_else(|| project_str(span, "")));
+            args.push(module_root.unwrap_or_else(|| id_literal.clone()));
+        }
+        ProjectClause::Exe => {
+            let root = root.ok_or_else(|| LowerError::at(clause, "`exe` requires `#:root`"))?;
+            args.push(root);
+            args.push(module_root.unwrap_or_else(|| project_str(span, "")));
+        }
+        ProjectClause::Step | ProjectClause::Do => unreachable!("no binding"),
+    }
+    // `#:deps` / `#:objects` were stored raw; expand them into joined
+    // projection calls once every earlier id is known.  `(lib ...)` carries
+    // only `#:deps`; `(exe ...)` also carries `#:objects` and link flags.
+    match kind {
+        ProjectClause::Lib => {
+            let joined = match deps {
+                Some(value) => project_refs(
+                    &value,
+                    clause,
+                    head,
+                    "deps",
+                    &["dep", "lib"],
+                    symbols,
+                    declared,
+                )?,
+                None => project_str(span, ""),
+            };
+            args.push(joined);
+        }
+        ProjectClause::Exe => {
+            let joined_deps = match deps {
+                Some(value) => project_refs(
+                    &value,
+                    clause,
+                    head,
+                    "deps",
+                    &["dep", "lib"],
+                    symbols,
+                    declared,
+                )?,
+                None => project_str(span, ""),
+            };
+            let joined_objects = match objects {
+                Some(value) => project_refs(
+                    &value,
+                    clause,
+                    head,
+                    "objects",
+                    &["c-obj"],
+                    symbols,
+                    declared,
+                )?,
+                None => project_str(span, ""),
+            };
+            args.push(joined_deps);
+            args.push(joined_objects);
+            args.push(link_flags.unwrap_or_else(|| project_str(span, "")));
+        }
+        _ => {}
+    }
+    let call = project_list(span, args);
+    Ok((
+        project_list(
+            span,
+            vec![project_node(Elem::Ident(id_symbol), id_ast.span), call],
+        ),
+        id_text,
+    ))
+}
+
+/// The two defines one `(project ...)` form expands to.
+fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, LowerError> {
+    let span = form.span;
+    let raw = form
+        .as_list()
+        .ok_or_else(|| LowerError::at(form, "`project` must be a list"))?;
+    let items: Vec<&Ast> = raw.iter().collect();
+    if items.len() < 2 {
+        return Err(LowerError::at(form, "`project` expects a name string"));
+    }
+    let name_ast = items[1];
+    let project_name = match &name_ast.elem {
+        Elem::Lit(Lit::Str(text)) => text.clone(),
+        _ => return Err(LowerError::at(name_ast, "`project` expects a name string")),
+    };
+
+    let mut version: Option<Ast> = None;
+    let mut declared: Vec<(String, &'static str)> = Vec::new();
+    let mut bindings: Vec<Ast> = Vec::new();
+    let mut body: Vec<Ast> = Vec::new();
+    let mut index = 2;
+    while index < items.len() {
+        let item = items[index];
+        // `#:version "v"` — the only top-level keyword.
+        if let Some(keyword) = item
+            .as_ident()
+            .and_then(|symbol| symbols.proj_cloned(symbol))
+            .and_then(|text| text.strip_prefix("#:").map(str::to_string))
+        {
+            if keyword != "version" {
+                return Err(LowerError::at(item, format!("unknown `#:{keyword}` in `project`")));
+            }
+            if version.is_some() {
+                return Err(LowerError::at(item, "duplicate `#:version`"));
+            }
+            let Some(value) = items.get(index + 1) else {
+                return Err(LowerError::at(item, "`#:version` needs a value"));
+            };
+            version = Some((*value).clone());
+            index += 2;
+            continue;
+        }
+        // A clause: a list whose head selects it.
+        let head = project_head(symbols, item)
+            .ok_or_else(|| LowerError::at(item, "unknown project clause"))?;
+        let Some(kind) = ProjectClause::from_head(&head) else {
+            return Err(LowerError::at(item, format!("unknown project clause `{head}`")));
+        };
+        match kind {
+            ProjectClause::Step | ProjectClause::Do => {
+                let clause_items: Vec<&Ast> = item
+                    .as_list()
+                    .map(|list| list.iter().collect())
+                    .unwrap_or_default();
+                if kind == ProjectClause::Step {
+                    if clause_items.len() != 3 {
+                        return Err(LowerError::at(
+                            item,
+                            "`step` expects a step name string and one expression",
+                        ));
+                    }
+                    let step_name = match &clause_items[1].elem {
+                        Elem::Lit(Lit::Str(text)) => text.clone(),
+                        _ => {
+                            return Err(LowerError::at(
+                                clause_items[1],
+                                "`step` expects a step name string",
+                            ))
+                        }
+                    };
+                    let thunk = project_thunk(symbols, item.span, vec![clause_items[2].clone()]);
+                    body.push(project_list(
+                        item.span,
+                        vec![
+                            project_ident(symbols, item.span, "build-step"),
+                            project_str(clause_items[1].span, &step_name),
+                            thunk,
+                        ],
+                    ));
+                } else {
+                    if clause_items.len() < 2 {
+                        return Err(LowerError::at(item, "`do` expects at least one expression"));
+                    }
+                    let exprs: Vec<Ast> =
+                        clause_items[1..].iter().map(|ast| (*ast).clone()).collect();
+                    let thunk = project_thunk(symbols, item.span, exprs);
+                    body.push(project_list(
+                        item.span,
+                        vec![
+                            project_ident(symbols, item.span, "build-do"),
+                            thunk,
+                        ],
+                    ));
+                }
+            }
+            _ => {
+                // Duplicate ids are rejected before the clause is parsed, so
+                // the diagnostic points at the id token itself.
+                let prior = item
+                    .as_list()
+                    .and_then(|list| list.get(1))
+                    .filter(|id_ast| id_ast.as_ident().is_some())
+                    .and_then(|id_ast| {
+                        symbols
+                            .proj_cloned(id_ast.as_ident().unwrap())
+                            .map(|text| (text, id_ast.clone()))
+                    });
+                if let Some((text, id_ast)) = prior {
+                    if declared.iter().any(|(id, _)| *id == text) {
+                        return Err(LowerError::at(
+                            &id_ast,
+                            format!("duplicate target id `{text}`"),
+                        ));
+                    }
+                }
+                let (binding, id_text) = project_target_binding(item, kind, symbols, &declared)?;
+                bindings.push(binding);
+                declared.push((id_text, kind.head()));
+            }
+        }
+        index += 1;
+    }
+
+    // `(let ((graph (build-graph "name" "version")) <bindings>) <body> (Unit))`
+    let graph_binding = project_list(
+        span,
+        vec![
+            project_ident(symbols, span, "graph"),
+            project_list(
+                span,
+                vec![
+                    project_ident(symbols, span, "build-graph"),
+                    project_str(name_ast.span, &project_name),
+                    version.unwrap_or_else(|| project_str(span, "")),
+                ],
+            ),
+        ],
+    );
+    let mut let_items = vec![
+        project_ident(symbols, span, "let"),
+        {
+            let mut all = vec![graph_binding];
+            all.append(&mut bindings);
+            project_list(span, all)
+        },
+    ];
+    let_items.append(&mut body);
+    let_items.push(project_list(span, vec![project_ident(symbols, span, "Unit")]));
+    let let_form = project_list(span, let_items);
+
+    let build_define = project_list(
+        span,
+        vec![
+            project_ident(symbols, span, "define"),
+            project_ident(symbols, span, "#:pub"),
+            project_ident(symbols, span, "#:row"),
+            project_list(span, vec![project_list(
+                span,
+                vec![project_ident(symbols, span, "Build")],
+            )]),
+            project_bracket(
+                span,
+                vec![
+                    project_list(span, vec![project_ident(symbols, span, "build")]),
+                    project_ident(symbols, span, "Unit"),
+                ],
+            ),
+            let_form,
+        ],
+    );
+    let main_define = project_list(
+        span,
+        vec![
+            project_ident(symbols, span, "define"),
+            project_bracket(
+                span,
+                vec![
+                    project_list(span, vec![project_ident(symbols, span, "main")]),
+                    project_ident(symbols, span, "Int"),
+                ],
+            ),
+            project_list(
+                span,
+                vec![
+                    project_ident(symbols, span, "build:run-cli"),
+                    project_ident(symbols, span, "build"),
+                ],
+            ),
+        ],
+    );
+    Ok(vec![build_define, main_define])
+}
+
+/// Replace every top-level `(project ...)` with its two defines (the
+/// `build` registration function and the `main` that runs it).
+fn expand_projects(
+    forms: Vec<Ast>,
+    symbols: &mut SymbolCons,
+) -> Result<Vec<Ast>, LowerError> {
+    if !forms
+        .iter()
+        .any(|form| project_head(symbols, form).as_deref() == Some("project"))
+    {
+        return Ok(forms);
+    }
+    let mut expanded = Vec::with_capacity(forms.len() + 1);
+    for form in forms {
+        if project_head(symbols, &form).as_deref() == Some("project") {
+            expanded.extend(desugar_project(&form, symbols)?);
+        } else {
+            expanded.push(form);
+        }
+    }
+    Ok(expanded)
+}
+
+
+// ---------------------------------------------------------------------------
 // Lowerer
 // ---------------------------------------------------------------------------
 
@@ -648,6 +1215,9 @@ impl<'s> Lowerer<'s> {
         // Comments are pure trivia: drop them everywhere so the structural
         // parsers below never have to skip them.
         let forms: Vec<Ast> = forms.iter().map(strip_comments).collect();
+        // `(project ...)` desugars into the `build` + `main` defines before
+        // anything is collected (see `expand_projects`).
+        let forms: Vec<Ast> = expand_projects(forms, self.symbols)?;
         let forms: Vec<&Ast> = forms.iter().collect();
         for form in &forms {
             self.collect_declaration(form)?;
@@ -959,12 +1529,6 @@ impl<'s> Lowerer<'s> {
                 }
             }
         }
-    }
-
-    fn value_path(&self, symbol: Symbol) -> ValuePath {
-        let mut path = self.root.clone();
-        path.push(symbol);
-        path
     }
 
     fn nominal_path(&self, symbol: Symbol) -> ValuePath {
@@ -2057,7 +2621,7 @@ impl<'s> Lowerer<'s> {
                 ),
             ));
         }
-        if expected.is_unknown() || &val.ty == expected {
+        if expected.is_unknown() || val.ty.fits(expected) {
             return Ok(());
         }
         Err(LowerError::at(
@@ -2173,10 +2737,11 @@ impl<'s> Lowerer<'s> {
             };
         }
         if self.funcs.contains_key(&symbol) {
-            let kind = self.kind(&Ty::Fn(FuncSpace::Module))?;
-            let path = self.value_path(symbol);
-            let id = self.emit(InstrKind::Const { value: ConstKind::Value(path), kind });
-            return Ok(Flow::Value(Val { id, ty: Ty::Fn(FuncSpace::Module) }));
+            // A global function in *value* position becomes a forwarding
+            // closure: the `(fn ...)` ABI passes the environment first, so a
+            // bare module-level pointer would shift the real arguments (the
+            // self-hosted elaborator builds the same wrapper in `elab-fn-value`).
+            return self.lower_fn_forward(ast, symbol);
         }
         if let Some(ty) = self.values.get(&symbol).cloned() {
             // A module-level value is evaluated by calling its thunk.
@@ -2722,7 +3287,13 @@ impl<'s> Lowerer<'s> {
         if body.is_empty() {
             return Err(LowerError::at(ast, "lambda needs a body"));
         }
-        let ret = expected.cloned().unwrap_or(Ty::Unknown);
+        // The expectation on a lambda *expression* is its own closure type
+        // (`(fn A B)`), never the body's return type: a `(fn ...)` expectation
+        // carries no parameter/return information, so infer the body instead.
+        let ret = match expected {
+            Some(ty) if !matches!(ty, Ty::Fn(_)) => ty.clone(),
+            _ => Ty::Unknown,
+        };
         let (entry, captures, _body_ty) = self.lower_lambda(&params, body, &ret)?;
         let ty = Ty::Fn(FuncSpace::Closure);
         let kind = self.kind(&ty)?;
@@ -2738,6 +3309,38 @@ impl<'s> Lowerer<'s> {
         expected: &Ty,
     ) -> LowerResult<(BlockId, Vec<CaptureArg>, Ty)> {
         self.lower_closure(params, body, Finish::Return, expected)
+    }
+
+    /// A global function used as a *value*: outline a forwarding closure whose
+    /// body is `(global p0 p1 ...)`, so the value has the `(fn ...)` closure
+    /// ABI (`{ fn, env }`, environment passed first) that `(fn ...)` annotations
+    /// promise.  Direct calls never reach here — `lower_app` dispatches them
+    /// through `Callee::Mod`.
+    fn lower_fn_forward(&mut self, ast: &Ast, symbol: Symbol) -> LowerResult<Flow> {
+        let sig = self
+            .funcs
+            .get(&symbol)
+            .cloned()
+            .ok_or_else(|| LowerError::at(ast, "not a function"))?;
+        let params: Vec<(Symbol, Ty)> = sig
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| (self.fresh_symbol(&format!("$fwd{index}_")), ty.clone()))
+            .collect();
+        // `(global p0 p1 ...)` — the fresh parameter symbols re-intern to the
+        // same names `mk_ident` produces, so lookup inside the body matches.
+        let mut items = Vec::with_capacity(params.len() + 1);
+        items.push(self.mk_ident(ast.span, &self.name(symbol)));
+        for (name, _) in &params {
+            items.push(self.mk_ident(ast.span, &self.name(*name)));
+        }
+        let body = vec![self.mk_list(ast.span, items)];
+        let (entry, captures, _) = self.lower_closure(&params, &body, Finish::Return, &sig.ret)?;
+        let ty = Ty::Fn(FuncSpace::Closure);
+        let kind = self.kind(&ty)?;
+        let id = self.emit(InstrKind::Closure { entry, captures, kind, escape: true });
+        Ok(Flow::Value(Val { id, ty }))
     }
 
     /// Lower a closure body, ending it according to `finish`.
@@ -3198,7 +3801,17 @@ impl<'s> Lowerer<'s> {
         if let Some(symbol) = head.as_ident() {
             let name = self.name(symbol);
             if let Some(builtin) = builtin(&name) {
-                return self.lower_builtin(builtin, ast, &arg_asts);
+                let flow = self.lower_builtin(builtin, ast, &arg_asts)?;
+                // A builtin's declared result (`vec-at` -> Int) meets the
+                // expected type at the use site (`String` in an `if` branch):
+                // coerce exactly like any other argument position.
+                return match (flow, expected) {
+                    (Flow::Value(val), Some(expected)) if !expected.is_unknown() => {
+                        let val = self.adjust(ast, val, &expected)?;
+                        Ok(Flow::Value(val))
+                    }
+                    (flow, _) => Ok(flow),
+                };
             }
             // A 2-state `#:effect` is invoked with ordinary call syntax.
             if let Some(sig) = self.effect_ops.get(&symbol).copied() {
@@ -4227,7 +4840,7 @@ impl<'s> Lowerer<'s> {
             }
             return Err(LowerError::at(binding, format!("unknown algebra {}", self.name(symbol))));
         }
-        if self.head_name(binding).as_deref() == Some("algebra") {
+        if matches!(self.head_name(binding).as_deref(), Some("algebra") | Some("alg")) {
             return self.parse_alg(binding, 1);
         }
         if let Some(inner) = self.parts(binding).first().cloned() {
@@ -4499,7 +5112,7 @@ impl<'s> Lowerer<'s> {
         let mut call_args = Vec::with_capacity(values.len());
         for (offset, val) in values.into_iter().enumerate() {
             if let Some(expected) = sig.as_ref().and_then(|sig| sig.params.get(offset)).cloned() {
-                if !expected.is_unknown() && !val.ty.is_unknown() && expected != val.ty {
+                if !expected.is_unknown() && !val.ty.is_unknown() && !val.ty.fits(&expected) {
                     return Err(LowerError::at(
                         args[offset],
                         format!(
@@ -4613,7 +5226,10 @@ impl<'s> Lowerer<'s> {
             self.emit(InstrKind::Store { ptr: slot, value: val.id, kind });
             return Ok(Val { id: slot, ty: Ty::Opaque });
         }
-        let kind = self.kind(&val.ty)?;
+        // An inferred-position call was lowered with the degraded `loose_kind`
+        // (opaque pointer), so box it as such instead of demanding a layout.
+        let ty = if val.ty.is_unknown() { Ty::Opaque } else { val.ty.clone() };
+        let kind = self.kind(&ty)?;
         let slot = self.emit(InstrKind::Alloc { space: DataSpace::Local, kind, count: None });
         self.emit(InstrKind::Store { ptr: slot, value: val.id, kind });
         Ok(Val { id: slot, ty: Ty::Opaque })

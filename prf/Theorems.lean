@@ -167,7 +167,10 @@ theorem typing_weakening {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n m : Nat}
       (∀ z : Fin m, (∀ x : Fin n, ρ x ≠ z) →
         (Γ'_out.get z).ty = (Γ'_in.get z).ty ∧
         (Γ'_out.get z).mod.lower = (Γ'_in.get z).mod.lower ∧
-        (Γ'_out.get z).loans = []) := sorry -- TODO(pi)
+        (Γ'_out.get z).loans = []) := by
+  obtain ⟨Γ'_out, hty, hwk⟩ := Proofs.typing_weakening ht m ρ Γ'_in hinj hΓ hloans
+  exact ⟨Γ'_out, hty, hwk.img,
+    fun z hz => ⟨hwk.offTy z hz, hwk.offLower z hz, hwk.offLoans z hz⟩⟩
 
 theorem typing_shiftReg {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
@@ -394,7 +397,13 @@ theorem usage_preserves_linearity {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n
     ∀ z : Fin n, (Γ_in.get z).mod = Modality.lin →
       (tyMod Δ (Γ_in.get z).ty).lower = .l1 →
       ((Γ_out.get z).mod.lower = .l1 → oblCount (erase t) z = 0) ∧
-      ((Γ_out.get z).mod.lower = .l0 → oblCount (erase t) z = 1) := sorry -- TODO(pi)
+      ((Γ_out.get z).mod.lower = .l0 → oblCount (erase t) z = 1) := by
+  intro z hlin hty
+  obtain ⟨_, c2, c3, _, _, _⟩ := Proofs.usage_lin_gen ht Γ_in a hfrag z rfl
+  refine ⟨?_, ?_⟩
+  · intro hout
+    exact c2 (by rw [hlin]; exact ⟨rfl, rfl⟩) hout
+  · exact c3 hlin hty
 
 theorem usage_preserves_binderOK {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {a b : Ty tv d} {m m_out : Modality}

@@ -2,6 +2,7 @@ import Init.Omega
 import Typing
 import Usage
 import Syntax
+import Proofs.Modality
 import Proofs.Usage
 import Proofs.Types
 import Proofs.Region
@@ -1329,4 +1330,1248 @@ theorem closureEntry_weaken {tv d : Nat} {r : Reg d} {m : Modality}
     exact hdis
 
 
+theorem ctxWk_self {tv d n m : Nat} {ρ : Fin n → Fin m} {Γ'_in : Ctx tv d m}
+    {Γ_in : Ctx tv d n}
+    (hΓ : ∀ x : Fin n, Γ'_in.get (ρ x) = Γ_in.get x)
+    (hloans : ∀ z : Fin m, (∀ x : Fin n, ρ x ≠ z) → (Γ'_in.get z).loans = []) :
+    CtxWk ρ Γ'_in Γ_in Γ'_in :=
+  ⟨hΓ, fun _ _ => rfl, fun _ _ => rfl, hloans⟩
+
+theorem liftRen_inj {n m : Nat} {ρ : Fin n → Fin m}
+    (hinj : ∀ x y : Fin n, ρ x = ρ y → x = y) :
+    ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y := by
+  intro x y h
+  cases x using Fin.cases with
+  | zero =>
+      cases y using Fin.cases with
+      | zero => rfl
+      | succ j =>
+          simp only [liftRen, Fin.cases_zero, Fin.cases_succ] at h
+          exact absurd h (Ne.symm (Fin.succ_ne_zero _))
+  | succ i =>
+      cases y using Fin.cases with
+      | zero =>
+          simp only [liftRen, Fin.cases_succ] at h
+          exact absurd h (Fin.succ_ne_zero _)
+      | succ j =>
+          simp only [liftRen, Fin.cases_succ] at h
+          exact congrArg Fin.succ (hinj i j (Fin.succ_inj.mp h))
+
+
+theorem liftRen_zero {n m : Nat} (ρ : Fin n → Fin m) : liftRen ρ 0 = 0 := rfl
+
+theorem liftRen_succ {n m : Nat} (ρ : Fin n → Fin m) (x : Fin n) :
+    liftRen ρ x.succ = (ρ x).succ := rfl
+
+theorem ctx_get_zero {tv d n : Nat} (b : CtxEntry tv d) (Γ : Ctx tv d n) :
+    (Ctx.extend b Γ).get 0 = b := rfl
+
+theorem ctx_get_succ {tv d n : Nat} (b : CtxEntry tv d) (Γ : Ctx tv d n) (x : Fin n) :
+    (Ctx.extend b Γ).get x.succ = Γ.get x := rfl
+
+theorem liftRen_off_succ {n m : Nat} {ρ : Fin n → Fin m}
+    {z : Fin m} (hz : ∀ x : Fin n, ρ x ≠ z) :
+    ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ := by
+  intro y hy
+  cases y using Fin.cases with
+  | zero =>
+      simp only [liftRen, Fin.cases_zero] at hy
+      exact absurd hy (Ne.symm (Fin.succ_ne_zero _))
+  | succ x =>
+      simp only [liftRen, Fin.cases_succ] at hy
+      exact hz x (Fin.succ_inj.mp hy)
+
+/-- Weakened *body* input context of a closure: image entries are renamed; off-image entries
+    are zeroed so that `ClosureEntry`'s dischargedness requirement holds off the image. -/
+def ctxWkBody {tv d n m : Nat} (ρ : Fin n → Fin m) (Γ'_in : Ctx tv d m)
+    (Γ_bodyIn : Ctx tv d n) : Ctx tv d m :=
+  Ctx.transfer ρ (fun b => b)
+    (fun z => { ty := (Γ'_in.get z).ty, mod := Modality.zero, loans := (Γ'_in.get z).loans })
+    Γ_bodyIn
+
+theorem ctxWkBody_get_image {tv d n m : Nat} {ρ : Fin n → Fin m}
+    (hinj : ∀ x y : Fin n, ρ x = ρ y → x = y) (Γ'_in : Ctx tv d m)
+    (Γ_bodyIn : Ctx tv d n) (x : Fin n) :
+    (ctxWkBody ρ Γ'_in Γ_bodyIn).get (ρ x) = Γ_bodyIn.get x :=
+  Ctx.transfer_get_image hinj ..
+
+theorem ctxWkBody_get_off {tv d n m : Nat} {ρ : Fin n → Fin m} (Γ'_in : Ctx tv d m)
+    (Γ_bodyIn : Ctx tv d n) {z : Fin m} (hz : ∀ x : Fin n, ρ x ≠ z) :
+    (ctxWkBody ρ Γ'_in Γ_bodyIn).get z
+      = { ty := (Γ'_in.get z).ty, mod := Modality.zero, loans := (Γ'_in.get z).loans } :=
+  Ctx.transfer_get_off _ _ _ hz
+
+/-- Weakened *output* context: image entries come from the original output, off-image entries
+    are copied from the weakened input. -/
+def ctxWkOut {tv d n m : Nat} (ρ : Fin n → Fin m) (Γ'_in : Ctx tv d m)
+    (Γ_out : Ctx tv d n) : Ctx tv d m :=
+  Ctx.transfer ρ (fun b => b) (fun z => Γ'_in.get z) Γ_out
+
+theorem ctxWkOut_get_image {tv d n m : Nat} {ρ : Fin n → Fin m}
+    (hinj : ∀ x y : Fin n, ρ x = ρ y → x = y) (Γ'_in : Ctx tv d m)
+    (Γ_out : Ctx tv d n) (x : Fin n) :
+    (ctxWkOut ρ Γ'_in Γ_out).get (ρ x) = Γ_out.get x :=
+  Ctx.transfer_get_image hinj ..
+
+theorem ctxWkOut_get_off {tv d n m : Nat} {ρ : Fin n → Fin m} (Γ'_in : Ctx tv d m)
+    (Γ_out : Ctx tv d n) {z : Fin m} (hz : ∀ x : Fin n, ρ x ≠ z) :
+    (ctxWkOut ρ Γ'_in Γ_out).get z = Γ'_in.get z :=
+  Ctx.transfer_get_off _ _ _ hz
+
+theorem ctxWk_out {tv d n m : Nat} {ρ : Fin n → Fin m} {Γ'_in : Ctx tv d m}
+    {Γ_out : Ctx tv d n} (hinj : ∀ x y : Fin n, ρ x = ρ y → x = y)
+    (hloans : ∀ z : Fin m, (∀ x : Fin n, ρ x ≠ z) → (Γ'_in.get z).loans = []) :
+    CtxWk ρ (ctxWkOut ρ Γ'_in Γ_out) Γ_out Γ'_in :=
+  ctxWk_transfer hinj (fun z => Γ'_in.get z) (fun _ _ => rfl) (fun _ _ => rfl)
+    (fun z hz => hloans z hz)
+
+theorem liftRen2_off_succ {n m : Nat} {ρ : Fin n → Fin m} {z : Fin m}
+    (hz : ∀ x : Fin n, ρ x ≠ z) :
+    ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ := by
+  intro y hy
+  cases y using Fin.cases with
+  | zero =>
+      simp only [liftRen_zero] at hy
+      exact absurd hy (Ne.symm (Fin.succ_ne_zero _))
+  | succ y0 =>
+      cases y0 using Fin.cases with
+      | zero =>
+          simp only [liftRen_succ, liftRen_zero] at hy
+          exact absurd (Fin.succ_inj.mp hy) (Ne.symm (Fin.succ_ne_zero _))
+      | succ x =>
+          simp only [liftRen_succ] at hy
+          exact hz x (Fin.succ_inj.mp (Fin.succ_inj.mp hy))
+
+/-- Weakened output used to unify two branch outputs: off-image entries keep the input's
+    type and lower bound but drop the upper bound to `u0`, which `Modality.le` always
+    accepts, so both branch outputs can be subsumed to it. -/
+def ctxWkOutU0 {tv d n m : Nat} (ρ : Fin n → Fin m) (Γ'_in : Ctx tv d m)
+    (Γ_out : Ctx tv d n) : Ctx tv d m :=
+  Ctx.transfer ρ (fun b => b)
+    (fun z => { ty := (Γ'_in.get z).ty, mod := ⟨(Γ'_in.get z).mod.lower, .u0⟩, loans := [] })
+    Γ_out
+
+theorem ctxWkOutU0_get_image {tv d n m : Nat} {ρ : Fin n → Fin m}
+    (hinj : ∀ x y : Fin n, ρ x = ρ y → x = y) (Γ'_in : Ctx tv d m)
+    (Γ_out : Ctx tv d n) (x : Fin n) :
+    (ctxWkOutU0 ρ Γ'_in Γ_out).get (ρ x) = Γ_out.get x :=
+  Ctx.transfer_get_image hinj ..
+
+theorem ctxWkOutU0_get_off {tv d n m : Nat} {ρ : Fin n → Fin m} (Γ'_in : Ctx tv d m)
+    (Γ_out : Ctx tv d n) {z : Fin m} (hz : ∀ x : Fin n, ρ x ≠ z) :
+    (ctxWkOutU0 ρ Γ'_in Γ_out).get z
+      = { ty := (Γ'_in.get z).ty, mod := ⟨(Γ'_in.get z).mod.lower, .u0⟩, loans := [] } :=
+  Ctx.transfer_get_off _ _ _ hz
+
+theorem ctxWk_outU0 {tv d n m : Nat} {ρ : Fin n → Fin m} {Γ'_in : Ctx tv d m}
+    {Γ_out : Ctx tv d n} (hinj : ∀ x y : Fin n, ρ x = ρ y → x = y) :
+    CtxWk ρ (ctxWkOutU0 ρ Γ'_in Γ_out) Γ_out Γ'_in :=
+  ctxWk_transfer hinj
+    (fun z => { ty := (Γ'_in.get z).ty, mod := ⟨(Γ'_in.get z).mod.lower, .u0⟩, loans := [] })
+    (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ => rfl)
+
+/-- A branch output and the unified `u0` output are related by `CtxLe` once their binder
+    entries agree and the tail entries agree on type, loans and lower bound. -/
+theorem ctxLe_extend_u0 {tv d m : Nat} {b b2 : CtxEntry tv d} {T U : Ctx tv d m}
+    (hb : b2 = b)
+    (hT : ∀ z : Fin m, (U.get z).ty = (T.get z).ty ∧
+        (U.get z).loans = (T.get z).loans ∧
+        Modality.le (T.get z).mod (U.get z).mod = true) :
+    CtxLe (Ctx.extend b T) (Ctx.extend b2 U) := by
+  intro x
+  cases x using Fin.cases with
+  | zero =>
+      subst hb
+      exact ⟨rfl, rfl, modality_le_refl _⟩
+  | succ j => exact hT j
+
+set_option linter.unusedVariables false in
+/-- **Value-variable weakening.** A typing derivation transports along an injective renaming
+    of its value variables: the renamed context agrees with the original on the image of the
+    renaming, and off the image only the entry types and leftover lower bounds are preserved
+    (with all off-image loans cleared). -/
+theorem typing_weakening {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
+    {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
+    (ht : Typing Δ Γ_in t a Γ_out) :
+    ∀ (m : Nat) (ρ : Fin n → Fin m) (Γ'_in : Ctx tv d m),
+      (∀ x y : Fin n, ρ x = ρ y → x = y) →
+      (∀ x : Fin n, Γ'_in.get (ρ x) = Γ_in.get x) →
+      (∀ z : Fin m, (∀ x : Fin n, ρ x ≠ z) → (Γ'_in.get z).loans = []) →
+      ∃ Γ'_out : Ctx tv d m,
+        Typing Δ Γ'_in (renTerm ρ t) a Γ'_out ∧
+        CtxWk ρ Γ'_out Γ_out Γ'_in := by
+  induction ht with
+  | vVar hl hu =>
+      rename_i d' n' Γ' x' m''
+      intro m ρ Γ'_in hinj hΓ hloans
+      refine ⟨Ctx.setMod Γ'_in (ρ x') m'', ?_, ?_⟩
+      · rw [← hΓ x']
+        exact Typing.vVar (by rw [hΓ x']; exact hl) (by rw [hΓ x']; exact hu)
+      · exact ctxWk_setMod hinj (ctxWk_self hΓ hloans) x' m''
+  | vUnit =>
+      intro m ρ Γ'_in _ hΓ hloans
+      exact ⟨Γ'_in, Typing.vUnit, ctxWk_self hΓ hloans⟩
+  | vPair _ _ =>
+      rename_i IH1 IH2
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_2, ht2, wk2⟩ := IH2 m ρ Γ'_1 hinj wk1.img (fun z hz => wk1.offLoans z hz)
+      exact ⟨Γ'_2, Typing.vPair ht1 ht2,
+        ctxWk_change_ref wk2 (fun z hz => ⟨(wk1.offTy z hz).symm, (wk1.offLower z hz).symm⟩)⟩
+  | vInl _ hk =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.vInl ht1 hk, wk1⟩
+  | vInr _ hk =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.vInr ht1 hk, wk1⟩
+
+  | vLam HK HCL REC HDIS HWA HWB =>
+      rename_i IH
+      rename_i d n Γ_in Γ_bodyIn Γ_bodyOut Γ_out r mC a b e m_arg_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      -- weakened body input (off-image entries zeroed)
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ (ctxWkBody ρ Γ'_in Γ_bodyIn)).get
+              (liftRen ρ y)
+            = (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ Γ_bodyIn).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            rw [liftRen_succ, ctx_get_succ, ctx_get_succ,
+              ctxWkBody_get_image hinj Γ'_in Γ_bodyIn x]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ (ctxWkBody ρ Γ'_in Γ_bodyIn)).get
+              z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j := fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            rw [ctx_get_succ, ctxWkBody_get_off Γ'_in Γ_bodyIn hj]
+            exact hloans j hj
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ (ctxWkBody ρ Γ'_in Γ_bodyIn))
+        hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨a, m_arg_out, []⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+            exact h0
+          rw [hhd] at htb
+          let Γ'_out := ctxWkOut ρ Γ'_in Γ_out
+          refine ⟨Γ'_out, ?_, ?_⟩
+          · refine Typing.vLam HK ?_ htb HDIS HWA HWB
+            intro x'
+            by_cases himg : ∃ x : Fin n, ρ x = x'
+            · obtain ⟨x, hx⟩ := himg
+              subst hx
+              rw [ctxWkBody_get_image hinj Γ'_in Γ_bodyIn, ctxWkOut_get_image hinj Γ'_in Γ_out]
+              have h0 := wkb.img x.succ
+              rw [liftRen_succ, ctx_get_succ, ctx_get_succ] at h0
+              rw [h0, hΓ x]
+              exact HCL x
+            · refine closureEntry_mk_case1 _ _ _ _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+              · rw [ctxWkBody_get_off Γ'_in Γ_bodyIn (fun x hc => himg ⟨x, hc⟩)]
+              · have hoff : ∀ y : Fin (n + 1), liftRen ρ y ≠ x'.succ :=
+                  liftRen_off_succ (fun x hc => himg ⟨x, hc⟩)
+                have h := wkb.offTy x'.succ hoff
+                rw [ctx_get_succ, ctx_get_succ] at h
+                rw [ctxWkBody_get_off Γ'_in Γ_bodyIn (fun x hc => himg ⟨x, hc⟩)] at h
+                exact h
+              · rw [ctxWkOut_get_off Γ'_in Γ_out (fun x hc => himg ⟨x, hc⟩)]
+              · rw [ctxWkBody_get_off Γ'_in Γ_bodyIn (fun x hc => himg ⟨x, hc⟩)]
+              · have hoff : ∀ y : Fin (n + 1), liftRen ρ y ≠ x'.succ :=
+                  liftRen_off_succ (fun x hc => himg ⟨x, hc⟩)
+                have h := wkb.offLoans x'.succ hoff
+                rw [ctx_get_succ] at h
+                rw [h, hloans x' (fun x hc => himg ⟨x, hc⟩)]
+              · rw [ctxWkOut_get_off Γ'_in Γ_out (fun x hc => himg ⟨x, hc⟩)]
+              · have hoff : ∀ y : Fin (n + 1), liftRen ρ y ≠ x'.succ :=
+                  liftRen_off_succ (fun x hc => himg ⟨x, hc⟩)
+                have h := wkb.offLower x'.succ hoff
+                rw [ctx_get_succ, ctx_get_succ] at h
+                rw [ctxWkBody_get_off Γ'_in Γ_bodyIn (fun x hc => himg ⟨x, hc⟩)] at h
+                simp only [Modality.discharged, h]
+                rfl
+              · rw [ctxWkBody_get_off Γ'_in Γ_bodyIn (fun x hc => himg ⟨x, hc⟩)]
+              · rw [ctxWkOut_get_off Γ'_in Γ_out (fun x hc => himg ⟨x, hc⟩)]
+          · exact ctxWk_out hinj hloans
+  | tVal _ =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tVal ht1, wk1⟩
+  | tApp R1 R2 HLE =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 v1 v2 r m a b
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_2, ht2, wk2⟩ := IH2 mW ρ Γ'_1 hinj wk1.img (fun z hz => wk1.offLoans z hz)
+      exact ⟨Γ'_2, Typing.tApp ht1 ht2 HLE,
+        ctxWk_change_ref wk2 (fun z hz => ⟨(wk1.offTy z hz).symm, (wk1.offLower z hz).symm⟩)⟩
+  | tLet R1 HK R2 HDIS HLS HSTR =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 e1 e2 a bBody b m_x_out ls_x_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ (Ctx.shiftR Γ'_1)).get (liftRen ρ y)
+            = (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ (Ctx.shiftR Γ1)).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            rw [liftRen_succ, ctx_get_succ, ctx_get_succ, ctx_shiftR_get, ctx_shiftR_get,
+              wk1.img x]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ (Ctx.shiftR Γ'_1)).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j := fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            rw [ctx_get_succ, ctx_shiftR_get, entryShiftR, wk1.offLoans j hj]
+            rfl
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH2 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ (Ctx.shiftR Γ'_1)) hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨a.shiftR, m_x_out, ls_x_out⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+            exact h0
+          rw [hhd] at htb
+          refine ⟨Ctx.popLocal tl, ?_, ?_⟩
+          · exact Typing.tLet ht1 HK htb HDIS HLS HSTR
+          · refine ⟨?_, ?_, ?_, ?_⟩
+            · intro x
+              rw [ctx_popLocal_get, ctx_popLocal_get]
+              have h := wkb.img x.succ
+              rw [liftRen_succ, ctx_get_succ, ctx_get_succ] at h
+              rw [h]
+            · intro z hz
+              have hz' : ∀ x : Fin (n + 1), liftRen ρ x ≠ z.succ :=
+                liftRen_off_succ (fun x hc => hz x hc)
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              have h := wkb.offTy z.succ hz'
+              rw [ctx_get_succ, ctx_get_succ] at h
+              rw [h]
+              simp only [ctx_shiftR_get, entryShiftR]
+              rw [wk1.offTy z hz]
+              rw [ty_strengthen_shiftR]
+              rfl
+            · intro z hz
+              have hz' : ∀ x : Fin (n + 1), liftRen ρ x ≠ z.succ :=
+                liftRen_off_succ (fun x hc => hz x hc)
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              have h := wkb.offLower z.succ hz'
+              rw [ctx_get_succ, ctx_get_succ] at h
+              rw [h]
+              simp only [ctx_shiftR_get, entryShiftR]
+              exact wk1.offLower z hz
+            · intro z hz
+              have hz' : ∀ x : Fin (n + 1), liftRen ρ x ≠ z.succ :=
+                liftRen_off_succ (fun x hc => hz x hc)
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              have h := wkb.offLoans z.succ hz'
+              rw [ctx_get_succ] at h
+              rw [h]
+              rfl
+  | tSplit R1 R2 HDIS2 HDIS1 =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 v a1 a2 b e m1_out m2_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinj2 : ∀ x y : Fin (n + 2), liftRen (liftRen ρ) x = liftRen (liftRen ρ) y → x = y :=
+        liftRen_inj (liftRen_inj hinj)
+      have hΓb : ∀ y : Fin (n + 2),
+          (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ'_1)).get
+              (liftRen (liftRen ρ) y)
+            = (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1)).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ y0 =>
+            cases y0 using Fin.cases with
+            | zero =>
+                simp only [liftRen_succ, liftRen_zero]
+                rfl
+            | succ x =>
+                simp only [liftRen_succ, ctx_get_succ, wk1.img x]
+      have hloansb : ∀ z' : Fin (mW + 2),
+          (∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z') →
+            ((Ctx.extend ⟨a2, tyMod Δ a2, []⟩
+              (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ'_1)).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ z1 =>
+            cases z1 using Fin.cases with
+            | zero => exact absurd rfl (hz (Fin.succ (0 : Fin (n + 1))))
+            | succ j =>
+                have hj : ∀ x : Fin n, ρ x ≠ j := fun x hc =>
+                  hz (x.succ.succ) (by
+                    simp only [liftRen_succ]
+                    exact congrArg Fin.succ (congrArg Fin.succ hc))
+                simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨Γ'_body, htb, wkb⟩ := IH2 (mW + 2) (liftRen (liftRen ρ))
+        (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ'_1))
+        hinj2 hΓb hloansb
+      cases Γ'_body with
+      | extend hd rest =>
+          cases rest with
+          | extend hd2 tl =>
+              have h0 := wkb.img 0
+              rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+              have h1 := wkb.img ((0 : Fin (n + 1)).succ)
+              rw [liftRen_succ, liftRen_zero, ctx_get_succ, ctx_get_zero, ctx_get_succ,
+                ctx_get_zero] at h1
+              rw [h0, h1] at htb wkb
+              refine ⟨tl, ?_, ?_⟩
+              · exact Typing.tSplit ht1 htb HDIS2 HDIS1
+              · refine ⟨?_, ?_, ?_, ?_⟩
+                · intro x
+                  have h := wkb.img x.succ.succ
+                  simp only [liftRen_succ, ctx_get_succ] at h
+                  exact h
+                · intro z hz
+                  have hoff : ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ :=
+                    liftRen2_off_succ (fun x hc => hz x hc)
+                  have h := wkb.offTy z.succ.succ hoff
+                  simp only [ctx_get_succ] at h
+                  rw [h, wk1.offTy z hz]
+                · intro z hz
+                  have hoff : ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ :=
+                    liftRen2_off_succ (fun x hc => hz x hc)
+                  have h := wkb.offLower z.succ.succ hoff
+                  simp only [ctx_get_succ] at h
+                  rw [h]
+                  exact wk1.offLower z hz
+                · intro z hz
+                  have hoff : ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ :=
+                    liftRen2_off_succ (fun x hc => hz x hc)
+                  have h := wkb.offLoans z.succ.succ hoff
+                  simp only [ctx_get_succ] at h
+                  rw [h]
+  | tCase R1 R2 R3 HDIS1 HDIS2 =>
+      rename_i IH1 IH2 IH3
+      rename_i d n Γ0 Γ1 Γ_out v a1 a2 b e1 e2 m1_out m2_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      -- branch 1
+      have hΓb1 : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ'_1).get (liftRen ρ y)
+            = (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            simp only [liftRen_succ]
+            rw [ctx_get_succ, ctx_get_succ, wk1.img x]
+      have hloansb1 : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ'_1).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j := fun x hc => hz x.succ (by
+              rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨T2, ht2, wk2⟩ := IH2 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ'_1) hinjL hΓb1 hloansb1
+      -- branch 2
+      have hΓb2 : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ'_1).get (liftRen ρ y)
+            = (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            simp only [liftRen_succ]
+            rw [ctx_get_succ, ctx_get_succ, wk1.img x]
+      have hloansb2 : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ'_1).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j := fun x hc => hz x.succ (by
+              rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨T3, ht3, wk3⟩ := IH3 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ'_1) hinjL hΓb2 hloansb2
+      let U := ctxWkOutU0 ρ Γ'_in Γ_out
+      -- heads of the branch outputs
+      cases T2 with
+      | extend hdT2 tl2 =>
+          cases T3 with
+          | extend hdT3 tl3 =>
+              have hhd2 : hdT2 = ⟨a1, m1_out, []⟩ := by
+                have h := wk2.img 0
+                rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h
+                exact h
+              have hhd3 : hdT3 = ⟨a2, m2_out, []⟩ := by
+                have h := wk3.img 0
+                rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h
+                exact h
+              rw [hhd2] at ht2
+              rw [hhd3] at ht3
+              have hT2 : ∀ z : Fin mW, (U.get z).ty = (tl2.get z).ty ∧
+                  (U.get z).loans = (tl2.get z).loans ∧
+                  Modality.le (tl2.get z).mod (U.get z).mod = true := by
+                intro z
+                by_cases himg : ∃ x : Fin n, ρ x = z
+                · obtain ⟨x, hx⟩ := himg
+                  subst hx
+                  rw [ctxWkOutU0_get_image hinj Γ'_in Γ_out x]
+                  have h := wk2.img x.succ
+                  simp only [liftRen_succ, ctx_get_succ] at h
+                  rw [h]
+                  exact ⟨rfl, rfl, modality_le_refl _⟩
+                · have hz : ∀ x : Fin n, ρ x ≠ z := fun x hc => himg ⟨x, hc⟩
+                  rw [ctxWkOutU0_get_off Γ'_in Γ_out hz]
+                  have hty : (tl2.get z).ty = (Γ'_in.get z).ty := by
+                    have h := wk2.offTy z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offTy z hz]
+                  have hlo : (tl2.get z).loans = [] := by
+                    have h := wk2.offLoans z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    exact h
+                  have hlow : (tl2.get z).mod.lower = (Γ'_in.get z).mod.lower := by
+                    have h := wk2.offLower z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offLower z hz]
+                  refine ⟨hty.symm, hlo.symm, ?_⟩
+                  simp only [Modality.le, hlow, Upper.le, Lower.le, Bool.or_eq_true,
+                    Bool.and_eq_true]
+                  refine ⟨?_, trivial⟩
+                  left
+                  generalize (Γ'_in.get z).mod.lower = l
+                  cases l <;> rfl
+              have hT3 : ∀ z : Fin mW, (U.get z).ty = (tl3.get z).ty ∧
+                  (U.get z).loans = (tl3.get z).loans ∧
+                  Modality.le (tl3.get z).mod (U.get z).mod = true := by
+                intro z
+                by_cases himg : ∃ x : Fin n, ρ x = z
+                · obtain ⟨x, hx⟩ := himg
+                  subst hx
+                  rw [ctxWkOutU0_get_image hinj Γ'_in Γ_out x]
+                  have h := wk3.img x.succ
+                  simp only [liftRen_succ, ctx_get_succ] at h
+                  rw [h]
+                  exact ⟨rfl, rfl, modality_le_refl _⟩
+                · have hz : ∀ x : Fin n, ρ x ≠ z := fun x hc => himg ⟨x, hc⟩
+                  rw [ctxWkOutU0_get_off Γ'_in Γ_out hz]
+                  have hty : (tl3.get z).ty = (Γ'_in.get z).ty := by
+                    have h := wk3.offTy z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offTy z hz]
+                  have hlo : (tl3.get z).loans = [] := by
+                    have h := wk3.offLoans z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    exact h
+                  have hlow : (tl3.get z).mod.lower = (Γ'_in.get z).mod.lower := by
+                    have h := wk3.offLower z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offLower z hz]
+                  refine ⟨hty.symm, hlo.symm, ?_⟩
+                  simp only [Modality.le, hlow, Upper.le, Lower.le, Bool.or_eq_true,
+                    Bool.and_eq_true]
+                  refine ⟨?_, trivial⟩
+                  left
+                  generalize (Γ'_in.get z).mod.lower = l
+                  cases l <;> rfl
+              refine ⟨U, ?_, ?_⟩
+              · exact Typing.tCase ht1
+                  (Typing.tSub ht2 (ctxLe_extend_u0 rfl hT2))
+                  (Typing.tSub ht3 (ctxLe_extend_u0 rfl hT3))
+                  HDIS1 HDIS2
+              · exact ctxWk_outU0 hinj
+  | tFix REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tFix ht1, wk1⟩
+  | tAbsurd REC HS =>
+      rename_i d n Γ_in Γ_mid Γ_out v a IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_mid, htm, wkm⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      refine ⟨ctxWkOut ρ Γ'_in Γ_out, ?_, ctxWk_out hinj hloans⟩
+      refine Typing.tAbsurd htm ?_
+      intro x'
+      by_cases himg : ∃ x : Fin n, ρ x = x'
+      · obtain ⟨x, hx⟩ := himg
+        subst hx
+        rw [ctxWkOut_get_image hinj Γ'_in Γ_out x, wkm.img x]
+        exact HS x
+      · have hz : ∀ x : Fin n, ρ x ≠ x' := fun x hc => himg ⟨x, hc⟩
+        rw [ctxWkOut_get_off Γ'_in Γ_out hz]
+        exact ⟨(wkm.offTy x' hz).symm, (hloans x' hz).trans (wkm.offLoans x' hz).symm⟩
+  | tEndReg H REC =>
+      rename_i d n Γ_in Γ_out k e b IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_mid, htm, wkm⟩ := IH m ρ (Ctx.cut k Γ'_in)
+        (fun x y heq => hinj x y heq)
+        (fun x => by rw [ctx_cut_get, ctx_cut_get, hΓ])
+        (fun z hz => by rw [ctx_cut_get]; exact entryCut_loans_nil k _ (hloans z hz))
+      exact ⟨Γ'_mid, Typing.tEndReg H htm,
+        ctxWk_change_ref wkm (fun z hz => by
+          rw [ctx_cut_get]
+          exact ⟨(entryCut_ty k (Γ'_in.get z)).symm,
+            (entryCut_mod_lower k (Γ'_in.get z)).symm⟩)⟩
+  | tSub REC HCX =>
+      rename_i d n Γ_in Γ_mid Γ_out t a IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_mid, htm, wkm⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      refine ⟨Ctx.transfer ρ (fun b => b) (fun z => Γ'_mid.get z) Γ_out, ?_, ?_⟩
+      · refine Typing.tSub htm ?_
+        intro x'
+        by_cases himg : ∃ x : Fin n, ρ x = x'
+        · obtain ⟨x, hx⟩ := himg
+          subst hx
+          rw [Ctx.transfer_get_image hinj, wkm.img x]
+          exact HCX x
+        · have hz : ∀ x : Fin n, ρ x ≠ x' := fun x hc => himg ⟨x, hc⟩
+          rw [Ctx.transfer_get_off _ _ _ hz]
+          exact ⟨rfl, rfl, modality_le_refl _⟩
+      · refine ctxWk_change_ref
+          (ctxWk_transfer hinj (fun z => Γ'_mid.get z) (fun _ _ => rfl) (fun _ _ => rfl)
+            (fun z hz => wkm.offLoans z hz)) ?_
+        intro z hz
+        exact ⟨(wkm.offTy z hz).symm, (wkm.offLower z hz).symm⟩
+  | tNew HLOW HK HWA REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tNew HLOW HK HWA ht1, wk1⟩
+  | tGet HLE1 HLE2 HK REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tGet HLE1 HLE2 HK ht1, wk1⟩
+  | tReplace HK R1 R2 =>
+      rename_i IH1 IH2
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_2, ht2, wk2⟩ := IH2 m ρ Γ'_1 hinj wk1.img (fun z hz => wk1.offLoans z hz)
+      exact ⟨Γ'_2, Typing.tReplace HK ht1 ht2,
+        ctxWk_change_ref wk2 (fun z hz => ⟨(wk1.offTy z hz).symm, (wk1.offLower z hz).symm⟩)⟩
+  | tReborrow HLE HSAT HUP HK REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tReborrow HLE HSAT HUP HK ht1, wk1⟩
+  | tReborrowNested HLE1 HLE2 HUP1 HUP2 HSAT HK REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tReborrowNested HLE1 HLE2 HUP1 HUP2 HSAT HK ht1, wk1⟩
+  | tToDyn REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tToDyn ht1, wk1⟩
+  | tProjRefFst REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tProjRefFst ht1, wk1⟩
+  | tProjRefSnd REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.tProjRefSnd ht1, wk1⟩
+  | vRoll REC =>
+      rename_i IH
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH m ρ Γ'_in hinj hΓ hloans
+      exact ⟨Γ'_1, Typing.vRoll ht1, wk1⟩
+  | vAlgAct HK =>
+      intro m ρ Γ'_in _ hΓ hloans
+      exact ⟨Γ'_in, Typing.vAlgAct HK, ctxWk_self hΓ hloans⟩
+  | vAlgPass =>
+      intro m ρ Γ'_in _ hΓ hloans
+      exact ⟨Γ'_in, Typing.vAlgPass, ctxWk_self hΓ hloans⟩
+  | tResume P IR DD OB HUP R1 R2 =>
+      rename_i IH1 IH2
+      intro m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 m ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_2, ht2, wk2⟩ := IH2 m ρ Γ'_1 hinj wk1.img (fun z hz => wk1.offLoans z hz)
+      exact ⟨Γ'_2, Typing.tResume P IR DD OB HUP ht1 ht2,
+        ctxWk_change_ref wk2 (fun z hz => ⟨(wk1.offTy z hz).symm, (wk1.offLower z hz).symm⟩)⟩
+  | tBorrowOuter HWF HCAN REC HDIS =>
+      rename_i d n Γ_in Γ_out r x bk e b m_ref_out IH
+      intro mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ'_in.get (ρ x)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ'_in (ρ x) ⟨.local r, bk⟩)).get (liftRen ρ y)
+            = (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in x ⟨.local r, bk⟩)).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => simp only [liftRen_zero, ctx_get_zero, hΓ x]
+        | succ y0 =>
+            simp only [liftRen_succ, ctx_get_succ]
+            by_cases heq : y0 = x
+            · rw [heq]
+              rw [ctx_addLoan_get_self, ctx_addLoan_get_self, hΓ x]
+            · rw [ctx_addLoan_get_ne _ Γ'_in (fun h => heq (hinj y0 x h.symm)) ⟨.local r, bk⟩,
+                ctx_addLoan_get_ne _ Γ_in (fun h => heq h.symm) ⟨.local r, bk⟩, hΓ y0]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ'_in.get (ρ x)).ty, bk.toRefMod, []⟩
+              (Ctx.addLoan Γ'_in (ρ x) ⟨.local r, bk⟩)).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ y : Fin n, ρ y ≠ j :=
+              fun y hc => hz y.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            rw [ctx_get_succ, ctx_addLoan_get_ne _ Γ'_in (hj x) ⟨.local r, bk⟩]
+            exact hloans j hj
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ'_in.get (ρ x)).ty, bk.toRefMod, []⟩
+          (Ctx.addLoan Γ'_in (ρ x) ⟨.local r, bk⟩)) hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨.ref (.local r) bk.toRefMod (Γ'_in.get (ρ x)).ty, m_ref_out, []⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero, ← hΓ x] at h0
+            exact h0
+          rw [hhd] at htb
+          refine ⟨tl, ?_, ?_⟩
+          · refine Typing.tBorrowOuter (by rw [hΓ x]; exact HWF)
+              (by rw [hΓ x]; exact HCAN) htb HDIS
+          · refine ⟨?_, ?_, ?_, ?_⟩
+            · intro y
+              have h := wkb.img y.succ
+              simp only [liftRen_succ, ctx_get_succ] at h
+              exact h
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offTy z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_addLoan_get_ne _ Γ'_in (hz x) ⟨.local r, bk⟩] at h
+              rw [h]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLower z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_addLoan_get_ne _ Γ'_in (hz x) ⟨.local r, bk⟩] at h
+              rw [h]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLoans z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h]
+  | tBorrowLocal HCAN REC HDIS HLS HSTR =>
+      rename_i d n Γ_in Γ_mid x bk e bBody b m_ref_out ls_ref_out IH
+      intro mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ'_in.get (ρ x)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ'_in) (ρ x) ⟨.local 0, bk⟩)).get (liftRen ρ y)
+            = (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_in) x ⟨.local 0, bk⟩)).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => simp only [liftRen_zero, ctx_get_zero, hΓ x]
+        | succ y0 =>
+            simp only [liftRen_succ, ctx_get_succ]
+            by_cases heq : y0 = x
+            · rw [heq]
+              rw [ctx_addLoan_get_self, ctx_addLoan_get_self, ctx_shiftR_get, ctx_shiftR_get,
+                hΓ x]
+            · rw [ctx_addLoan_get_ne _ (Ctx.shiftR Γ'_in)
+                  (fun h => heq (hinj y0 x h.symm)) ⟨.local 0, bk⟩,
+                ctx_addLoan_get_ne _ (Ctx.shiftR Γ_in) (fun h => heq h.symm) ⟨.local 0, bk⟩,
+                ctx_shiftR_get, ctx_shiftR_get, hΓ y0]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ'_in.get (ρ x)).ty.shiftR, bk.toRefMod, []⟩
+              (Ctx.addLoan (Ctx.shiftR Γ'_in) (ρ x) ⟨.local 0, bk⟩)).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ y : Fin n, ρ y ≠ j :=
+              fun y hc => hz y.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, ctx_addLoan_get_ne _ (Ctx.shiftR Γ'_in) (hj x)
+              ⟨.local 0, bk⟩, ctx_shiftR_get, entryShiftR, hloans j hj]
+            rfl
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ'_in.get (ρ x)).ty.shiftR, bk.toRefMod, []⟩
+          (Ctx.addLoan (Ctx.shiftR Γ'_in) (ρ x) ⟨.local 0, bk⟩)) hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨.ref (.local 0) bk.toRefMod (Γ'_in.get (ρ x)).ty.shiftR, m_ref_out,
+            ls_ref_out⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero, ← hΓ x] at h0
+            exact h0
+          rw [hhd] at htb
+          refine ⟨Ctx.popLocal tl, ?_, ?_⟩
+          · refine Typing.tBorrowLocal (by rw [hΓ x]; exact HCAN) htb HDIS HLS HSTR
+          · refine ⟨?_, ?_, ?_, ?_⟩
+            · intro y
+              have h := wkb.img y.succ
+              simp only [liftRen_succ, ctx_get_succ] at h
+              rw [ctx_popLocal_get, ctx_popLocal_get, h]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offTy z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_addLoan_get_ne _ (Ctx.shiftR Γ'_in) (hz x) ⟨.local 0, bk⟩,
+                ctx_shiftR_get, entryShiftR] at h
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              rw [h, ty_strengthen_shiftR]
+              rfl
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLower z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_addLoan_get_ne _ (Ctx.shiftR Γ'_in) (hz x) ⟨.local 0, bk⟩,
+                ctx_shiftR_get, entryShiftR] at h
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              rw [h]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLoans z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              rw [h]
+              rfl
+  | tUnroll R1 R2 HDIS =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 v body e b m_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ'_1).get
+              (liftRen ρ y)
+            = (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ1).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            simp only [liftRen_succ, ctx_get_succ, wk1.img x]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ'_1).get
+              z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j :=
+              fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH2 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ'_1)
+        hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨body.instTV (.mu body), m_out, []⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+            exact h0
+          rw [hhd] at htb
+          refine ⟨tl, ?_, ?_⟩
+          · exact Typing.tUnroll ht1 htb HDIS
+          · refine ⟨?_, ?_, ?_, ?_⟩
+            · intro y
+              have h := wkb.img y.succ
+              simp only [liftRen_succ, ctx_get_succ] at h
+              exact h
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offTy z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h, wk1.offTy z hz]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLower z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h, wk1.offLower z hz]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLoans z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h]
+  | tWithAlgPass R1 HLE R2 HDIS =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 r rAlg m0 sig aid vAlg e bRet m0_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ'_1).get (liftRen ρ y)
+            = (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ1).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            simp only [liftRen_succ, ctx_get_succ, wk1.img x]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ'_1).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j :=
+              fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH2 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ'_1) hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨.algPass rAlg m0 sig aid, m0_out, []⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+            exact h0
+          rw [hhd] at htb
+          refine ⟨tl, ?_, ?_⟩
+          · exact Typing.tWithAlgPass ht1 HLE htb HDIS
+          · refine ⟨?_, ?_, ?_, ?_⟩
+            · intro y
+              have h := wkb.img y.succ
+              simp only [liftRen_succ, ctx_get_succ] at h
+              exact h
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offTy z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h, wk1.offTy z hz]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLower z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h, wk1.offLower z hz]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLoans z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [h]
+  | tWithAlgAct HP R1 HLE HUP R2 HDIS HLS HSTR =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 r rAlg m0 g proto aid vAlg e bBody bRet m0_out ls0_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ (Ctx.shiftR Γ'_1)).get
+              (liftRen ρ y)
+            = (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ (Ctx.shiftR Γ1)).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x =>
+            simp only [liftRen_succ, ctx_get_succ, ctx_shiftR_get, ctx_shiftR_get, wk1.img x]
+      have hloansb : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ (Ctx.shiftR Γ'_1)).get
+              z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j :=
+              fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, ctx_shiftR_get, entryShiftR, wk1.offLoans j hj]
+            rfl
+      obtain ⟨Γ'_bodyOut, htb, wkb⟩ := IH2 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ (Ctx.shiftR Γ'_1))
+        hinjL hΓb hloansb
+      cases Γ'_bodyOut with
+      | extend hd tl =>
+          have hhd : hd = ⟨.contP (.local 0) m0 g proto.q0.val, m0_out, ls0_out⟩ := by
+            have h0 := wkb.img 0
+            rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+            exact h0
+          rw [hhd] at htb
+          refine ⟨Ctx.popLocal tl, ?_, ?_⟩
+          · exact Typing.tWithAlgAct HP ht1 HLE HUP htb HDIS HLS HSTR
+          · refine ⟨?_, ?_, ?_, ?_⟩
+            · intro y
+              have h := wkb.img y.succ
+              simp only [liftRen_succ, ctx_get_succ] at h
+              rw [ctx_popLocal_get, ctx_popLocal_get, h]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offTy z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_shiftR_get, entryShiftR] at h
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              rw [h, wk1.offTy z hz, ty_strengthen_shiftR]
+              rfl
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLower z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_shiftR_get, entryShiftR] at h
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              rw [h, wk1.offLower z hz]
+            · intro z hz
+              have hz' : ∀ y : Fin (n + 1), liftRen ρ y ≠ z.succ :=
+                liftRen_off_succ (fun y hc => hz y hc)
+              have h := wkb.offLoans z.succ hz'
+              simp only [ctx_get_succ] at h
+              rw [ctx_popLocal_get]
+              simp only [entryPop]
+              rw [h]
+              rfl
+  | tSplitRef R1 R2 HDIS2 HDIS1 =>
+      rename_i IH1 IH2
+      rename_i d n Γ0 Γ1 Γ2 r m v a1 a2 b e m1_out m2_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinj2 : ∀ x y : Fin (n + 2), liftRen (liftRen ρ) x = liftRen (liftRen ρ) y → x = y :=
+        liftRen_inj (liftRen_inj hinj)
+      have hΓb : ∀ y : Fin (n + 2),
+          (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ'_1)).get
+              (liftRen (liftRen ρ) y)
+            = (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1)).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ y0 =>
+            cases y0 using Fin.cases with
+            | zero =>
+                simp only [liftRen_succ, liftRen_zero]
+                rfl
+            | succ x =>
+                simp only [liftRen_succ, ctx_get_succ, ctx_get_succ, wk1.img x]
+      have hloansb : ∀ z' : Fin (mW + 2),
+          (∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z') →
+            ((Ctx.extend ⟨.ref r m a2, m, []⟩
+              (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ'_1)).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ z1 =>
+            cases z1 using Fin.cases with
+            | zero => exact absurd rfl (hz (Fin.succ (0 : Fin (n + 1))))
+            | succ j =>
+                have hj : ∀ x : Fin n, ρ x ≠ j := fun x hc =>
+                  hz (x.succ.succ) (by
+                    simp only [liftRen_succ]
+                    exact congrArg Fin.succ (congrArg Fin.succ hc))
+                simp only [ctx_get_succ, ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨Γ'_body, htb, wkb⟩ := IH2 (mW + 2) (liftRen (liftRen ρ))
+        (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ'_1))
+        hinj2 hΓb hloansb
+      cases Γ'_body with
+      | extend hd rest =>
+          cases rest with
+          | extend hd2 tl =>
+              have h0 := wkb.img 0
+              rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h0
+              have h1 := wkb.img ((0 : Fin (n + 1)).succ)
+              rw [liftRen_succ, liftRen_zero, ctx_get_succ, ctx_get_zero, ctx_get_succ,
+                ctx_get_zero] at h1
+              rw [h0, h1] at htb wkb
+              refine ⟨tl, ?_, ?_⟩
+              · exact Typing.tSplitRef ht1 htb HDIS2 HDIS1
+              · refine ⟨?_, ?_, ?_, ?_⟩
+                · intro x
+                  have h := wkb.img x.succ.succ
+                  simp only [liftRen_succ, ctx_get_succ] at h
+                  exact h
+                · intro z hz
+                  have hoff : ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ :=
+                    liftRen2_off_succ (fun x hc => hz x hc)
+                  have h := wkb.offTy z.succ.succ hoff
+                  simp only [ctx_get_succ] at h
+                  rw [h, wk1.offTy z hz]
+                · intro z hz
+                  have hoff : ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ :=
+                    liftRen2_off_succ (fun x hc => hz x hc)
+                  have h := wkb.offLower z.succ.succ hoff
+                  simp only [ctx_get_succ] at h
+                  rw [h, wk1.offLower z hz]
+                · intro z hz
+                  have hoff : ∀ y : Fin (n + 2), liftRen (liftRen ρ) y ≠ z.succ.succ :=
+                    liftRen2_off_succ (fun x hc => hz x hc)
+                  have h := wkb.offLoans z.succ.succ hoff
+                  simp only [ctx_get_succ] at h
+                  rw [h]
+  | tCaseRef R1 R2 R3 HDIS1 HDIS2 =>
+      rename_i IH1 IH2 IH3
+      rename_i d n Γ0 Γ1 Γ_out r m v a1 a2 b e1 e2 m1_out m2_out
+      intro mW ρ Γ'_in hinj hΓ hloans
+      obtain ⟨Γ'_1, ht1, wk1⟩ := IH1 mW ρ Γ'_in hinj hΓ hloans
+      have hinjL : ∀ x y : Fin (n + 1), liftRen ρ x = liftRen ρ y → x = y :=
+        liftRen_inj hinj
+      have hΓb1 : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ'_1).get (liftRen ρ y)
+            = (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x => simp only [liftRen_succ, ctx_get_succ, ctx_get_succ, wk1.img x]
+      have hloansb1 : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨.ref r m a1, m, []⟩ Γ'_1).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j :=
+              fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨T2, ht2, wk2⟩ := IH2 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ'_1) hinjL hΓb1 hloansb1
+      have hΓb2 : ∀ y : Fin (n + 1),
+          (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ'_1).get (liftRen ρ y)
+            = (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1).get y := by
+        intro y
+        cases y using Fin.cases with
+        | zero => rfl
+        | succ x => simp only [liftRen_succ, ctx_get_succ, ctx_get_succ, wk1.img x]
+      have hloansb2 : ∀ z' : Fin (mW + 1),
+          (∀ y : Fin (n + 1), liftRen ρ y ≠ z') →
+            ((Ctx.extend ⟨.ref r m a2, m, []⟩ Γ'_1).get z').loans = [] := by
+        intro z' hz
+        cases z' using Fin.cases with
+        | zero => exact absurd rfl (hz 0)
+        | succ j =>
+            have hj : ∀ x : Fin n, ρ x ≠ j :=
+              fun x hc => hz x.succ (by rw [liftRen_succ]; exact congrArg Fin.succ hc)
+            simp only [ctx_get_succ, wk1.offLoans j hj]
+      obtain ⟨T3, ht3, wk3⟩ := IH3 (mW + 1) (liftRen ρ)
+        (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ'_1) hinjL hΓb2 hloansb2
+      let U := ctxWkOutU0 ρ Γ'_in Γ_out
+      cases T2 with
+      | extend hdT2 tl2 =>
+          cases T3 with
+          | extend hdT3 tl3 =>
+              have hhd2 : hdT2 = ⟨.ref r m a1, m1_out, []⟩ := by
+                have h := wk2.img 0
+                rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h
+                exact h
+              have hhd3 : hdT3 = ⟨.ref r m a2, m2_out, []⟩ := by
+                have h := wk3.img 0
+                rw [liftRen_zero, ctx_get_zero, ctx_get_zero] at h
+                exact h
+              rw [hhd2] at ht2
+              rw [hhd3] at ht3
+              have hT2 : ∀ z : Fin mW, (U.get z).ty = (tl2.get z).ty ∧
+                  (U.get z).loans = (tl2.get z).loans ∧
+                  Modality.le (tl2.get z).mod (U.get z).mod = true := by
+                intro z
+                by_cases himg : ∃ x : Fin n, ρ x = z
+                · obtain ⟨x, hx⟩ := himg
+                  subst hx
+                  rw [ctxWkOutU0_get_image hinj Γ'_in Γ_out x]
+                  have h := wk2.img x.succ
+                  simp only [liftRen_succ, ctx_get_succ] at h
+                  rw [h]
+                  exact ⟨rfl, rfl, modality_le_refl _⟩
+                · have hz : ∀ x : Fin n, ρ x ≠ z := fun x hc => himg ⟨x, hc⟩
+                  rw [ctxWkOutU0_get_off Γ'_in Γ_out hz]
+                  have hty : (tl2.get z).ty = (Γ'_in.get z).ty := by
+                    have h := wk2.offTy z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offTy z hz]
+                  have hlo : (tl2.get z).loans = [] := by
+                    have h := wk2.offLoans z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    exact h
+                  have hlow : (tl2.get z).mod.lower = (Γ'_in.get z).mod.lower := by
+                    have h := wk2.offLower z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offLower z hz]
+                  refine ⟨hty.symm, hlo.symm, ?_⟩
+                  simp only [Modality.le, hlow, Upper.le, Lower.le, Bool.or_eq_true,
+                    Bool.and_eq_true]
+                  refine ⟨?_, trivial⟩
+                  left
+                  generalize (Γ'_in.get z).mod.lower = l
+                  cases l <;> rfl
+              have hT3 : ∀ z : Fin mW, (U.get z).ty = (tl3.get z).ty ∧
+                  (U.get z).loans = (tl3.get z).loans ∧
+                  Modality.le (tl3.get z).mod (U.get z).mod = true := by
+                intro z
+                by_cases himg : ∃ x : Fin n, ρ x = z
+                · obtain ⟨x, hx⟩ := himg
+                  subst hx
+                  rw [ctxWkOutU0_get_image hinj Γ'_in Γ_out x]
+                  have h := wk3.img x.succ
+                  simp only [liftRen_succ, ctx_get_succ] at h
+                  rw [h]
+                  exact ⟨rfl, rfl, modality_le_refl _⟩
+                · have hz : ∀ x : Fin n, ρ x ≠ z := fun x hc => himg ⟨x, hc⟩
+                  rw [ctxWkOutU0_get_off Γ'_in Γ_out hz]
+                  have hty : (tl3.get z).ty = (Γ'_in.get z).ty := by
+                    have h := wk3.offTy z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offTy z hz]
+                  have hlo : (tl3.get z).loans = [] := by
+                    have h := wk3.offLoans z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    exact h
+                  have hlow : (tl3.get z).mod.lower = (Γ'_in.get z).mod.lower := by
+                    have h := wk3.offLower z.succ (liftRen_off_succ hz)
+                    simp only [ctx_get_succ] at h
+                    rw [h, wk1.offLower z hz]
+                  refine ⟨hty.symm, hlo.symm, ?_⟩
+                  simp only [Modality.le, hlow, Upper.le, Lower.le, Bool.or_eq_true,
+                    Bool.and_eq_true]
+                  refine ⟨?_, trivial⟩
+                  left
+                  generalize (Γ'_in.get z).mod.lower = l
+                  cases l <;> rfl
+              refine ⟨U, ?_, ?_⟩
+              · exact Typing.tCaseRef ht1
+                  (Typing.tSub ht2 (ctxLe_extend_u0 rfl hT2))
+                  (Typing.tSub ht3 (ctxLe_extend_u0 rfl hT3))
+                  HDIS1 HDIS2
+              · exact ctxWk_outU0 hinj
 end Irinquia.Proofs
