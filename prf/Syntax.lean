@@ -27,9 +27,9 @@ inductive Term : TermSort → (tv d n : Nat) → Type where
   | lam     {tv d n : Nat} (r : Reg d) (m : Modality) (argTy : Ty tv d)
       (body : Term .expr tv d (n + 1)) : Term .val tv d n
   | pair    {tv d n : Nat} (v1 v2 : Term .val tv d n) : Term .val tv d n
-  | inl     {tv d n : Nat} (v : Term .val tv d n) : Term .val tv d n
-  | inr     {tv d n : Nat} (v : Term .val tv d n) : Term .val tv d n
-  | roll    {tv d n : Nat} (v : Term .val tv d n) : Term .val tv d n
+  | inl     {tv d n : Nat} (v : Term .val tv d n) (b : Ty tv d) : Term .val tv d n
+  | inr     {tv d n : Nat} (a : Ty tv d) (v : Term .val tv d n) : Term .val tv d n
+  | roll    {tv d n : Nat} (body : Ty (tv + 1) d) (v : Term .val tv d n) : Term .val tv d n
   | algPass {tv d n : Nat} (r : Reg d) (m : Modality) (sig : SigId) (aid : AlgId) : Term .val tv d n
   | algAct  {tv d n : Nat} (r : Reg d) (m : Modality) (g : ProtoId) (ret : Ty tv d) (aid : AlgId) : Term .val tv d n
 
@@ -41,7 +41,7 @@ inductive Term : TermSort → (tv d n : Nat) → Type where
   | case           {tv d n : Nat} (v : Term .val tv d n) (e1 e2 : Term .expr tv d (n + 1)) : Term .expr tv d n
   | unroll         {tv d n : Nat} (v : Term .val tv d n) (body : Term .expr tv d (n + 1)) : Term .expr tv d n
   | fix            {tv d n : Nat} (v : Term .val tv d n) : Term .expr tv d n
-  | absurd         {tv d n : Nat} (v : Term .val tv d n) : Term .expr tv d n
+  | absurd         {tv d n : Nat} (a : Ty tv d) (v : Term .val tv d n) : Term .expr tv d n
   | borrowLocal    {tv d n : Nat} (bk : BorrowKind) (x : Fin n) (body : Term .expr tv (d + 1) (n + 1)) : Term .expr tv d n
   | borrowOuter    {tv d n : Nat} (r : Fin d) (bk : BorrowKind) (x : Fin n) (body : Term .expr tv d (n + 1)) : Term .expr tv d n
   | endReg         {tv d n : Nat} (k : Fin d) (body : Term .expr tv d n) : Term .expr tv d n
@@ -73,9 +73,9 @@ def renTerm {s : TermSort} {tv d n m : Nat} (ρ : Fin n → Fin m) :
   | .loc r l               => .loc r l
   | .lam r mod a e         => .lam r mod a (renTerm (liftRen ρ) e)
   | .pair v1 v2            => .pair (renTerm ρ v1) (renTerm ρ v2)
-  | .inl v                 => .inl (renTerm ρ v)
-  | .inr v                 => .inr (renTerm ρ v)
-  | .roll v                => .roll (renTerm ρ v)
+  | .inl v b               => .inl (renTerm ρ v) b
+  | .inr a v               => .inr a (renTerm ρ v)
+  | .roll body v           => .roll body (renTerm ρ v)
   | .algPass r mod sig aid => .algPass r mod sig aid
   | .algAct r mod g ret a  => .algAct r mod g ret a
   | .val v                 => .val (renTerm ρ v)
@@ -85,7 +85,7 @@ def renTerm {s : TermSort} {tv d n m : Nat} (ρ : Fin n → Fin m) :
   | .case v e1 e2          => .case (renTerm ρ v) (renTerm (liftRen ρ) e1) (renTerm (liftRen ρ) e2)
   | .unroll v e            => .unroll (renTerm ρ v) (renTerm (liftRen ρ) e)
   | .fix v                 => .fix (renTerm ρ v)
-  | .absurd v              => .absurd (renTerm ρ v)
+  | .absurd a v            => .absurd a (renTerm ρ v)
   | .borrowLocal bk x e    => .borrowLocal bk (ρ x) (renTerm (liftRen ρ) e)
   | .borrowOuter r bk x e  => .borrowOuter r bk (ρ x) (renTerm (liftRen ρ) e)
   | .endReg k e            => .endReg k (renTerm ρ e)
@@ -114,9 +114,9 @@ def renTermR {s : TermSort} {tv d d' n : Nat} (ρ : Fin d → Fin d') :
   | .loc r l               => .loc (r.ren ρ) l
   | .lam r mod a e         => .lam (r.ren ρ) mod (a.renR ρ) (renTermR ρ e)
   | .pair v1 v2            => .pair (renTermR ρ v1) (renTermR ρ v2)
-  | .inl v                 => .inl (renTermR ρ v)
-  | .inr v                 => .inr (renTermR ρ v)
-  | .roll v                => .roll (renTermR ρ v)
+  | .inl v b               => .inl (renTermR ρ v) (b.renR ρ)
+  | .inr a v               => .inr (a.renR ρ) (renTermR ρ v)
+  | .roll body v           => .roll (body.renR ρ) (renTermR ρ v)
   | .algPass r mod sig aid => .algPass (r.ren ρ) mod sig aid
   | .algAct r mod g ret a  => .algAct (r.ren ρ) mod g (ret.renR ρ) a
   | .val v                 => .val (renTermR ρ v)
@@ -126,7 +126,7 @@ def renTermR {s : TermSort} {tv d d' n : Nat} (ρ : Fin d → Fin d') :
   | .case v e1 e2          => .case (renTermR ρ v) (renTermR ρ e1) (renTermR ρ e2)
   | .unroll v e            => .unroll (renTermR ρ v) (renTermR ρ e)
   | .fix v                 => .fix (renTermR ρ v)
-  | .absurd v              => .absurd (renTermR ρ v)
+  | .absurd a v            => .absurd (a.renR ρ) (renTermR ρ v)
   | .borrowLocal bk x e    => .borrowLocal bk x (renTermR (Reg.liftRen ρ) e)
   | .borrowOuter r bk x e  => .borrowOuter (ρ r) bk x (renTermR ρ e)
   | .endReg k e            => .endReg (ρ k) (renTermR ρ e)
@@ -163,9 +163,9 @@ def notBorrowedTerm {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n �
   | .loc _ _                => true
   | .lam _ _ _ e            => notBorrowedTerm x.succ e
   | .pair v1 v2             => notBorrowedTerm x v1 && notBorrowedTerm x v2
-  | .inl v                  => notBorrowedTerm x v
-  | .inr v                  => notBorrowedTerm x v
-  | .roll v                 => notBorrowedTerm x v
+  | .inl v _                => notBorrowedTerm x v
+  | .inr _ v                => notBorrowedTerm x v
+  | .roll _ v               => notBorrowedTerm x v
   | .algPass _ _ _ _        => true
   | .algAct _ _ _ _ _       => true
   | .val v                  => notBorrowedTerm x v
@@ -175,7 +175,7 @@ def notBorrowedTerm {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n �
   | .case v e1 e2           => notBorrowedTerm x v && notBorrowedTerm x.succ e1 && notBorrowedTerm x.succ e2
   | .unroll v e             => notBorrowedTerm x v && notBorrowedTerm x.succ e
   | .fix v                  => notBorrowedTerm x v
-  | .absurd v               => notBorrowedTerm x v
+  | .absurd _ v             => notBorrowedTerm x v
   | .borrowLocal _ y e      => (y.val != x.val) && notBorrowedTerm x.succ e
   | .borrowOuter _ _ y e    => (y.val != x.val) && notBorrowedTerm x.succ e
   | .endReg _ e             => notBorrowedTerm x e
@@ -200,9 +200,9 @@ def subTerm {s : TermSort} {tv d n m : Nat} (σ : Fin n → Val tv d m) :
   | .loc r l                => .loc r l
   | .lam r mod a e          => .lam r mod a (subTerm (liftSubTerm σ) e)
   | .pair v1 v2             => .pair (subTerm σ v1) (subTerm σ v2)
-  | .inl v                  => .inl (subTerm σ v)
-  | .inr v                  => .inr (subTerm σ v)
-  | .roll v                 => .roll (subTerm σ v)
+  | .inl v b                => .inl (subTerm σ v) b
+  | .inr a v                => .inr a (subTerm σ v)
+  | .roll body v            => .roll body (subTerm σ v)
   | .algPass r mod sig aid  => .algPass r mod sig aid
   | .algAct r mod g ret a   => .algAct r mod g ret a
   | .val v                  => .val (subTerm σ v)
@@ -212,7 +212,7 @@ def subTerm {s : TermSort} {tv d n m : Nat} (σ : Fin n → Val tv d m) :
   | .case v e1 e2           => .case (subTerm σ v) (subTerm (liftSubTerm σ) e1) (subTerm (liftSubTerm σ) e2)
   | .unroll v e             => .unroll (subTerm σ v) (subTerm (liftSubTerm σ) e)
   | .fix v                  => .fix (subTerm σ v)
-  | .absurd v               => .absurd (subTerm σ v)
+  | .absurd a v            => .absurd a (subTerm σ v)
   | .borrowLocal bk y e     =>
       match σ y with
       | .var y' => .borrowLocal bk y' (subTerm (liftSubTermR σ) e)
@@ -247,9 +247,9 @@ def hasFreeVar {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n → Boo
   | .loc _ _                => false
   | .lam _ _ _ e            => hasFreeVar x.succ e
   | .pair v1 v2             => hasFreeVar x v1 || hasFreeVar x v2
-  | .inl v                  => hasFreeVar x v
-  | .inr v                  => hasFreeVar x v
-  | .roll v                 => hasFreeVar x v
+  | .inl v _                => hasFreeVar x v
+  | .inr _ v                => hasFreeVar x v
+  | .roll _ v               => hasFreeVar x v
   | .algPass _ _ _ _        => false
   | .algAct _ _ _ _ _       => false
   | .val v                  => hasFreeVar x v
@@ -259,7 +259,7 @@ def hasFreeVar {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n → Boo
   | .case v e1 e2           => hasFreeVar x v || hasFreeVar x.succ e1 || hasFreeVar x.succ e2
   | .unroll v e             => hasFreeVar x v || hasFreeVar x.succ e
   | .fix v                  => hasFreeVar x v
-  | .absurd v               => hasFreeVar x v
+  | .absurd _ v             => hasFreeVar x v
   | .borrowLocal _ y e      => (y.val == x.val) || hasFreeVar x.succ e
   | .borrowOuter _ _ y e    => (y.val == x.val) || hasFreeVar x.succ e
   | .endReg _ e             => hasFreeVar x e

@@ -27,12 +27,22 @@ Deferred design discussions and follow-up items that have **zero impact on curre
 ---
 
 ## 3. Documentation Sync (`docs/lang.md`)
-- Core outdated items (`fn`/`Fn`/`fn:ptr`, `lease`/`transit!`, `drop/auto`, `#:abi C`, `end-reg`, `Conn`/`ByteSource` examples) are synced.
-- Optional future summary additions in [`docs/lang.md`](./lang.md): `(alg ...)` / `(opaque ...)` / `(dyn Sig)`, erasable higher-rank `forall`, anonymous `(sig #:tail s ...)`, `#:with`, `#:mode`, and `set!` general places.
+- Remaining optional future additions in [`docs/lang.md`](./lang.md): erasable higher-rank `forall` and lowering-mode tags (`#:mode #:flat` / `#:hybrid` / `#:stacklet`).
 
 ---
 
 ## 4. Formalization (`prf/`)
-- Finish proving `step_preservation`, `stepStar_preservation`, `progress`, and `type_safety_no_trap` in [`prf/Proofs/Soundness.lean`](../prf/Proofs/Soundness.lean) (Layer 1 runtime region calculus).
-- Add the **Layer 2 $\to$ Layer 1** type-preserving erasure/lowering bridge (`Typing` $\to$ `RTyping`).
-- Later: add a **Layer 1.5** linear/protocol runtime calculus for `¬ leaked` and `¬ reentered` soundness.
+- **In progress**: Closing the final 4 `sorry`s in [`prf/Theorems.lean`](../prf/Theorems.lean) (`typing_subst` and the `SupportedFrag` bridge `erase_preserves_typing` / `typing_implies_config_typing_lin_cov` / `typing_soundness_no_trap`).
+- **Cleanup**: Unused legacy `Cut` (`may`/`must` flow sets) in [`prf/Region.lean`](../prf/Region.lean) can be removed once convenient.
+
+---
+
+## 5. Replace `end-reg_k` (`Ctx.cut`) with Pure Innermost `pop`
+Planned Core simplification—replace arbitrary `end-reg_k` / `Ctx.cut` directly with lexical innermost `pop`:
+
+- **Pure innermost `pop` (`pop-reg`)**:
+  - Instead of killing arbitrary depth `k` via `Ctx.cut` (`survivesCut` / `u0` / `kill` morphisms), region exit only pops the innermost scope frame completely (exiting `k` frames = consecutive `pop`s).
+  - Unrelated values computed inside a borrow scope that must survive past `pop` are handled by hoisting uninitialized slot declarations outside the borrow frame with definite-initialization / `MaybeUninit` + in-place `set!` (preserving evaluation order without selective partial killing).
+  - This eliminates non-innermost cutting fragility, `u0` zombies, `kill` morphisms, and the unrelated-inner-handler `with-alg-act` cut issue in one stroke.
+- **`Bot` branch loan exemption**:
+  - Exempt diverging `Bot` branches (`tAbsurd`, non-resuming aborts / `Q_{D,fin}` escapes) from `loans` alignment with the surviving branch (only enforce `l1` obligation discharge on non-halt control transfers), so one-branch `pop` does not coerce sibling branches (matching explicit lexical scoping).

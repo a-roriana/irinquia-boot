@@ -186,7 +186,7 @@ def xProg : Expr 0 0 0 :=
     (.withAlgAct .topReg (.algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
       (.letIn (.refNew .topReg (.unit : Val 0 2 2))
         (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-          (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+          (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
             (.replace (.var 2) (.var 0))))))
 
 

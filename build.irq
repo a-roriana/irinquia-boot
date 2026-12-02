@@ -1,0 +1,45 @@
+;;; build.irq — this repository's own `(project ...)` manifest (dogfooding).
+;;;
+;;; The build DSL shipped in `std/build.irq` describes the very tree it lives
+;;; in, so `std:build` is exercised by the compiler that packages it.
+;;;
+;;; Usage, from the repository root:
+;;;
+;;;   irq build.irq --build -o manifest   # compile the manifest with `irq`
+;;;   ./manifest --plan                   # the plan, byte-stable, no artefacts
+;;;   ./manifest                          # build every target, run every step
+;;;   ./manifest default                  # only the `default` step
+;;;
+;;; Exec mode reads `IRQ` (the `irq` compiler), `IRQ_RUNTIME_DIR` (the
+;;; prebuilt `irq_runtime.o`) and `llvm-config` on `PATH` (for the LLVM-C
+;;; shim).  `packages.stage2`'s `irq` wrapper exports the first two, so the
+;;; `selfhost` target must be built with that wrapper — or a stage-1/stage-2
+;;; compiler — as `IRQ`: stage 0 links its own copy of the shim on top of
+;;; `#:objects (llvm-shim)` and would duplicate every `irq_llvm_*` symbol.
+;;;
+;;; `$(llvm-config ...)` below is expanded by the shell that runs the commands
+;;; (`irq_system` goes through `sh -c`, and both drivers splice `IRQ_LD_EXTRA`
+;;; into a shell command), so the flags follow the `llvm-config` on `PATH`.
+
+(import std/build)
+
+(project "irinquia" #:version "0.1.0"
+  ;; The two C objects: the runtime every produced executable links, and the
+  ;; flat LLVM-C shim the self-hosted compiler drives through `extern`.
+  (c-obj runtime #:src "runtime/irq_runtime.c")
+  (c-obj llvm-shim #:src "runtime/irq_llvm.c" #:cflags "$(llvm-config --cflags)")
+
+  ;; `std/` is a library, not a program: it ships to consumers as the `std:`
+  ;; prefix and resolves through `IRQ_STD_DIR`, so it is declared as one.
+  (lib std #:root "std" #:module-root "std")
+
+  ;; The self-hosted compiler.  The shim object and LLVM's own link flags ride
+  ;; in `IRQ_LD_EXTRA`; the runtime object comes from `IRQ_RUNTIME_O` /
+  ;; `IRQ_RUNTIME_DIR` (or `runtime/irq_runtime.o` next to this tree).
+  (exe selfhost #:root "selfhost/main.irq"
+                #:objects (llvm-shim)
+                #:link-flags "$(llvm-config --ldflags --libs --system-libs)")
+
+  ;; Two clean steps: they print one line each and touch nothing on disk.
+  (step "plan" (println "irinquia: targets: runtime llvm-shim std selfhost"))
+  (step "default" (println "irinquia: build ok")))

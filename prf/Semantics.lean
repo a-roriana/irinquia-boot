@@ -68,9 +68,9 @@ def erase {s : TermSort} {tv d n : Nat} : Term s tv d n → ETerm s n
   | .loc _ l               => .loc l
   | .lam _ _ _ e           => .lam (erase e)
   | .pair v1 v2            => .pair (erase v1) (erase v2)
-  | .inl v                 => .inl (erase v)
-  | .inr v                 => .inr (erase v)
-  | .roll v                => .roll (erase v)
+  | .inl v _               => .inl (erase v)
+  | .inr _ v               => .inr (erase v)
+  | .roll _ v              => .roll (erase v)
   | .algPass _ _ _ _       => .algPass
   | .algAct _ _ _ _ _      => .algAct
   | .val v                 => .val (erase v)
@@ -80,7 +80,7 @@ def erase {s : TermSort} {tv d n : Nat} : Term s tv d n → ETerm s n
   | .case v e1 e2          => .case (erase v) (erase e1) (erase e2)
   | .unroll v e            => .unroll (erase v) (erase e)
   | .fix v                 => .fix (erase v)
-  | .absurd v              => .absurd (erase v)
+  | .absurd _ v            => .absurd (erase v)
   | .borrowLocal _ x e     => .borReg x (erase e)
   | .borrowOuter _ _ x e   => .borReg x (erase e)
   | .endReg _ e            => erase e

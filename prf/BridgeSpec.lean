@@ -71,11 +71,11 @@ def noRef {s : TermSort} {tv d n : Nat} : Term s tv d n → Bool
   | .var _                 => true
   | .unit                  => true
   | .loc _ _               => false
-  | .lam _ _ _ body        => noRef body
+  | .lam _ m _ body       => (m.lower == .l0) && noRef body
   | .pair v1 v2            => noRef v1 && noRef v2
-  | .inl v                 => noRef v
-  | .inr v                 => noRef v
-  | .roll _                => false
+  | .inl v _               => noRef v
+  | .inr _ v               => noRef v
+  | .roll _ _              => false
   /- The algebra value tokens are typed by `vAlgPass`/`vAlgAct`; the pure closure-body fragment
      leaves them out (they are bridged by the unified fragment of `Proofs.Bridge`). -/
   | .algPass _ _ _ _       => false
@@ -87,7 +87,7 @@ def noRef {s : TermSort} {tv d n : Nat} : Term s tv d n → Bool
   | .case v e1 e2          => noRef v && noRef e1 && noRef e2
   | .unroll _ _            => false
   | .fix _                 => false
-  | .absurd v              => noRef v
+  | .absurd _ v            => noRef v
   | .borrowLocal _ _ _     => false
   | .borrowOuter _ _ _ _   => false
   | .endReg _ body         => noRef body
@@ -349,10 +349,10 @@ inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSo
       BridgeFrag Γ v1 a → BridgeFrag Γ v2 b → BridgeFrag Γ (.pair v1 v2) (.prod a b)
   | inl {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d}
       (hg : TyGood (.sum a b) = true) :
-      BridgeFrag Γ v a → BridgeFrag Γ (.inl v) (.sum a b)
+      BridgeFrag Γ v a → BridgeFrag Γ (.inl v b) (.sum a b)
   | inr {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d}
       (hg : TyGood (.sum a b) = true) :
-      BridgeFrag Γ v b → BridgeFrag Γ (.inr v) (.sum a b)
+      BridgeFrag Γ v b → BridgeFrag Γ (.inr a v) (.sum a b)
   /-- The passive algebra token.  A *linear* token erases to `.linRes p`, which the machine only
       types as a capability cell, never as the token value — so the token must be droppable. -/
   | algPass {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {m : Modality} {sig : SigId}
@@ -380,7 +380,7 @@ inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSo
       BridgeFrag Γ (.split v e) b
   | absurd {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
       (hg : TyGood a = true) :
-      BridgeFrag Γ v .bot → BridgeFrag Γ (.absurd v) a
+      BridgeFrag Γ v .bot → BridgeFrag Γ (.absurd a v) a
   | endReg {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {k : Fin d} {e : Expr tv d n}
       {b : Ty tv d} (hg : TyGood b = true) :
       BridgeFrag (Ctx.cut k Γ) e b → BridgeFrag Γ (.endReg k e) b
@@ -483,7 +483,7 @@ inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSo
   | roll {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {r : Reg d} {v : Val tv d n}
       {body : Ty (tv + 1) d} (hg : TyGood (.mu body) = true) :
       BridgeFrag Γ v (body.instTV (.mu body)) → Ty.muFlat body = true →
-      BridgeFrag Γ (.roll v) (.mu body)
+      BridgeFrag Γ (.roll body v) (.mu body)
   /-- **Isomorphic recursion elimination** (`tUnroll`), under the same non-recursiveness
       side condition. -/
   | unroll {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {body : Ty (tv + 1) d}
@@ -549,17 +549,19 @@ inductive SupportedFrag : {tv : Nat} → TyEnv tv → {d n : Nat} → Ctx tv d n
   | inl {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
       {v : Val tv d n} {a b : Ty tv d} :
       SupportedFrag Δ Γ v a → SupportedTy Δ b = true →
-      SupportedFrag Δ Γ (.inl v) (.sum a b)
+      SupportedFrag Δ Γ (.inl v b) (.sum a b)
   | inr {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
       {v : Val tv d n} {a b : Ty tv d} :
       SupportedFrag Δ Γ v b → SupportedTy Δ a = true →
-      SupportedFrag Δ Γ (.inr v) (.sum a b)
+      SupportedFrag Δ Γ (.inr a v) (.sum a b)
   | algPass {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
       {r : Reg d} {m : Modality} {sig : SigId} {aid : AlgId} :
+      m.lower = .l0 →
       SupportedCtx Δ Γ → SupportedTy Δ (.algPass r m sig aid) = true →
       SupportedFrag Δ Γ (.algPass r m sig aid) (.algPass r m sig aid)
   | algAct {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
       {r : Reg d} {m : Modality} {g : ProtoId} {ret : Ty tv d} {aid : AlgId} :
+      m.lower = .l0 →
       SupportedCtx Δ Γ → SupportedTy Δ (.algAct r m g ret aid) = true →
       SupportedFrag Δ Γ (.algAct r m g ret aid) (.algAct r m g ret aid)
   | val {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
@@ -653,7 +655,7 @@ inductive SupportedFrag : {tv : Nat} → TyEnv tv → {d n : Nat} → Ctx tv d n
       SupportedFrag Δ Γ v (body.instTV (.mu body)) →
       Ty.muFlat body = true →
       SupportedTy Δ (.mu body) = true →
-      SupportedFrag Δ Γ (.roll v) (.mu body)
+      SupportedFrag Δ Γ (.roll body v) (.mu body)
   | unroll {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
       {v : Val tv d n} {body : Ty (tv + 1) d} {e : Expr tv d (n + 1)} {b : Ty tv d} :
       SupportedFrag Δ Γ v (.mu body) →

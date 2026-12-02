@@ -45,8 +45,11 @@ def survivesCut {d : Nat} (k : Fin d) : Reg d → Bool
   | .topReg => true
   | .local i => decide (k.val < i.val)
 
-/-- Whether `r` is well-formed inside a closure captured at region `bound` (`r ≥ bound`). -/
-def wfAt {d : Nat} (bound : Reg d) (r : Reg d) : Bool :=
+/-- Whether `r` is well-formed inside a closure captured at region `bound` (`r ≥ bound`).
+    The receiver of dot notation is `r` (the region being checked), so that `r.wfAt bound`
+    elaborates to `le bound r`; with the parameters in the other order Lean bound the
+    receiver to `bound` and silently computed the inverted `le r bound`. -/
+def wfAt {d : Nat} (r : Reg d) (bound : Reg d) : Bool :=
   le bound r
 
 end Reg

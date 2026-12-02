@@ -3,6 +3,7 @@ import BridgeSpec
 import Semantics
 import Typing
 import Proofs.TypingMeta
+import Proofs.TypingMorph
 import Proofs.Metatheory
 import Proofs.CellsMono
 import Proofs.LevelUsage
@@ -62,8 +63,8 @@ theorem supported_contOcc {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       intro k; simp only [erase, contOcc, ih1 k, ih2 k]
   | inl _ _ ih => intro k; exact ih k
   | inr _ _ ih => intro k; exact ih k
-  | algPass _ _ => intro k; rfl
-  | algAct _ _ => intro k; rfl
+  | algPass _ _ _ => intro k; rfl
+  | algAct _ _ _ => intro k; rfl
   | val _ ih => intro k; exact ih k
   | letIn _ _ _ _ _ ih1 ih2 =>
       intro k; simp only [erase, contOcc, ih1 k, ih2 k]
@@ -411,8 +412,8 @@ theorem supported_coverAll {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       exact ⟨ih1 hno.1 S, ih2 hno.2 S⟩
   | inl _ _ ih => intro hno S; exact ih (by simpa [erase, noLoc] using hno) S
   | inr _ _ ih => intro hno S; exact ih (by simpa [erase, noLoc] using hno) S
-  | algPass _ _ => intro _ S; trivial
-  | algAct _ _ => intro _ S; trivial
+  | algPass _ _ _ => intro _ S; trivial
+  | algAct _ _ _ => intro _ S; trivial
   | val _ ih => intro hno S; exact ih (by simpa [erase, noLoc] using hno) S
   | letIn _ _ _ _ _ ih1 ih2 =>
       intro hno S
@@ -1129,7 +1130,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
   | vAlgAct HK =>
       intro F_in aF hfrag
       cases hfrag with
-      | algAct hg hs =>
+      | algAct hm hg hs =>
           intro z hpt
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq; exact Or.inl hq
@@ -1144,7 +1145,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
   | vAlgPass =>
       intro F_in aF hfrag
       cases hfrag with
-      | algPass hg hs =>
+      | algPass hm hg hs =>
           intro z hpt
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq; exact Or.inl hq
@@ -1157,7 +1158,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           · intro hdep; exact hdep
           · intro hzero; exact hzero
 
-  | tAbsurd _ _ =>
+  | tAbsurd _ _ _ =>
       intro F_in aF hfrag
       cases hfrag
   | tBorrowLocal _ _ _ _ _ =>
@@ -2504,8 +2505,8 @@ theorem supportedFrag_get_supportedTy {tv : Nat} {Δ : TyEnv tv} {s : TermSort} 
   | pair h1 h2 ih1 ih2 => exact ih1
   | inl h1 hsty ih => exact ih
   | inr h1 hsty ih => exact ih
-  | algPass hctx hsty => exact fun y => (hctx y).1
-  | algAct hctx hsty => exact fun y => (hctx y).1
+  | algPass hm hctx hsty => exact fun y => (hctx y).1
+  | algAct hm hctx hsty => exact fun y => (hctx y).1
   | val h1 ih => exact ih
   | letIn h1 hsty hq h2 hstr ih1 ih2 => exact ih1
   | split h1 s1 s2 q1 q2 h2 ih1 ih2 => exact ih1

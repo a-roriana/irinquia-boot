@@ -486,7 +486,7 @@ theorem xFrag_replace : BridgeFrag xG5 (.replace (.var 2) (.var 0)) (.unit : Ty 
     (by decide)
 
 /-- The `b`-let: `unroll (roll c) (w => w)`. -/
-theorem xFrag_b : BridgeFrag xG4 (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+theorem xFrag_b : BridgeFrag xG4 (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
     (.replace (.var 2) (.var 0))) (.unit : Ty 0 4) :=
   BridgeFrag.letIn (a := (.unit : Ty 0 4)) (bBody := (.unit : Ty 0 5)) (b := (.unit : Ty 0 4))
     (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide)
@@ -502,7 +502,7 @@ theorem xFrag_b : BridgeFrag xG4 (.letIn (.unroll (.roll (.var 0)) (.val (.unit 
 /-- The `c`-let: `f #()`. -/
 theorem xFrag_c : BridgeFrag xG3
     (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-      (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+      (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
         (.replace (.var 2) (.var 0)))) (.unit : Ty 0 3) :=
   BridgeFrag.letIn (a := (.unit : Ty 0 3)) (bBody := (.unit : Ty 0 4)) (b := (.unit : Ty 0 3))
     (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide)
@@ -517,7 +517,7 @@ theorem xFrag_c : BridgeFrag xG3
 theorem xFrag_x : BridgeFrag xG2
     (.letIn (.refNew .topReg (.unit : Val 0 2 2))
       (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-        (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+        (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
           (.replace (.var 2) (.var 0))))) (.unit : Ty 0 2) :=
   BridgeFrag.letIn (a := xRefT) (bBody := (.unit : Ty 0 3)) (b := (.unit : Ty 0 2))
     (m := Modality.any) ⟨by decide, fun σ => rfl⟩ (by decide)
@@ -679,11 +679,11 @@ theorem xProg_typable :
       Typing.vVar (x := 0) (m' := Modality.any) rfl rfl
     exact Typing.tReplace (a := (.unit : Ty 0 5)) Kinding.unit h1 h2
   -- the `unroll (roll w) (λw. #())` premise of `E`
-  have hU : Typing wEnv gE (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+  have hU : Typing wEnv gE (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
       (.unit : Ty 0 4) gE := by
     have hVar : Typing wEnv gE (.var 0) ((.unit : Ty 1 4).instTV (.mu (.unit : Ty 1 4))) gE :=
       Typing.vVar (x := 0) (m' := Modality.any) rfl rfl
-    have hRoll : Typing wEnv gE (.roll (.var 0)) (.mu (.unit : Ty 1 4)) gE := Typing.vRoll hVar
+    have hRoll : Typing wEnv gE (.roll (.unit : Ty 1 4) (.var 0)) (.mu (.unit : Ty 1 4)) gE := Typing.vRoll hVar
     have hBody : Typing wEnv
         (Ctx.extend ⟨(.unit : Ty 1 4).instTV (.mu (.unit : Ty 1 4)), Modality.any, []⟩ gE)
         (.val (.unit : Val 0 4 5)) (.unit : Ty 0 4)
@@ -693,7 +693,7 @@ theorem xProg_typable :
     exact Typing.tUnroll (body := (.unit : Ty 1 4)) hRoll hBody rfl
   -- `E` (the innermost `let`)
   have hE : Typing wEnv gE
-      (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+      (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
         (.replace (.var 2) (.var 0))) (.unit : Ty 0 4)
       (Ctx.extend ⟨(.unit : Ty 0 4), Modality.any, []⟩ gD2) :=
     Typing.tLet (a := (.unit : Ty 0 4)) (bBody := (.unit : Ty 0 5)) (b := (.unit : Ty 0 4))
@@ -708,7 +708,7 @@ theorem xProg_typable :
   -- `D`
   have hD : Typing wEnv gDin
       (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-        (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+        (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
           (.replace (.var 2) (.var 0)))) (.unit : Ty 0 3)
       (Ctx.extend ⟨(.ref .topReg Modality.aff (.unit : Ty 0 3)), Modality.zero, []⟩ gC2) :=
     Typing.tLet (a := (.unit : Ty 0 3)) (bBody := (.unit : Ty 0 4)) (b := (.unit : Ty 0 3))
@@ -721,7 +721,7 @@ theorem xProg_typable :
   have hC : Typing wEnv gCin
       (.letIn (.refNew .topReg (.unit : Val 0 2 2))
         (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-          (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+          (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
             (.replace (.var 2) (.var 0))))) (.unit : Ty 0 2)
       (Ctx.extend ⟨(.contP (.local 0) Modality.aff 0 wProto.q0.val), Modality.aff, []⟩ gB2) :=
     Typing.tLet (a := (.ref .topReg Modality.aff (.unit : Ty 0 2))) (bBody := (.unit : Ty 0 3))
@@ -732,7 +732,7 @@ theorem xProg_typable :
       (.withAlgAct .topReg (.algAct .topReg Modality.aff 0 (.unit : Ty 0 1) 0)
         (.letIn (.refNew .topReg (.unit : Val 0 2 2))
           (.letIn (.app (.var 2) (.unit : Val 0 3 3))
-            (.letIn (.unroll (.roll (.var 0)) (.val (.unit : Val 0 4 5)))
+            (.letIn (.unroll (.roll (.unit : Ty 1 4) (.var 0)) (.val (.unit : Val 0 4 5)))
               (.replace (.var 2) (.var 0)))))) (.unit : Ty 0 1)
       (Ctx.extend ⟨(.arrow .topReg Modality.any (.unit : Ty 0 1) (.unit : Ty 0 1)),
         Modality.any, []⟩ gX) :=

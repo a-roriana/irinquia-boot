@@ -3241,3 +3241,283 @@ fn selfhost_project_manifest_plans_and_executes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// This repository's own manifest, `lang/build.irq`, and the exact command
+/// sequence `lib.mkIrqApp` runs from `flake.nix`.
+///
+/// * stage 2 compiles `build.irq` and `--plan` prints the byte-stable plan
+///   twice without creating a single artefact in the repository;
+/// * stage 0 compiles the same manifest and plans identically: one manifest,
+///   two drivers;
+/// * the `mkIrqApp` *manifest* branch — a sibling project's `build.irq` is
+///   compiled with `irq --build`, the builder is run with `IRQ` /
+///   `IRQ_STD_DIR` / `IRQ_RUNTIME_DIR`, and `target/bin/<name>` is installed
+///   as `$out/bin/<name>`;
+/// * the `mkIrqApp` *single-file* branch — `irq <main> --build -o app` really
+///   links.  Without `--build` the self-hosted driver falls back to the
+///   parse mode and writes nothing to `-o`, which is the `mkIrqApp` bug this
+///   test pins down.
+#[test]
+fn lang_build_manifest_and_mk_irq_app_sequence() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("mk-irq-app");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let std_dir = root.join("std");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    // Stage 0 (`irq`) -> stage 1 -> stage 2, the way `packages.stage2` is
+    // built: `IRQ_RUNTIME_DIR` below is `<dir>`, which holds `irq_runtime.o`.
+    let entry = root.join("selfhost/main.irq");
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    let bootstrap = Command::new(&stage1)
+        .arg(&entry)
+        .arg("--build")
+        .arg("-o")
+        .arg(&stage2)
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .env("IRQ_LD_EXTRA", &ld_extra)
+        .output()
+        .expect("stage1 --build stage2");
+    assert!(
+        bootstrap.status.success(),
+        "stage1 could not build stage2: {}",
+        String::from_utf8_lossy(&bootstrap.stderr)
+    );
+
+    // The plan of `lang/build.irq`, asserted verbatim: the manifest is the
+    // documentation of what this repository builds.
+    let expected_plan = r#"(project "irinquia" "0.1.0")
+(c-obj "runtime" "runtime/irq_runtime.c" "" "target/obj/runtime.o")
+(c-obj "llvm-shim" "runtime/irq_llvm.c" "$(llvm-config --cflags)" "target/obj/llvm-shim.o")
+(lib "std" "std" "std" "")
+(exe "selfhost" "selfhost/main.irq" "" "" "target/obj/llvm-shim.o" "$(llvm-config --ldflags --libs --system-libs)")
+(step "plan")
+(step "default")
+"#;
+
+    let plan_of = |program: &Path| {
+        let out = Command::new(program)
+            .current_dir(&root)
+            .arg("--plan")
+            .output()
+            .expect("run the manifest --plan");
+        assert!(
+            out.status.success(),
+            "{} --plan failed: {}",
+            program.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // `target/obj` and `target/bin` belong to the manifest's exec mode; the
+    // repository's `target/` is cargo's, so only those two may never appear.
+    let artefacts = || {
+        (
+            root.join("target/obj").exists(),
+            root.join("target/bin").exists(),
+        )
+    };
+    let before = artefacts();
+
+    // (A) stage 2 compiles `build.irq` from the repository root and plans.
+    let manifest2 = dir.join("manifest-stage2");
+    let built = Command::new(&stage2)
+        .current_dir(&root)
+        .arg("build.irq")
+        .arg("--build")
+        .arg("-o")
+        .arg(&manifest2)
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .output()
+        .expect("stage2 compiles lang/build.irq");
+    assert!(
+        built.status.success(),
+        "stage2 rejected lang/build.irq: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let plan2 = plan_of(&manifest2);
+    assert_eq!(plan2, expected_plan, "unexpected stage 2 plan");
+    assert_eq!(plan_of(&manifest2), plan2, "--plan is not deterministic");
+
+    // (B) stage 0 compiles the very same manifest and agrees byte for byte.
+    let manifest0 = dir.join("manifest-stage0");
+    compile_file(&root.join("build.irq"), &manifest0, Options::default())
+        .unwrap_or_else(|err| panic!("stage0 failed on lang/build.irq: {err}"));
+    assert_eq!(
+        plan_of(&manifest0),
+        plan2,
+        "stage 0 and stage 2 disagree on the plan"
+    );
+
+    assert_eq!(
+        artefacts(),
+        before,
+        "--plan created build artefacts in the repository"
+    );
+
+    // (C) `mkIrqApp`'s manifest branch, on a sibling project with its own
+    // `build.irq`: compile the manifest, run the builder with the packaged
+    // compiler's environment, install `target/bin/<name>`.
+    let project = dir.join("app");
+    let src = project.join("src");
+    fs::create_dir_all(&src).expect("create app tree");
+    fs::write(
+        project.join("build.irq"),
+        r#";;; one `(project ...)` manifest for a sibling application.
+(import std/build)
+
+(project "tool" #:version "0.1.0"
+  (c-obj geo #:src "geo.c")
+  (exe tool #:root "src/tool.irq" #:objects (geo))
+  (step "done" (println "tool step ok")))
+"#,
+    )
+    .expect("write the manifest");
+    fs::write(
+        project.join("geo.c"),
+        "long geo_answer(long n) { return n + 40; }\n",
+    )
+    .expect("write geo.c");
+    fs::write(
+        src.join("tool.irq"),
+        r#"(extern #:abi C
+  [(geo_answer [n Int]) Int])
+
+(define [(main) Int]
+  (begin
+    (println (int->str (manual-proof "geo_answer only reads its argument"
+                          (geo_answer 2))))
+    (exit 0)))
+"#,
+    )
+    .expect("write tool.irq");
+
+    // buildPhase: `irq <manifest> --build -o manifest-builder`.
+    let builder = project.join("manifest-builder");
+    let compiled = Command::new(&stage2)
+        .current_dir(&project)
+        .arg("build.irq")
+        .arg("--build")
+        .arg("-o")
+        .arg(&builder)
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .output()
+        .expect("compile the sibling manifest");
+    assert!(
+        compiled.status.success(),
+        "mkIrqApp's manifest compile failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+
+    // buildPhase: `IRQ` / `IRQ_STD_DIR` / `IRQ_RUNTIME_DIR` naming the
+    // packaged compiler, exactly as `flake.nix` exports them.
+    let exec = Command::new(&builder)
+        .current_dir(&project)
+        .env("IRQ", &stage2)
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_DIR", &dir)
+        .output()
+        .expect("run the sibling manifest");
+    assert!(
+        exec.status.success(),
+        "mkIrqApp's manifest run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&exec.stdout),
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    let exec_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&exec.stdout),
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    assert!(
+        exec_log.contains("tool step ok"),
+        "the manifest's step did not run:\n{exec_log}"
+    );
+
+    // installPhase: `cp target/bin/<name> $out/bin/<name>`.
+    let built_bin = project.join("target/bin/tool");
+    assert!(built_bin.is_file(), "missing target/bin/tool");
+    let out = dir.join("out");
+    fs::create_dir_all(out.join("bin")).expect("create $out/bin");
+    fs::copy(&built_bin, out.join("bin/tool")).expect("install target/bin/tool");
+    let run = Command::new(out.join("bin/tool"))
+        .output()
+        .expect("run the installed binary");
+    assert_eq!(run.status.code(), Some(0), "tool exited {:?}", run.status.code());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+
+    // (D) `mkIrqApp`'s single-file branch: `irq <main> --build -o app` links,
+    // and the same command line *without* `--build` is a parse run that
+    // creates no `app` at all (so `mkIrqApp`'s install would have failed).
+    let single = dir.join("single");
+    fs::create_dir_all(&single).expect("create single-file project");
+    fs::write(
+        single.join("main.irq"),
+        r#"(define [(main) Int]
+  (begin
+    (println "single file ok")
+    (exit 0)))
+"#,
+    )
+    .expect("write main.irq");
+
+    let app = single.join("app");
+    let linked = Command::new(&stage2)
+        .current_dir(&single)
+        .arg("main.irq")
+        .arg("--build")
+        .arg("-o")
+        .arg(&app)
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .output()
+        .expect("mkIrqApp's single-file build");
+    assert!(
+        linked.status.success(),
+        "irq <main> --build -o app failed: {}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    assert!(app.is_file(), "--build did not produce the executable");
+    let run = Command::new(&app).output().expect("run the single-file app");
+    assert_eq!(run.status.code(), Some(0), "app exited {:?}", run.status.code());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "single file ok\n");
+
+    // Without `--build` the self-hosted driver only parses: it exits 0,
+    // prints the arena, and never writes the `-o` path.
+    let parsed = single.join("parsed");
+    let parse = Command::new(&stage2)
+        .current_dir(&single)
+        .arg("main.irq")
+        .arg("-o")
+        .arg(&parsed)
+        .env("IRQ_STD_DIR", &std_dir)
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .output()
+        .expect("mkIrqApp's build without --build");
+    assert!(
+        parse.status.success(),
+        "the parse-only fallback failed: {}",
+        String::from_utf8_lossy(&parse.stderr)
+    );
+    assert!(
+        !parsed.exists(),
+        "without `--build` the driver wrote {parsed:?} instead of only parsing"
+    );
+    assert!(
+        !String::from_utf8_lossy(&parse.stdout).is_empty(),
+        "without `--build` the driver printed nothing (it only parses)"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

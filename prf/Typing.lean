@@ -29,13 +29,13 @@ inductive Typing : {tv : Nat} → (Δ : TyEnv tv) →
       {v : Val tv d n} {a b : Ty tv d} :
       Typing Δ Γ_in v a Γ_out →
       Kinding Δ b .type →
-      Typing Δ Γ_in (.inl v) (.sum a b) Γ_out
+      Typing Δ Γ_in (.inl v b) (.sum a b) Γ_out
 
   | vInr {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in Γ_out : Ctx tv d n}
       {v : Val tv d n} {a b : Ty tv d} :
       Typing Δ Γ_in v b Γ_out →
       Kinding Δ a .type →
-      Typing Δ Γ_in (.inr v) (.sum a b) Γ_out
+      Typing Δ Γ_in (.inr a v) (.sum a b) Γ_out
 
   | vLam {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in Γ_bodyIn Γ_bodyOut Γ_out : Ctx tv d n}
       {r : Reg d} {m : Modality} {a b : Ty tv d} {e : Expr tv d (n + 1)} {m_arg_out : Modality} :
@@ -103,7 +103,8 @@ inductive Typing : {tv : Nat} → (Δ : TyEnv tv) →
       {v : Val tv d n} {a : Ty tv d} :
       Typing Δ Γ_in v .bot Γ_mid →
       CtxSameShape Γ_mid Γ_out →
-      Typing Δ Γ_in (.absurd v) a Γ_out
+      (∀ z : Fin n, Upper.le (Γ_out.get z).mod.upper (Γ_mid.get z).mod.upper = true) →
+      Typing Δ Γ_in (.absurd a v) a Γ_out
 
   | tBorrowLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in : Ctx tv d n} {Γ_mid : Ctx tv (d + 1) n}
       {x : Fin n} {bk : BorrowKind} {e : Expr tv (d + 1) (n + 1)}
@@ -248,7 +249,7 @@ inductive Typing : {tv : Nat} → (Δ : TyEnv tv) →
   | vRoll {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in Γ_out : Ctx tv d n}
       {v : Val tv d n} {body : Ty (tv + 1) d} :
       Typing Δ Γ_in v (body.instTV (.mu body)) Γ_out →
-      Typing Δ Γ_in (.roll v) (.mu body) Γ_out
+      Typing Δ Γ_in (.roll body v) (.mu body) Γ_out
 
   /-- **Isomorphic recursion elimination (`t-unroll`).** -/
   | tUnroll {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ0 Γ1 Γ2 : Ctx tv d n}

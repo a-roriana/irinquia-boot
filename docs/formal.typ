@@ -67,7 +67,7 @@ $
 
 2. *Multiplicative Action / Scaling* ($m_1 dot m_2$ and $u dot_U u'$):
    $ (l_1, u_1) dot (l_2, u_2) := (l_1 dot_L l_2, u_1 dot_U u_2) $
-   where $l_1 dot_L l_2 = l_1$ iff $l_1 = l_1$ and $l_2 = l_1$, otherwise $l_0$; and $dot_U$ forms an associative, $+_U$-distributive semiring multiplication with identity $u_1$ and annihilator $u_0$:
+   where $l dot_L l' = l_1$ iff $l = l_1$ and $l' = l_1$, otherwise $l_0$; and $dot_U$ forms an associative, $+_U$-distributive semiring multiplication with identity $u_1$ and annihilator $u_0$:
    $
    u_0 dot_U u' = u' dot_U u_0 = u_0, quad u_1 dot_U u' = u' dot_U u_1 = u', quad u_omega dot_U u_omega = u_omega
    $
@@ -162,8 +162,10 @@ $
 "tyMod"(forall a. thin A) &= "tyMod"(forall (m_1 sqsubseteq m_2). thin A) = "tyMod"(forall (alpha <= Sigma). thin A) = "tyMod"(mu a. thin A) = "tyMod"(A) \
 "tyMod"(A ->_r^m B) &= "tyMod"(forall_r^m (rho <=_F "bound"). thin A) = m \
 "tyMod"("algPass"_r^m (Sigma, "id")) &= "tyMod"("algAct"_r^m (G, B_"ret", "id")) = m \
+"tyMod"("dyn"(Sigma, B_"ret")) &= "Lin" \
 "tyMod"("ref"_r^m thin A) &= "tyMod"("cont"_r^m (G, q_P)) = "tyMod"("cont"_r^m (G, q_D, B_"ret")) = m
 $
+(where `mu` and `forall` extend $Delta$ with default intrinsic bound $"Lin"$ when unconstrained.)
 Surface function pointers `(fn ...)` ($r = "topReg"$, $m = "Any"$, empty captures) and elaborated closures/built-in `Fn` signatures lower uniformly into Core arrows $A ->_r^m B$ and passive nominal algebras `"algPass"_r^m` (keeping Core calculus free of `Fn`-specific primitives). Nominal `define-type #:mod m` declarations may restrict `tyMod` ($m sqsubseteq "tyMod"_"struct"$ on transparent ADTs, or override `tyMod` directly on `#:opaque` ADTs inside `manual-proof` boundaries such as `Vec` or `Uninit`).
 
 == Inductive Type Strengthening ($"StrengthenTy"$)
@@ -177,7 +179,7 @@ frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"(A + B, A' 
 frac("StrengthenTy"(A, A'), "StrengthenTy"(mu a. thin A, mu a. thin A')) quad
 frac("StrengthenTy"(A, A'), "StrengthenTy"(forall a. thin A, forall a. thin A')) \
 frac("StrengthenTy"(A, A') quad "StrengthenTy"(B, B'), "StrengthenTy"(A ->_(r+1)^m B, A' ->_r^m B')) quad
-frac("StrengthenTy"(A, A') quad "shift"_F("b", "b'"), "StrengthenTy"(forall_(r+1)^m (rho <=_F "b"). thin A, forall_r^m (rho <=_F "b'"). thin A')) \
+frac("StrengthenTy"(A, A') quad "StrengthenReg"("b", "b'"), "StrengthenTy"(forall_(r+1)^m (rho <=_F "b"). thin A, forall_r^m (rho <=_F "b'"). thin A')) \
 "StrengthenTy"("algPass"_(r+1)^m (Sigma, "id"), "algPass"_r^m (Sigma, "id")) quad
 frac("StrengthenTy"(B, B'), "StrengthenTy"("algAct"_(r+1)^m (G, B, "id"), "algAct"_r^m (G, B', "id"))) \
 frac("StrengthenTy"(A, A'), "StrengthenTy"("ref"_(r+1)^m thin A, "ref"_r^m thin A')) quad
@@ -185,7 +187,7 @@ frac("StrengthenTy"(A, A'), "StrengthenTy"("ref"_(r+1)^m thin A, "ref"_r^m thin 
 frac("StrengthenTy"(B, B'), "StrengthenTy"("cont"_(r+1)^m (G, q_D, B), "cont"_r^m (G, q_D, B')))
 $
 
-We write $"WfAt"(r, A)$ when $A$ passes $r$ consecutive applications of $"StrengthenTy"$, and $"shift"_R(-)$ for the $+1$ region-index lifting.
+We write $"WfAt"(r, A)$ when every region $r'$ occurring in $A$ satisfies $r <=_F r'$ (for $r in NN$, equivalently $A$ passes $r$ consecutive applications of $"StrengthenTy"$; for $r = "topReg"$, every region in $A$ is $"topReg"$), and $"shift"_R(-)$ for the $+1$ region-index lifting.
 
 == ANF Terms (`Val` and `Expr`)
 
@@ -257,7 +259,7 @@ A length-indexed value context $Gamma$ maps each variable $x$ to a `CtxEntry` $(
    `"shift"_R(Gamma)` lifts every binding's type and every loan region $(r, "bk") |-> (r + 1, "bk")$ across $d |-> d + 1$. On exit from region `0` ($d + 1 |-> d$), `"popLocal"(Gamma)` strengthens each binding type, preserves its remaining modality $m$, and pops depth-0 loans while shifting outer loans $r + 1 |-> r$ via `"filterMap" "Loan.strengthen"`.
 4. *Explicit Region Cutting (`CutEnv(k, Gamma)` / `Ctx.cut`)*:
    Pointwise on each binding $z : (A_z, m_z, L_z) in Gamma$:
-   - If $"survivesCut"(k, A_z)$ (equivalently $"WfAt"(k + 1, A_z)$): keep $z : (A_z, m_z, \{l in L_z mid "survivesCut"(k, l)\})$, stripping released loans at depth $<= k$ while retaining outer loans $> k$.
+   - If $"survivesCut"(k, A_z)$ (every local region in $A_z$ has depth $> k$): keep $z : (A_z, m_z, \{l in L_z mid "survivesCut"(k, l)\})$, stripping released loans at depth $<= k$ while retaining outer loans $> k$.
    - Otherwise ($A_z$ mentions any reference, continuation, or closure of depth $<= k$): set $z : (A_z, (m_z."lower", u_0), emptyset)$, disabling all aliases, sub-borrows, and closures tied to region $<= k$ while preserving any unsatisfied $l_1$ obligation.
 5. *Context Shape Agreement (`CtxSameShape`) and Leftover Subsumption (`CtxLe`, $<=_"ctx"$)*:
    - $"CtxSameShape"(Gamma_1, Gamma_2)$ holds iff $Gamma_1$ and $Gamma_2$ have identical types and active loan lists at every index $x$.
@@ -359,7 +361,7 @@ Typing is a unified input-output judgment indexed by term sort $s in \{v, e\}$ (
       $Delta; Gamma_"in" tack.r v thin [B] : A[a := B] tack.l Gamma_"out"$,
       label: "t-tapp")
 
-#rule($Delta; Gamma_"in" tack.r_v v : forall (m_1 sqsubseteq m_2). thin A tack.l Gamma_"out" quad Delta tack.rr m_1 sqsubseteq m_2$,
+#rule($Delta; Gamma_"in" tack.r_v v : forall (m_1 sqsubseteq m_2). thin A tack.l Gamma_"out" quad Delta tack.rr m sqsubseteq m_2$,
       $Delta; Gamma_"in" tack.r v thin [m] : A[m_1 := m] tack.l Gamma_"out"$,
       label: "t-mapp")
 
@@ -393,11 +395,11 @@ In `"t-case"`, both branches unify at a common leftover context $Gamma_"out"$ (u
 
 In `"t-fix"`, requiring $v : A ->_r^"Any" A$ automatically subjects the recursive body to `"Any"` capture checking in `"v-lam"` (`ClosureCtx`), keeping capture checking uniform when `fix` encodes `named let` / `letrec` join blocks (enforced non-first-class and tail-call only at elaboration time), while any iteration-local `borrow_0` is popped via `"popLocal"` inside the body.
 
-#rule($Delta; Gamma_"in" tack.r_v v : bot tack.l Gamma_"mid" quad "CtxSameShape"(Gamma_"mid", Gamma_"out")$,
+#rule($Delta; Gamma_"in" tack.r_v v : bot tack.l Gamma_"mid" quad "CtxSameShape"(Gamma_"mid", Gamma_"out") quad forall z. thin "upper"(Gamma_"out"(z)."mod") <=_U "upper"(Gamma_"mid"(z)."mod")$,
       $Delta; Gamma_"in" tack.r "absurd" thin v : A tack.l Gamma_"out"$,
       label: "t-absurd")
 
-`"t-absurd"` allows any output context $Gamma_"out"$ with the same types and active loan structure as $Gamma_"mid"$, vacuously discharging pending linear obligations along unreachable paths.
+`"t-absurd"` allows any output context $Gamma_"out"$ matching $Gamma_"mid"$'s types and active loan structure without raising any variable's upper permission bound (discharging pending linear obligations along unreachable paths while never resurrecting erased $u_0$ bindings).
 
 === Borrowing, Explicit Region Cutting (`end-reg`), and Store Operations
 
@@ -484,11 +486,12 @@ Type erasure $| - |$ strips modalities, regions, bounded quantifiers, `"reborrow
 == Machine State & Key Transitions
 
 Configurations are tuples $chevron.l e, F, S_"store", D chevron.r$:
-- Frame stack $F$: `LetF(i, x, e_2) :: F`, `BorF(i, p, e) :: F`, `Prompt(p, G, q_P, H) :: F`, plus evaluation frames `AppF(v_2)` / `CaseF(...)` if sub-expressions evaluate to values.
+- Frame stack $F$: `LetF(x, e_2) :: F`, `LetMark(i) :: F`, `BorF(i, p, e) :: F`, `Prompt(p, G, q_P, H) :: F`, plus evaluation frames `AppF(v_2)` / `CaseF(...)` if sub-expressions evaluate to values.
 - Region store $S_"store"$ maps region IDs $i in NN$ to `Active(cells)` / `Freed` and continuation cells `cLin(used?, slice, dropCln)`.
 
 $
-chevron.l "let" thin x = v "in" e_2, F, S, D chevron.r &arrow.r chevron.l e_2[x := v], "LetMark"(i_"fresh") :: F, S[i_"fresh" |-> "Active"(emptyset)], D chevron.r \
+chevron.l "let" thin x = e_1 "in" e_2, F, S, D chevron.r &arrow.r chevron.l e_1, "LetF"(x, e_2) :: F, S, D chevron.r \
+chevron.l v, "LetF"(x, e_2) :: F, S, D chevron.r &arrow.r chevron.l e_2[x := v], "LetMark"(i_"fresh") :: F, S[i_"fresh" |-> "Active"(emptyset)], D chevron.r \
 chevron.l v, "LetMark"(i) :: F, S, D chevron.r &arrow.r cases(
   "trap"("leaked") & "if live linear cell remains in" i,
   chevron.l v, F, S[i |-> "Freed"], D chevron.r & "otherwise"

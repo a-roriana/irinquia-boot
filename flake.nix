@@ -215,7 +215,11 @@
       packages = forAllSystems (pkgs: {
         irq = mkIrq pkgs;
         stage2 = mkStage2 pkgs;
-        default = self.packages.${pkgs.stdenv.hostPlatform.system}.irq;
+        # The default is the self-hosted compiler, not the Stage-0 Rust
+        # driver: consumers get `std/` and the prebuilt runtime objects
+        # bundled, so nothing about a Stage-0 build leaks into their tree.
+        # `packages.irq` stays available for bootstrapping.
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.stage2;
       });
 
       # Helpers for sibling repositories in the workspace:
@@ -226,33 +230,75 @@
       #     src = ./.;
       #   };
       #
-      # `mkIrqApp` compiles `<src>/main.irq` with the packaged self-hosted
-      # compiler (which carries `std/` and the runtime objects), and installs
-      # the resulting binary plus the sources it needs.
-      lib = forAllSystems (pkgs: {
-        inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) irq stage2;
+      # `mkIrqApp` builds with the packaged self-hosted compiler (which
+      # carries `std/` and the runtime objects), in one of two modes:
+      #
+      # * *manifest* — when `manifest` is given, or `<src>/build.irq` exists,
+      #   that `(project ...)` manifest is compiled with `irq --build`, then
+      #   run with `IRQ` / `IRQ_STD_DIR` / `IRQ_RUNTIME_DIR` pointing at the
+      #   packaged compiler; `output` (default `target/bin/<name>`) is
+      #   installed as `$out/bin/<name>`;
+      # * *single file* — otherwise `main` (default `main.irq`) is compiled
+      #   with `irq <main> --build -o app` and installed.  `--build` is not
+      #   optional: without it the self-hosted driver runs the *parse* mode,
+      #   prints the arena and never writes `app` at all (stage 0 accepts
+      #   `--build` as a no-op, so one command line fits both drivers).
+      lib = forAllSystems (pkgs: let
+        system = pkgs.stdenv.hostPlatform.system;
+        inherit (self.packages.${system}) irq stage2;
+      in {
+        inherit irq stage2;
 
         mkIrqApp = {
           name,
           src,
           main ? "main.irq",
+          # An explicit manifest path; `null` looks for `<src>/build.irq`.
+          manifest ? null,
+          # Where the built binary lives; `null` is `target/bin/<name>`.
+          output ? null,
           extraFlags ? [ ],
           ...
         }:
-          pkgs.stdenv.mkDerivation {
+          let
+            manifestFile =
+              if manifest != null
+              then manifest
+              else if builtins.pathExists "${src}/build.irq"
+              then "build.irq"
+              else null;
+            artifact =
+              if output != null
+              then output
+              else "target/bin/${name}";
+          in pkgs.stdenv.mkDerivation {
             inherit name src;
-            nativeBuildInputs = [
-              self.packages.${pkgs.stdenv.hostPlatform.system}.stage2
-            ];
+            # `stage2` is the compiler; `llvm.dev` puts `llvm-config` on
+            # `PATH` for the `$(llvm-config ...)` a manifest may carry in
+            # `#:cflags` / `#:link-flags` (the same prefix `llvm-sys` builds
+            # against).
+            nativeBuildInputs = [ stage2 pkgs.llvmPackages_21.llvm.dev ];
             buildPhase = ''
               runHook preBuild
-              irq ${pkgs.lib.escapeShellArg main} -o app ${pkgs.lib.escapeShellArgs extraFlags}
+              # The packaged compiler, wired the way `packages.stage2`'s
+              # `irq` wrapper wires it: `std:` imports resolve through
+              # `IRQ_STD_DIR`, `--build` finds `irq_runtime.o` through
+              # `IRQ_RUNTIME_DIR`, and the manifest's own driver runs `$IRQ`.
+              export IRQ="${stage2}/bin/irq"
+              export IRQ_STD_DIR="${stage2}/share/irq/std"
+              export IRQ_RUNTIME_DIR="${stage2}/share/irq"
+              ${if manifestFile != null then ''
+                irq ${pkgs.lib.escapeShellArg manifestFile} --build -o manifest-builder ${pkgs.lib.escapeShellArgs extraFlags}
+                ./manifest-builder
+              '' else ''
+                irq ${pkgs.lib.escapeShellArg main} --build -o app ${pkgs.lib.escapeShellArgs extraFlags}
+              ''}
               runHook postBuild
             '';
             installPhase = ''
               runHook preInstall
               mkdir -p $out/bin
-              cp app $out/bin/${name}
+              cp ${if manifestFile != null then pkgs.lib.escapeShellArg artifact else "app"} $out/bin/${name}
               runHook postInstall
             '';
             meta = {

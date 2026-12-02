@@ -30,6 +30,7 @@ roots = [
   "Proofs.Protocol",
   "Proofs.Metatheory",
   "Proofs.TypingMeta",
+  "Proofs.TypingMorph",
   # Layer 1 — dynamic CEK machine and its safety
   "Semantics",
   "Proofs.Runtime",
@@ -49,6 +50,7 @@ roots = [
   "BridgeSpec",
   "Proofs.Bridge",
   "Proofs.FaithfulBridge",
+  "Proofs.EraseTyping",
   # Witnesses and the theorem catalogue
   "WitnessSpec",
   "Proofs.Witnesses",

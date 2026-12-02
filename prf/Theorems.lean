@@ -18,6 +18,7 @@ import Proofs.Usage
 import Proofs.Protocol
 import Proofs.Metatheory
 import Proofs.TypingMeta
+import Proofs.TypingMorph
 import Proofs.CellsMono
 import Proofs.LevelUsage
 import Proofs.LinAccounting
@@ -30,6 +31,7 @@ import Proofs.MainSoundness
 import Proofs.ProtocolSim
 import Proofs.Bridge
 import Proofs.FaithfulBridge
+import Proofs.EraseTyping
 import Proofs.Witnesses
 
 /-!
