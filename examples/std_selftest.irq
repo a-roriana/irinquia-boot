@@ -51,7 +51,7 @@
     (println (int-show (ord-tag (int-compare 4 3))))
     (println (str-show "irinquia"))
     (println (int-show (ord-tag (str-compare "abc" "abd"))))
-    (let (([sorted (Vec Int)] (vec-new)))
+    (let ((sorted #:of (Vec Int) (vec-new)))
       (begin
         (vec-push! sorted 10)
         (vec-push! sorted 20)
@@ -59,7 +59,7 @@
         (vec-push! sorted 40)
         (println (int-show (ord-bsearch sorted 30)))
         (println (int-show (ord-bsearch sorted 25)))))
-    (let (([raw (Vec Int)] (vec-new)))
+    (let ((raw #:of (Vec Int) (vec-new)))
       (begin
         (vec-push! raw 5)
         (vec-push! raw 1)
@@ -67,18 +67,18 @@
         (vec-push! raw 2)
         (vec-push! raw 3)
         (ord-insertion-sort raw)
-        (let (([a Int] (vec-at raw 0))
-              ([b Int] (vec-at raw 1))
-              ([c Int] (vec-at raw 2))
-              ([d Int] (vec-at raw 3))
-              ([e Int] (vec-at raw 4)))
+        (let ((a #:of Int (vec-at raw 0))
+              (b #:of Int (vec-at raw 1))
+              (c #:of Int (vec-at raw 2))
+              (d #:of Int (vec-at raw 3))
+              (e #:of Int (vec-at raw 4)))
           (println (str-concat (int-show a)
                     (str-concat (int-show b)
                       (str-concat (int-show c)
                         (str-concat (int-show d) (int-show e)))))))))
 
     ;; std/list: persistent list
-    (let (([xs (List Int)] (list-cons 1 (list-cons 2 (list-cons 3 (list-new))))))
+    (let ((xs #:of (List Int) (list-cons 1 (list-cons 2 (list-cons 3 (list-new))))))
       (begin
         (println (int-show (list-len xs)))
         (println (int-show (list-foldl xs 0 add)))
@@ -99,7 +99,7 @@
     (println (int-show (bs-scan-digits "abc12345x" 3)))
 
     ;; std/vec: bounds-checked reads and the lease/transit! lens write
-    (let (([v IntVec] (intvec-new)))
+    (let ((v #:of IntVec (intvec-new)))
       (begin
         (intvec-push! v 10)
         (intvec-push! v 20)
@@ -113,11 +113,11 @@
 
     ;; std/raw: the manual-proof boundary used directly (alloc / memset / free)
     (manual-proof
-      (let (([p String] (raw-alloc 8)))
+      (let ((p #:of String (raw-alloc 8)))
         (begin
-          (let (([zeroed String] (raw-memset p 0 8)))
+          (let ((zeroed #:of String (raw-memset p 0 8)))
             (Unit))
-          (let (([filled String] (raw-memset p 65 3)))
+          (let ((filled #:of String (raw-memset p 65 3)))
             (Unit))
           (println (str-sub p 0 3))
           (raw-dealloc p))))
@@ -140,20 +140,20 @@
         (println (int-show idx))))
 
     ;; SH-8: the product-field place `(set! (. p f) v)`
-    (let (([c Counter] (Counter 1 2)))
+    (let ((c #:of Counter (Counter 1 2)))
       (begin
         (set! (. c n) 40)
         (println (int-show (+ (. c n) (. c m))))))
 
     ;; SH-8: the reference places.  `(. r * f)` writes through the cell into the
     ;; product it points at, and `(&* r)` rebinds the cell itself.
-    (let (([c Counter] (Counter 1 2)))
+    (let ((c #:of Counter (Counter 1 2)))
       (let ((r (.&! c)))
         (begin
           (set! (. r * n) 50)
           (println (int-show (+ (. c n) (. c m))))
           (set! (&* r) (Counter 7 8))
-          (let (([v Counter] (get r)))
+          (let ((v #:of Counter (get r)))
             (println (int-show (+ (. v n) (. v m))))))))
 
     ;; SH-8: `IntBox` stores real `Int` values through `std:raw`'s pointer

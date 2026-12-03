@@ -42,7 +42,7 @@
 (define [(unit-count [p Prog]) Int] (vec-len (. p p-upaths)))
 
 (define [(unit-base [p Prog] [u Int]) String]
-  (let (([n Int] (if (< u (vec-len (ar-unames (. p arena)))) (vec-at (ar-unames (. p arena)) u) -1)))
+  (let ((n #:of Int (if (< u (vec-len (ar-unames (. p arena)))) (vec-at (ar-unames (. p arena)) u) -1)))
     (if (< n 0) "" (node-text (. p arena) n))))
 
 (define [(unit-name [p Prog] [u Int]) String]
@@ -55,18 +55,18 @@
 
 ;;; The unit a root form was parsed from.
 (define [(root-unit-of [p Prog] [i Int]) Int]
-  (let (([v (Vec Int)] (ar-units (. p arena))))
+  (let ((v #:of (Vec Int) (ar-units (. p arena))))
     (if (< i (vec-len v)) (vec-at v i) 0)))
 
 ;;; The last segment of a module path, split on both separators an `(import ...)`
 ;;; may use: `:` for a canonical path (`geo:base`) and `/` for a source path
 ;;; (`api/base`).
 (define [(last-segment [s String]) String]
-  (let (([n Int] (str-len s)))
-    (let loop (([i Int] (- n 1)))
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int (- n 1)))
       (if (< i 0)
         s
-        (let (([ch Int] (str-at s i)))
+        (let ((ch #:of Int (str-at s i)))
           (if (or (= ch 58) (= ch 47))
             (str-sub s (+ i 1) (- n (+ i 1)))
             (loop (- i 1))))))))
@@ -74,21 +74,30 @@
 ;;; The unit an `(import name)` refers to, by base name or `(module path)` name.
 ;;;
 ;;; Two units may share a base name — a manifest `build.irq` that imports
-;;; `std:build` — so a match that is the importing unit itself is accepted only
-;;; when nothing else matches: `(import std/build)` in `build.irq` must resolve
-;;; to `std/build.irq`, never to the file doing the import.
+;;; `std:build`, or `std/elab/build.irq` next to it — so an *exact* (colon ↔
+;;; slash normalised) name match always wins over a base-name match, and a match
+;;; that is the importing unit itself is accepted only when nothing else
+;;; matches: `(import std/build)` in `build.irq` must resolve to `std/build.irq`,
+;;; never to the file doing the import.
 (define [(unit-find [p Prog] [name String]) Int]
-  (let (([last String] (last-segment name)))
-    (let loop (([u Int] 0) ([self Int] -1))
+  (let ((last #:of String (last-segment name))
+        (colon #:of String (imp-subst name 47 ":"))   ; `a/b` -> `a:b`
+        (slash #:of String (imp-subst name 58 "/")))  ; `a:b` -> `a/b`
+    ;; 1. exact name match (normalised both ways)
+    (let pass1 ((u #:of Int 0) (self #:of Int -1))
       (if (>= u (unit-count p))
-        self
+        ;; 2. base-name match, the importing unit itself as the last resort
+        (let pass2 ((v #:of Int 0) (self2 #:of Int self))
+          (if (>= v (unit-count p))
+            self2
+            (if (or (str= (unit-base p v) last) (str= (unit-name p v) last))
+              (if (= v (cur-unit p)) (pass2 (+ v 1) v) v)
+              (pass2 (+ v 1) self2))))
         (if (or (str= (unit-name p u) name)
-                (str= (unit-base p u) last)
-                (str= (unit-name p u) last))
-          (if (= u (cur-unit p))
-            (loop (+ u 1) u)
-            u)
-          (loop (+ u 1) self))))))
+                (str= (unit-name p u) colon)
+                (str= (unit-name p u) slash))
+          (if (= u (cur-unit p)) (pass1 (+ u 1) u) u)
+          (pass1 (+ u 1) self))))))
 
 ;;; One `(import mod ImportMod*)` clause, as an 8-slot tuple:
 ;;;
@@ -116,7 +125,7 @@
 
 ;;; `(module path ...)`: the unit opts into strict privacy and publishes `path`.
 (define [(register-module [p Prog] [u Int] [form Int]) Int]
-  (let (([path-n Int] (nth-of p (head-of p form) 1)))
+  (let ((path-n #:of Int (nth-of p (head-of p form) 1)))
     (begin
       (vec-set! (. p p-ustricts) u 1)
       (vec-set! (. p p-upaths) u path-n)
@@ -126,24 +135,24 @@
 
 ;;; `#:prefix p`, else the `#:as alias` spelling of the same idea.
 (define [(import-prefix [p Prog] [form Int]) Int]
-  (let (([after Int] (next-of p (head-of p form))))
-    (let (([pfx Int] (flag-value p after -1 "#:prefix")))
+  (let ((after #:of Int (next-of p (head-of p form))))
+    (let ((pfx #:of Int (flag-value p after -1 "#:prefix")))
       (if (>= pfx 0) pfx (flag-value p after -1 "#:as")))))
 
 ;;; The first value of the modifier keywords in `keys` (both spellings are
 ;;; accepted: `#:only`/`#:using` and `#:except`/`#:excluding`).
 (define [(import-list [p Prog] [form Int] [k1 String] [k2 String]) Int]
-  (let (([after Int] (next-of p (head-of p form))))
-    (let (([v Int] (flag-value p after -1 k1)))
+  (let ((after #:of Int (next-of p (head-of p form))))
+    (let ((v #:of Int (flag-value p after -1 k1)))
       (if (>= v 0) v (flag-value p after -1 k2)))))
 
 (define [(register-import [p Prog] [form Int]) Int]
-  (let (([mod-n Int] (nth-of p (head-of p form) 1))
-      ([after Int] (next-of p (head-of p form))))
+  (let ((mod-n #:of Int (nth-of p (head-of p form) 1))
+      (after #:of Int (next-of p (head-of p form))))
     (if (< mod-n 0)
       (begin (diag p form "malformed import") 0)
-      (let (([to Int] (unit-find p (name-of p mod-n)))
-          ([pre Int] (import-prefix p form)))
+      (let ((to #:of Int (unit-find p (name-of p mod-n)))
+          (pre #:of Int (import-prefix p form)))
         (if (< to 0)
           ;; an import of a unit outside this compilation has nothing to check
           0
@@ -159,27 +168,43 @@
 ;;; Learn every unit's `(module ...)` declaration and `(import ...)` clauses
 ;;; before anything is registered.
 (define [(register-units [p Prog]) Int]
-  (let (([a Arena] (. p arena)))
+  (let ((a #:of Arena (. p arena)))
     (begin
-      (let loop (([u Int] 0))
+      (let loop ((u #:of Int 0))
         (if (>= u (vec-len (ar-unames a)))
           0
           (begin
             (vec-push! (. p p-ustricts) 0)
             (vec-push! (. p p-upaths) -1)
             (loop (+ u 1)))))
-      (let loop2 (([i Int] 0))
+      ;; Pass 1: every `(module ...)` declaration first.  An import must be able
+      ;; to resolve a canonical name (`std:elab`) even when the unit that
+      ;; declares it is parsed *later* in the arena — otherwise the base-name
+      ;; fallback would hand the importer the wrong `elab` unit.
+      (let loop-modules ((i #:of Int 0))
         (if (>= i (vec-len (ar-roots a)))
           0
-          (let (([form Int] (vec-at (ar-roots a) i)))
+          (let ((form #:of Int (vec-at (ar-roots a) i)))
+            (begin
+              (if (and (= (is-list? p form) 1)
+                       (str= (name-of p (head-of p form)) "module"))
+                (begin
+                  (cur-unit-set p (root-unit-of p i))
+                  (register-module p (cur-unit p) form))
+                0)
+              (loop-modules (+ i 1))))))
+      ;; Pass 2: the imports, now that every module path is known.
+      (let loop2 ((i #:of Int 0))
+        (if (>= i (vec-len (ar-roots a)))
+          0
+          (let ((form #:of Int (vec-at (ar-roots a) i)))
             (begin
               (cur-unit-set p (root-unit-of p i))
-              (if (= (kind-of p form) KIND-LIST)
-                (let (([op String] (name-of p (head-of p form))))
-                  (cond
-                    ((str= op "module") (register-module p (cur-unit p) form))
-                    ((str= op "import") (register-import p form))
-                    (else 0)))
+              (if (= (is-list? p form) 1)
+                (let ((op #:of String (name-of p (head-of p form))))
+                  (if (str= op "import")
+                    (register-import p form)
+                    0))
                 0)
               (loop2 (+ i 1))))))
       0)))
@@ -196,10 +221,10 @@
 (define [(rename-of [p Prog] [ren Int] [text String]) String]
   (if (< ren 0)
     text
-    (let loop (([item Int] (head-of p ren)))
+    (let loop ((item #:of Int (head-of p ren)))
       (if (< item 0)
         text
-        (if (and (= (kind-of p item) KIND-LIST)
+        (if (and (= (is-list? p item) 1)
                  (str= (name-of p (head-of p item)) text))
           (name-of p (next-of p (head-of p item)))
           (loop (next-of p item)))))))
@@ -208,8 +233,8 @@
 ;;; hot path of name resolution allocates nothing (`str-concat` per candidate per
 ;;; import clause turned elaboration quadratic on the bootstrap sources).
 (define [(prefixed-match? [ref String] [pre String] [mapped String]) Int]
-  (let (([n Int] (str-len pre))
-      ([m Int] (str-len mapped)))
+  (let ((n #:of Int (str-len pre))
+      (m #:of Int (str-len mapped)))
     (if (not (= (str-len ref) (+ (+ n 1) m)))
       0
       (if (or (<= n 0) (>= n (str-len ref)))
@@ -224,17 +249,17 @@
 ;;; exported when `pub` is 1) under the reference text `ref`:
 ;;;   0  not admitted, 1 admitted, 2 admitted by name but not exported.
 (define [(clause-reach [p Prog] [i Int] [decl-text String] [ref String] [pub Int]) Int]
-  (let (([only Int] (imp-at p i 3))
-      ([except Int] (imp-at p i 4))
-      ([ren Int] (imp-at p i 5))
-      ([pre Int] (imp-at p i 2))
-      ([qual Int] (imp-at p i 6))
-      ([vis Int] (if (= pub 1) 1 2)))
+  (let ((only #:of Int (imp-at p i 3))
+      (except #:of Int (imp-at p i 4))
+      (ren #:of Int (imp-at p i 5))
+      (pre #:of Int (imp-at p i 2))
+      (qual #:of Int (imp-at p i 6))
+      (vis #:of Int (if (= pub 1) 1 2)))
     (if (and (>= only 0) (= (list-has-text? p (head-of p only) decl-text) 0))
       0
       (if (and (>= except 0) (= (list-has-text? p (head-of p except) decl-text) 1))
         0
-        (let (([mapped String] (rename-of p ren decl-text)))
+        (let ((mapped #:of String (rename-of p ren decl-text)))
           (if (>= pre 0)
             (if (= (prefixed-match? ref (name-of p pre) mapped) 1) vis 0)
             (if (= qual 1)
@@ -243,11 +268,11 @@
               (if (str= ref mapped) vis 0))))))))
 
 (define [(import-reach [p Prog] [cur Int] [decl-u Int] [decl-text String] [ref String] [pub Int]) Int]
-  (let loop (([i Int] 0))
+  (let loop ((i #:of Int 0))
     (if (>= i (vec-len (. p p-imports)))
       0
       (if (and (= (imp-at p i 0) cur) (= (imp-at p i 1) decl-u))
-        (let (([r Int] (clause-reach p i decl-text ref pub)))
+        (let ((r #:of Int (clause-reach p i decl-text ref pub)))
           (if (> r 0) r (loop (+ i 8))))
         (loop (+ i 8))))))
 
@@ -265,7 +290,7 @@
   (if (and (= (unit-strict? p (cur-unit p)) 0) (= (plain-imports? p) 1)) 1 0))
 
 (define [(name-reach [p Prog] [decl-u Int] [decl-text String] [ref String] [pub Int]) Int]
-  (let (([cur Int] (cur-unit p)))
+  (let ((cur #:of Int (cur-unit p)))
     (if (and (= (unit-strict? p cur) 0) (= (plain-imports? p) 1))
       ;; the pre-module world: one open unit, untranslated imports — the flat
       ;; namespace is exactly the legacy rule, and skipping the clause table here
@@ -276,7 +301,7 @@
 (define [(name-reach-full [p Prog] [cur Int] [decl-u Int] [decl-text String] [ref String] [pub Int]) Int]
     (if (= cur decl-u)
       (if (str= ref decl-text) 1 0)
-      (let (([r Int] (import-reach p cur decl-u decl-text ref pub)))
+      (let ((r #:of Int (import-reach p cur decl-u decl-text ref pub)))
         (if (> r 0)
           r
           (if (and (= (unit-strict? p cur) 0) (= (unit-strict? p decl-u) 0))
@@ -312,13 +337,13 @@
 ;;; The type bound to signature parameter `name` in the signature being
 ;;; registered, or `-1`.
 (define [(sig-tp-find [p Prog] [name Int]) Int]
-  (let (([sg Int] (sig-cur p))
-      ([a Arena] (. p arena)))
+  (let ((sg #:of Int (sig-cur p))
+      (a #:of Arena (. p arena)))
     (if (< sg 0)
       -1
-      (let (([text String] (node-text a name))
-          ([v (Vec Int)] (. p p-sig-tps)))
-        (let loop (([i Int] (- (vec-len v) 3)))
+      (let ((text #:of String (node-text a name))
+          (v #:of (Vec Int) (. p p-sig-tps)))
+        (let loop ((i #:of Int (- (vec-len v) 3)))
           (if (< i 0)
             -1
             (if (and (= (vec-at v i) sg)
@@ -335,8 +360,8 @@
 
 ;;; The unit/visibility of one top-level value binding (`gv` slot `i`).
 (define [(gv-decl-unit [p Prog] [i Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([id Int] (vec-at (. g gv-ids) i)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((id #:of Int (vec-at (. g gv-ids) i)))
     (cond
       ((= (vec-at (. g gv-kinds) i) GV-CTOR) (vec-at (. g ad-units) (ctor-owner p id)))
       ((= (vec-at (. g gv-kinds) i) GV-ALG) (vec-at (. g al-units) id))
@@ -345,8 +370,8 @@
       (else (vec-at (. g gl-units) id))))))
 
 (define [(gv-decl-pub [p Prog] [i Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([id Int] (vec-at (. g gv-ids) i)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((id #:of Int (vec-at (. g gv-ids) i)))
     (cond
       ((= (vec-at (. g gv-kinds) i) GV-CTOR) (vec-at (. g ad-pubs) (ctor-owner p id)))
       ((= (vec-at (. g gv-kinds) i) GV-ALG) (vec-at (. g al-pubs) id))
@@ -355,8 +380,8 @@
       (else (gl-flag p id GLF-PUB))))))
 
 (define [(gv-shadow-flag [p Prog] [i Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([id Int] (vec-at (. g gv-ids) i)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((id #:of Int (vec-at (. g gv-ids) i)))
     (if (= (vec-at (. g gv-kinds) i) GV-FUN)
       (+ (gl-flag p id GLF-SHADOW) (gl-flag p id GLF-SHADOWABLE))
       0))))
@@ -372,7 +397,7 @@
 (define [(ctor-access-gate [p Prog] [at Int] [ct Int] [reason Int]) Int]
   (if (< ct 0)
     0
-    (let (([ad Int] (ctor-owner p ct)))
+    (let ((ad #:of Int (ctor-owner p ct)))
       (if (= (ad-unit p ad) (cur-unit p))
         0
         (if (= (ct-priv? p ct) 1)
@@ -413,23 +438,23 @@
 
 ;;; `(define-type [#:forall (T ...)] Name [#:abi C] (Ctor [f T] ...) ...)`
 (define [(register-adt [p Prog] [form Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (if (not (and (= (kind-of p form) KIND-LIST) (str= (name-of p (head-of p form)) "define-type")))
+  (let ((g #:of Globals (. p globals)))
+    (if (not (and (= (is-list? p form) 1) (str= (name-of p (head-of p form)) "define-type")))
       0
-      (let (([after Int] (next-of p (head-of p form))))
-        (let (([tps Int] (scan-forall p after -1))
-            ([raw-n Int] (skip-type-flags p after)))
+      (let ((after #:of Int (next-of p (head-of p form))))
+        (let ((tps #:of Int (scan-forall p after -1))
+            (raw-n #:of Int (skip-type-flags p after)))
           ;; `Name` then `[#:abi C]`, or `[#:abi C]` then `Name`.
-          (let (([name-n Int] (if (= (abi-c-at p raw-n) 1)
+          (let ((name-n #:of Int (if (= (abi-c-at p raw-n) 1)
                                 (next-of p (next-of p raw-n))
                                 raw-n)))
-            (let (([abi Int] (if (or (= (abi-c-at p raw-n) 1)
+            (let ((abi #:of Int (if (or (= (abi-c-at p raw-n) 1)
                                      (= (abi-c-at p (next-of p name-n)) 1))
                                 1
                                 0)))
               (if (< name-n 0)
                 (begin (diag p form "malformed define-type") 0)
-                (let (([ad Int] (vec-len (. g ad-names))))
+                (let ((ad #:of Int (vec-len (. g ad-names))))
                   (begin
                     (vec-push! (. g ad-names) name-n)
                     (vec-push! (. g ad-tpnames) tps)
@@ -439,7 +464,7 @@
                     (vec-push! (. g ad-pubs) (decl-pub? p form))
                     (vec-push! (. g ad-opaques)
                       (if (= (flag-present p after name-n "#:opaque") 1) 1 0))
-                    (let loop (([ctor Int] (abi-skip p (next-of p name-n))) ([ord Int] 0))
+                    (let loop ((ctor #:of Int (abi-skip p (next-of p name-n))) (ord #:of Int 0))
                       (if (>= ctor 0)
                         (begin
                           (register-ctor p ad ord ctor)
@@ -449,21 +474,21 @@
 
 ;;; One constructor: name, field names and field type nodes.
 (define [(register-ctor [p Prog] [ad Int] [ord Int] [ctor Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([raw Int] (if (list? p ctor) (head-of p ctor) -1)))
-    (let (([priv Int] (if (and (>= raw 0) (= (kind-of p raw) KIND-SYM)
+  (let ((g #:of Globals (. p globals))
+      (raw #:of Int (if (list? p ctor) (head-of p ctor) -1)))
+    (let ((priv #:of Int (if (and (>= raw 0) (= (kind-of p raw) KIND-SYM)
                                (str= (name-of p raw) "#:priv")) 1 0)))
-      (let (([name-n Int] (if (= priv 1) (next-of p raw) raw)))
-      (let (([first Int] (vec-len (. g fd-names))))
+      (let ((name-n #:of Int (if (= priv 1) (next-of p raw) raw)))
+      (let ((first #:of Int (vec-len (. g fd-names))))
         (if (< name-n 0)
           (begin (diag p ctor "malformed constructor") 0)
-          (let (([n Int] (let loop (([f Int] (next-of p name-n)) ([k Int] 0))
+          (let ((n #:of Int (let loop ((f #:of Int (next-of p name-n)) (k #:of Int 0))
                   (if (< f 0)
                     k
                     (begin
                       (field-decl-add p f)
                       (loop (next-of p f) (+ k 1)))))))
-            (let (([ct Int] (ctor-add p name-n ad ord first n -1)))
+            (let ((ct #:of Int (ctor-add p name-n ad ord first n -1)))
               (begin
                 (vec-set! (. g ct-next) ct (vec-at (. g ad-ctors) ad))
                 (vec-set! (. g ad-ctors) ad ct)
@@ -474,16 +499,16 @@
 ;;; One field declaration: `[name Type]`, a positional `[Type]`, or a
 ;;; `#:priv`-annotated `[#:priv name Type]`.
 (define [(field-decl-add [p Prog] [f Int]) Int]
-  (let (([h Int] (head-of p f)))
+  (let ((h #:of Int (head-of p f)))
     (if (and (>= h 0) (= (kind-of p h) KIND-SYM) (str= (name-of p h) "#:priv"))
-      (let (([nm Int] (next-of p h)))
+      (let ((nm #:of Int (next-of p h)))
         (field-add p nm (next-of p nm) 1))
       (field-add p h (next-of p h) 0))))
 
 ;;; `(extern #:abi C [(name [p T] ...) Ret] ...)`
 (define [(register-externs [p Prog] [form Int]) Int]
-  (let (([item Int] (skip-flag p (skip-flag p (next-of p (head-of p form))))))
-    (let loop (([cur Int] item))
+  (let ((item #:of Int (skip-flag p (skip-flag p (next-of p (head-of p form))))))
+    (let loop ((cur #:of Int item))
       (if (< cur 0)
         0
         (begin
@@ -492,14 +517,14 @@
 
 ;;; The text of a string literal without its quotes or escapes.
 (define [(unquote-text [text String]) String]
-  (let (([n Int] (str-len text)))
+  (let ((n #:of Int (str-len text)))
     (if (or (< n 2) (not (= (str-at text 0) 34)))
       text
-      (let (([stop Int] (- n 1)))
-        (let loop (([i Int] 1) ([acc String] ""))
+      (let ((stop #:of Int (- n 1)))
+        (let loop ((i #:of Int 1) (acc #:of String ""))
           (if (>= i stop)
             acc
-            (let (([ch Int] (str-at text i)))
+            (let ((ch #:of Int (str-at text i)))
               (if (and (= ch 92) (< (+ i 1) stop))
                 (loop (+ i 2) (str-concat acc (str-sub text (+ i 1) 1)))
                 (loop (+ i 1) (str-concat acc (str-sub text i 1)))))))))))
@@ -508,25 +533,25 @@
 ;;; declaration's return type: the real C symbol, unquoted into the arena so
 ;;; `lower_cg` can emit it verbatim.  `-1` when the declaration has none.
 (define [(extern-link [p Prog] [ret-n Int]) Int]
-  (let (([flag Int] (next-of p ret-n)))
+  (let ((flag #:of Int (next-of p ret-n)))
     (if (and (>= flag 0) (= (is-list? p flag) 1)
              (str= (name-of p (head-of p flag)) "#:link-name"))
-      (let (([lit Int] (child p flag 1)))
+      (let ((lit #:of Int (child p flag 1)))
         (if (< lit 0)
           -1
           (add-node (. p arena) 0 (unquote-text (name-of p lit)) 0)))
       -1)))
 
 (define [(register-extern [p Prog] [item Int]) Int]
-  (let (([sig-n Int] (head-of p item)))
-    (let (([ret-n Int] (next-of p sig-n))
-        ([name-n Int] (if (< sig-n 0) -1 (head-of p sig-n))))
+  (let ((sig-n #:of Int (head-of p item)))
+    (let ((ret-n #:of Int (next-of p sig-n))
+        (name-n #:of Int (if (< sig-n 0) -1 (head-of p sig-n))))
       (if (or (< sig-n 0) (< ret-n 0) (< name-n 0))
         (begin (diag p item "malformed extern declaration") 0)
-        (let (([tys (Vec Int)] (vec-new))
-            ([tenv (Vec Int)] (vec-new)))
+        (let ((tys #:of (Vec Int) (vec-new))
+            (tenv #:of (Vec Int) (vec-new)))
           (begin
-            (let loop (([q Int] (next-of p name-n)))
+            (let loop ((q #:of Int (next-of p name-n)))
               (if (>= q 0)
                 (begin
                   ;; `q` is one parameter `[name Type]`: its *type* is the next
@@ -537,7 +562,7 @@
                     (elab-type p (if (list? p q) (next-of p (head-of p q)) -1) tenv))
                   (loop (next-of p q)))
                 0))
-            (let (([gid Int] (global-add p name-n GL-EXTERN
+            (let ((gid #:of Int (global-add p name-n GL-EXTERN
                     (ty-fn p tys (elab-type p ret-n tenv))
                     -1)))
               (begin
@@ -548,12 +573,12 @@
 
 ;;; `(define-sig [#:manual-proof] [#:forall (T ...)] Name item ...)`
 (define [(register-sig [p Prog] [form Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([first Int] (next-of p (head-of p form))))
-      (let (([name-n Int] (skip-decl-flags p first)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((first #:of Int (next-of p (head-of p form))))
+      (let ((name-n #:of Int (skip-decl-flags p first)))
         (if (< name-n 0)
           (begin (diag p form "malformed define-sig") 0)
-          (let (([sg Int] (vec-len (. g sg-names))))
+          (let ((sg #:of Int (vec-len (. g sg-names))))
             (begin
               (vec-push! (. g sg-names) name-n)
               (vec-push! (. g sg-primals) -1)
@@ -561,6 +586,10 @@
               (vec-push! (. g sg-units) (cur-unit p))
               (vec-push! (. g sg-pubs) (decl-pub? p form))
               (vec-push! (. g sg-mps) (flag-present p first name-n "#:manual-proof"))
+              ;; `#:lang drop` marks the signature the language uses as its
+              ;; destructor hook; `drop-impl` finds it here instead of spelling
+              ;; a stdlib name (`std:Drop`) inside the compiler.
+              (vec-push! (. g sg-lang) (sig-lang-drop p first name-n))
               (vec-push! (. g sg-tpnames)
                 (scan-forall p first name-n))
               (sig-cur-set p sg)
@@ -573,11 +602,11 @@
 
 ;;; One `#:effect` operation: `(op [p T] ...)` plus its return type node.
 (define [(register-effect [p Prog] [sg Int] [sig-n Int] [ret-n Int]) Int]
-  (let (([name-n Int] (if (< sig-n 0) -1 (head-of p sig-n))))
+  (let ((name-n #:of Int (if (< sig-n 0) -1 (head-of p sig-n))))
     (if (or (< name-n 0) (< ret-n 0))
       (begin (diag p sig-n "malformed signature item") 0)
-      (let (([params Int] (sig-param-nodes p (next-of p name-n)))) (let (([n Int] (list-length (. p core) params))) 
-        (let (([ef Int] (effect-add p name-n sg params n ret-n 0 -1)))
+      (let ((params #:of Int (sig-param-nodes p (next-of p name-n)))) (let ((n #:of Int (list-length (. p core) params))) 
+        (let ((ef #:of Int (effect-add p name-n sg params n ret-n 0 -1)))
           (begin (gv-add p name-n GV-EFFECT ef) ef)))))))
 
 ;;; `#:mode #:hybrid|#:flat|#:stacklet|#:passive` -> a `MODE-*` code.
@@ -586,7 +615,7 @@
     -1
     (if (not (= (kind-of p n) KIND-SYM))
       -1
-      (let (([t String] (name-of p n)))
+      (let ((t #:of String (name-of p n)))
         (cond
           ((str= t "#:flat") MODE-FLAT)
           ((str= t "#:stacklet") MODE-STACKLET)
@@ -596,29 +625,29 @@
 
 ;;; The `#:mode` of a declaration (between `first` and `stop`), default hybrid.
 (define [(mode-code-of [p Prog] [first Int] [stop Int]) Int]
-  (let (([m Int] (mode-of-node p (flag-value p first stop "#:mode"))))
+  (let ((m #:of Int (mode-of-node p (flag-value p first stop "#:mode"))))
     (if (< m 0) MODE-HYBRID m)))
 
 ;;; `#:as name` on `define-alg`; the signature name stands in when absent.
 (define [(alg-name [p Prog] [flags Int] [fallback Int]) Int]
-  (let (([nm Int] (flag-value p flags -1 "#:as")))
+  (let ((nm #:of Int (flag-value p flags -1 "#:as")))
     (if (>= nm 0) nm fallback)))
 
 ;;; `(define-alg (Sig) #:as name (define #:effect (op ...) body) ...)`
 ;;; `(define-alg [#:pub] [#:partial] (Sig ...) #:as name #:as-type Ty
 ;;;              #:id my-id #:ambient #:from e ... <items>)`.
 (define [(register-alg [p Prog] [form Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([sig-n Int] (first-list-child p form)))
-    (let (([sg Int] (alg-sig-id p sig-n)))
+  (let ((g #:of Globals (. p globals))
+      (sig-n #:of Int (first-list-child p form)))
+    (let ((sg #:of Int (alg-sig-id p sig-n)))
       (if (< sg -1)
         (begin (diag p form "define-alg needs a known signature") 0)
-        (let (([rest Int] (next-of p sig-n)))
-          (let (([name-n Int] (alg-name p rest sig-n))
-              ([tyn Int] (if (>= (flag-value p rest -1 "#:as-type") 0)
+        (let ((rest #:of Int (next-of p sig-n)))
+          (let ((name-n #:of Int (alg-name p rest sig-n))
+              (tyn #:of Int (if (>= (flag-value p rest -1 "#:as-type") 0)
                            (flag-value p rest -1 "#:as-type")
                            (flag-value p rest -1 "#:as-ty")))
-              ([al Int] (vec-len (. g al-names))))
+              (al #:of Int (vec-len (. g al-names))))
             (begin
               ;; a `(define-sig #:manual-proof ...)` obligation is discharged by
               ;; marking the implementing algebra `#:manual-proof`
@@ -652,12 +681,12 @@
 
 ;;; The resolved type arguments of a `(Sig Ty*)` algebra head, as a Core spine.
 (define [(alg-targs [p Prog] [sig-n Int]) Int]
-  (if (or (< sig-n 0) (not (= (kind-of p sig-n) KIND-LIST)))
+  (if (or (< sig-n 0) (= (is-list? p sig-n) 0))
     -1
-    (let (([args (Vec Int)] (vec-new))
-        ([tenv (Vec Int)] (tenv-new)))
+    (let ((args #:of (Vec Int) (vec-new))
+        (tenv #:of (Vec Int) (tenv-new)))
       (begin
-        (let loop (([cur Int] (next-of p (head-of p sig-n))))
+        (let loop ((cur #:of Int (next-of p (head-of p sig-n))))
           (if (< cur 0)
             0
             (begin
@@ -670,9 +699,9 @@
 ;;; The signature id of an `(alg ...)`/`define-alg` head: -1 for an anonymous
 ;;; structural `(sig ...)`, -2 when the head is missing or names nothing.
 (define [(alg-sig-id [p Prog] [sig-n Int]) Int]
-  (if (or (< sig-n 0) (not (= (kind-of p sig-n) KIND-LIST)))
+  (if (or (< sig-n 0) (= (is-list? p sig-n) 0))
     -2
-    (let (([h Int] (head-of p sig-n)))
+    (let ((h #:of Int (head-of p sig-n)))
       (if (< h 0)
         -2
         (if (str= (name-of p h) "sig")
@@ -681,9 +710,9 @@
 
 ;;; Every `#:from expr` of a declaration, as a surface list spine.
 (define [(flag-spine [p Prog] [items Int] [key String]) Int]
-  (let (([out (Vec Int)] (vec-new)))
+  (let ((out #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([cur Int] items))
+      (let loop ((cur #:of Int items))
         (if (< cur 0)
           0
           (if (and (= (kind-of p cur) KIND-SYM) (str= (name-of p cur) key))
@@ -703,19 +732,19 @@
 ;;; — a template, instantiated eagerly when it is not generic.
 ;;; `(define name value)` is a top-level constant instead.
 (define [(register-define [p Prog] [form Int]) Int]
-  (let (([g Globals] (. p globals))
-        ([sig-n Int] (skip-decl-flags p (next-of p (head-of p form)))))
+  (let ((g #:of Globals (. p globals))
+        (sig-n #:of Int (skip-decl-flags p (next-of p (head-of p form)))))
     (if (< sig-n 0)
       (begin (diag p form "malformed define") 0)
       (if (= (kind-of p sig-n) KIND-SYM)
         ;; `(define name value)`: a compile-time constant, elaborated on demand
         ;; by `elab-value-define` and inlined at every use site.
         (register-value p form sig-n)
-        (let (([s Sig] (parse-define p form))
-              ([name-n Int] (head-of p (define-header-node p sig-n))))
+        (let ((s #:of Sig (parse-define p form))
+              (name-n #:of Int (head-of p (define-header-node p sig-n))))
           (if (< name-n 0)
             (begin (diag p form "malformed define") 0)
-            (let (([tmpl Int] (global-add p name-n GL-TEMPLATE -1 form)))
+            (let ((tmpl #:of Int (global-add p name-n GL-TEMPLATE -1 form)))
               (begin
                 (vec-set! (. g gl-flags) tmpl (define-flags p form))
                 (gv-add p name-n GV-FUN tmpl)
@@ -731,16 +760,26 @@
 ;;; to a name (`docs/syntax.md` §"Algebra Forms & Scoped Installation"), so it
 ;;; registers as an algebra that `with-alg`/`#:from` can install.
 (define [(register-value [p Prog] [form Int] [name-n Int]) Int]
-  (let (([value-n Int] (next-of p name-n)))
-    (if (< value-n 0)
-      (begin (diag p form "malformed define") 0)
-      (if (= (kind-of p value-n) KIND-LIST)
-        (if (= (inline-alg? p (head-of p value-n)) 1)
-          (register-alg-value p value-n name-n)
-          (gv-add p name-n GV-VALUE
-            (global-flag-add p (global-add p name-n GL-VALUE -1 value-n) form)))
-        (gv-add p name-n GV-VALUE
-          (global-flag-add p (global-add p name-n GL-VALUE -1 value-n) form))))))
+  (let ((after #:of Int (next-of p name-n)))
+    ;; `(define name (#:of Type)? value)`: the `#:of` tag names the declared
+    ;; type, which rides in `gl-fty` so `elab-value-define` checks the value
+    ;; against it (or infers it when the annotation is omitted).
+    (let ((of-n #:of Int (if (and (>= after 0) (= (kind-of p after) KIND-SYM)
+                             (str= (name-of p after) "#:of"))
+                         after
+                         -1)))
+      (let ((ty-n #:of Int (if (< of-n 0) -1 (next-of p of-n)))
+          (value-n #:of Int (if (< of-n 0) after (next-of p (next-of p of-n)))))
+        (if (or (< value-n 0) (and (>= of-n 0) (< ty-n 0)))
+          (begin (diag p form "malformed define") 0)
+          (let ((fty #:of Int (if (< ty-n 0) -1 (elab-type p ty-n (tenv-new)))))
+            (if (= (is-list? p value-n) 1)
+              (if (= (inline-alg? p (head-of p value-n)) 1)
+                (register-alg-value p value-n name-n)
+                (gv-add p name-n GV-VALUE
+                  (global-flag-add p (global-add p name-n GL-VALUE fty value-n) form)))
+              (gv-add p name-n GV-VALUE
+                (global-flag-add p (global-add p name-n GL-VALUE fty value-n) form)))))))))
 
 ;;; Publish the module-visibility flags of a top-level declaration on its global.
 (define [(global-flag-add [p Prog] [gid Int] [form Int]) Int]
@@ -751,13 +790,13 @@
 
 ;;; Register `(define name (alg (Sig) <items> #:from e ...))`.
 (define [(register-alg-value [p Prog] [e Int] [name-n Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([flag-start Int] (next-of p (head-of p e))))
-      (let (([sig-n Int] (skip-decl-flags p flag-start)))
-        (let (([sg Int] (alg-sig-id p sig-n)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((flag-start #:of Int (next-of p (head-of p e))))
+      (let ((sig-n #:of Int (skip-decl-flags p flag-start)))
+        (let ((sg #:of Int (alg-sig-id p sig-n)))
           (if (< sg -1)
             (begin (diag p e "algebra value needs a known signature") 0)
-            (let (([al Int] (vec-len (. g al-names))))
+            (let ((al #:of Int (vec-len (. g al-names))))
               (begin
                 (mp-sig-check p e sg
                   (flag-present p flag-start sig-n "#:manual-proof"))
@@ -786,11 +825,11 @@
     (elab-type p (. s s-ret) tenv)))
 
 (define [(declare-instance-fty [p Prog] [s Sig] [inst Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([tenv (Vec Int)] (vec-new))
-      ([tys (Vec Int)] (vec-new)))
+  (let ((g #:of Globals (. p globals))
+      (tenv #:of (Vec Int) (vec-new))
+      (tys #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([k Int] 0))
+      (let loop ((k #:of Int 0))
         (if (>= k (sig-nparams s))
           0
           (begin
@@ -802,11 +841,11 @@
 
 ;;; Create (or reuse) the monomorphic instance of `tmpl` at `targs`.
 (define [(instantiate [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([found Int] (inst-find p tmpl targs)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((found #:of Int (inst-find p tmpl targs)))
       (if (>= found 0)
         found
-        (let (([inst Int] (global-add p (vec-at (. g gl-names) tmpl) GL-INSTANCE -1
+        (let ((inst #:of Int (global-add p (vec-at (. g gl-names) tmpl) GL-INSTANCE -1
                 (vec-at (. g gl-surf) tmpl))))
           (begin
             (vec-set! (. g gl-templates) inst tmpl)
@@ -819,8 +858,8 @@
             inst))))))
 
 (define [(targs-spine [p Prog] [targs (Vec Int)]) Int]
-  (let (([c Core] (. p core)))
-    (let loop (([k Int] (- (vec-len targs) 1)) ([acc Int] -1))
+  (let ((c #:of Core (. p core)))
+    (let loop ((k #:of Int (- (vec-len targs) 1)) (acc #:of Int -1))
       (if (< k 0) acc (loop (- k 1) (c-list p (vec-at targs k) acc))))))
 
 ;;; Instantiate and elaborate the body of one instance.  A body is elaborated in
@@ -828,48 +867,48 @@
 ;;; unit-scoped); the caller's unit is restored afterwards, because a body
 ;;; reached through `template-call` must not leave the callee's unit behind.
 (define [(elab-instance [p Prog] [inst Int]) Int]
-  (let (([saved Int] (cur-unit p)))
+  (let ((saved #:of Int (cur-unit p)))
     (begin
       (cur-unit-set p (gl-unit-of p inst))
-      (let (([r Int] (elab-instance* p inst)))
+      (let ((r #:of Int (elab-instance* p inst)))
         (begin (cur-unit-set p saved) r)))))
 
 (define [(elab-instance* [p Prog] [inst Int]) Int]
-  (let (([g Globals] (. p globals)))
+  (let ((g #:of Globals (. p globals)))
     (if (not (= (vec-at (. g gl-kinds) inst) GL-INSTANCE))
       0
       (if (>= (vec-at (. g gl-bodies) inst) 0)
         0
-        (let (([s Sig] (parse-define p (vec-at (. g gl-surf) inst)))
-            ([tenv (Vec Int)] (vec-new)))
+        (let ((s #:of Sig (parse-define p (vec-at (. g gl-surf) inst)))
+            (tenv #:of (Vec Int) (vec-new)))
           (begin
-            (let bind (([tp Int] (. s s-tps))
-                ([arg Int] (vec-at (. g gl-targs) inst)))
+            (let bind ((tp #:of Int (. s s-tps))
+                (arg #:of Int (vec-at (. g gl-targs) inst)))
               (if (or (< tp 0) (< arg 0))
                 0
                 (begin
                   (tenv-bind tenv (p-a (. p core) tp) (p-a (. p core) arg))
                   (bind (p-b (. p core) tp) (p-b (. p core) arg)))))
-            (let (([tys (Vec Int)] (vec-new))
-                ([n Int] (sig-nparams s)))
+            (let ((tys #:of (Vec Int) (vec-new))
+                (n #:of Int (sig-nparams s)))
               (begin
-                (let loop (([k Int] 0))
+                (let loop ((k #:of Int 0))
                   (if (>= k n)
                     0
                     (begin
                       (vec-push! tys (elab-type p (sig-param-ty s k) tenv))
                       (loop (+ k 1)))))
-                (let (([rty Int] (sig-ret-type p s tenv)))
-                  (let (([fty Int] (ty-fn p tys rty)))
+                (let ((rty #:of Int (sig-ret-type p s tenv)))
+                  (let ((fty #:of Int (ty-fn p tys rty)))
                     (begin
                       (vec-set! (. g gl-fty) inst fty)
                       (scope-push p)
-                      (let (([pvs (Vec Int)] (vec-new)))
+                      (let ((pvs #:of (Vec Int) (vec-new)))
                         (begin
-                          (let loop2 (([k Int] 0))
+                          (let loop2 ((k #:of Int 0))
                             (if (>= k n)
                               0
-                              (let (([v Int] (var-new p
+                              (let ((v #:of Int (var-new p
                                                       (plain-name p (sig-param-name s k))
                                                       (vec-at tys k))))
                                 (begin
@@ -884,10 +923,10 @@
                       ;; already in place) instead of re-entering `elab-instance`
                       ;; and diverging.  The real body overwrites it below.
                       (vec-set! (. g gl-bodies) inst (c-unit p))
-                      (let (([rowbase Int] (vec-len (. p p-row))))
+                      (let ((rowbase #:of Int (vec-len (. p p-row))))
                       (begin
                         (row-push-form p (. s s-row) tenv)
-                        (let (([body Int] (elab-define-body p (vec-at (. g gl-surf) inst) s rty tenv)))
+                        (let ((body #:of Int (elab-define-body p (vec-at (. g gl-surf) inst) s rty tenv)))
                           (begin
                             (row-trunc p rowbase)
                             0
@@ -900,15 +939,15 @@
 ;;; A call through a template: infer its `#:forall` arguments, then call the
 ;;; monomorphic instance.
 (define [(template-call [p Prog] [node Int] [tmpl Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([s Sig] (parse-define p (vec-at (. g gl-surf) tmpl))))
+  (let ((g #:of Globals (. p globals)))
+    (let ((s #:of Sig (parse-define p (vec-at (. g gl-surf) tmpl))))
       (if (< (. s s-tps) 0)
         (template-call-mono p node tmpl s args expected tenv ret)
         (template-call-generic p node tmpl s args expected tenv ret)))))
 
 (define [(template-call-mono [p Prog] [node Int] [tmpl Int] [s Sig] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([inst Int] (instantiate p tmpl (vec-new))))
+  (let ((g #:of Globals (. p globals))
+      (inst #:of Int (instantiate p tmpl (vec-new))))
     (begin
       ;; The signature already fixed `gl-fty` at registration; the body is
       ;; elaborated by `elab-program`'s worklist, never inline here.
@@ -919,44 +958,44 @@
         (sig-nparams s) args expected tenv ret))))
 
 (define [(template-call-generic [p Prog] [node Int] [tmpl Int] [s Sig] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([g Globals] (. p globals))
-        ([genv (Vec Int)] (vec-new))
-      ([targs (Vec Int)] (vec-new))
-      ([n Int] (sig-nparams s))
-      ([vals (Vec Int)] (vec-new)))
+  (let ((g #:of Globals (. p globals))
+        (genv #:of (Vec Int) (vec-new))
+      (targs #:of (Vec Int) (vec-new))
+      (n #:of Int (sig-nparams s))
+      (vals #:of (Vec Int) (vec-new)))
     (begin
       (check-arity p node n (count-args p args))
-      (let loop (([tp Int] (. s s-tps)))
+      (let loop ((tp #:of Int (. s s-tps)))
         (if (>= tp 0)
-          (let (([mv Int] (ty-mvar-fresh p)))
+          (let ((mv #:of Int (ty-mvar-fresh p)))
             (begin
               (tenv-bind genv (p-a (. p core) tp) mv)
               (vec-push! targs mv)
               (loop (p-b (. p core) tp))))
           0))
-      (let args-loop (([a Int] args) ([k Int] 0))
+      (let args-loop ((a #:of Int args) (k #:of Int 0))
         (if (< a 0)
           0
           (if (>= k n)
             0
             (if (and (= (kind-of p a) KIND-SYM) (= (is-kw (name-of p a)) 1))
               (args-loop (next-of p a) k)
-              (let (([want Int] (elab-type p (sig-param-ty s k) genv)))
-                (let (([v Int] (elab-expr p a want tenv ret)))
+              (let ((want #:of Int (elab-type p (sig-param-ty s k) genv)))
+                (let ((v #:of Int (elab-expr p a want tenv ret)))
                   (begin
                     (vec-push! vals (coerce p a v (p-ty (. p core) v) want))
                     (args-loop (next-of p a) (+ k 1)))))))))
-      (let solve (([k Int] 0))
+      (let solve ((k #:of Int 0))
         (if (>= k (vec-len targs))
           0
-          (let (([solved Int] (ty-solved (. p types) (vec-at targs k))))
+          (let ((solved #:of Int (ty-solved (. p types) (vec-at targs k))))
             (begin
               (vec-set! targs k (if (= (ty-is-mvar solved) 1) TY-HANDLE solved))
               (solve (+ k 1))))))
-      (let (([inst Int] (instantiate p tmpl targs)))
+      (let ((inst #:of Int (instantiate p tmpl targs)))
         (begin
           (elab-instance p inst)
-          (let (([fty Int] (vec-at (. g gl-fty) inst)))
+          (let ((fty #:of Int (vec-at (. g gl-fty) inst)))
             (coerce-to p node
               (c-app p (c-global p inst fty) (c-list-of p vals)
                 (ty-arg (. p types) fty
@@ -965,543 +1004,6 @@
 
 ;;; `elab-program`: declarations first, then a worklist of instance bodies.
 ;;; ---------------------------------------------------------------------------
-;;; `(project ...)` desugaring (the build DSL)
-;;; ---------------------------------------------------------------------------
-;;;
-;;; A `(project "name" [#:version "v"] clause...)` root expands — before any
-;;; registration pass sees it — into the two defines the DSL specifies:
-;;;
-;;;   (define #:pub #:row ((Build)) [(build) Unit] (let (...) ... (Unit)))
-;;;   (define [(main) Int] (build:run-cli build))
-;;;
-;;; The `let` bindings are the target clauses in declaration order (a leading
-;;; `graph` binding emits the project header through `build-graph`); `step` /
-;;; `do` clauses become thunked calls in the `let` body, so `--plan` evaluates
-;;; none of their expressions.  `proj-check` records a diagnostic on the exact
-;;; offending node — a malformed clause, a duplicate target id, an unknown or
-;;; repeated `#:keyword`, an undeclared `#:deps`/`#:objects` reference — and
-;;; leaves the form untouched; `proj-splice` runs only for a valid form.
-
-(define [(proj-node [a Arena] [kind Int] [text String]) Int]
-  (add-node a kind text 0))
-
-(define [(proj-sym [a Arena] [text String]) Int]
-  (proj-node a KIND-SYM text))
-
-;;; A string node carries the *raw* source text, quotes included (the lexer
-;;; stores `"geo"`, not `geo`), so a synthesized literal has to quote itself.
-(define [(proj-str [a Arena] [text String]) Int]
-  (proj-node a KIND-STR (str-concat "\"" (str-concat text "\""))))
-
-;;; Move `node` under `parent`: truncate its old sibling chain first, so the
-;;; new chain never leaks into the soon-unreachable original form.
-(define [(proj-adopt [a Arena] [parent Int] [node Int]) Int]
-  (begin (set-node-next a node -1) (append-child a parent node)))
-
-;;; Append `value`, or `fallback` when the keyword was omitted.
-(define [(proj-arg [a Arena] [parent Int] [value Int] [fallback Int]) Int]
-  (if (< value 0) (append-child a parent fallback) (proj-adopt a parent value)))
-
-;;; Every child of `node`, read before any adoption mutates the chain.
-(define [(proj-children [p Prog] [node Int]) (Vec Int)]
-  (let (([out (Vec Int)] (vec-new)))
-    (begin
-      (let loop (([cur Int] (head-of p node)))
-        (if (< cur 0)
-            (Unit)
-            (begin (vec-push! out cur) (loop (next-of p cur)))))
-      out)))
-
-;;; Is `node` a `#:kw`-prefixed symbol?
-(define [(proj-kw-tag? [p Prog] [node Int]) Int]
-  (if (and (= (kind-of p node) KIND-SYM)
-           (>= (str-len (name-of p node)) 2)
-           (str= (str-sub (name-of p node) 0 2) "#:"))
-      1
-      0))
-
-;;; The keyword without its `#:`.
-(define [(proj-kw-name [p Prog] [node Int]) String]
-  (str-sub (name-of p node) 2 (- (str-len (name-of p node)) 2)))
-
-;;; Clause head -> role: 1 dep, 2 c-obj, 3 lib, 4 exe, 5 step, 6 do, 0 unknown.
-(define [(proj-role [head String]) Int]
-  (cond
-    ((str= head "dep") 1)
-    ((str= head "c-obj") 2)
-    ((str= head "lib") 3)
-    ((str= head "exe") 4)
-    ((str= head "step") 5)
-    ((str= head "do") 6)
-    (else 0)))
-
-(define [(proj-role-name [role Int]) String]
-  (cond
-    ((= role 1) "dep")
-    ((= role 2) "c-obj")
-    ((= role 3) "lib")
-    ((= role 4) "exe")
-    (else "target")))
-
-;;; The `(build-* ...)` call a target clause lowers to.
-(define [(proj-builder [role Int]) String]
-  (cond
-    ((= role 1) "build-dep")
-    ((= role 2) "build-c-obj")
-    ((= role 3) "build-lib")
-    (else "build-exe")))
-
-;;; Which `#:keyword`s each target clause accepts.
-(define [(proj-kw-ok [role Int] [kw String]) Int]
-  (cond
-    ((= role 1) (if (str= kw "path") 1 0))
-    ((= role 2) (if (or (str= kw "src") (str= kw "cflags")) 1 0))
-    ((= role 3)
-      (if (or (str= kw "root") (str= kw "module-root") (str= kw "deps")) 1 0))
-    ((= role 4)
-      (if (or (str= kw "root") (str= kw "module-root") (str= kw "deps")
-              (str= kw "objects") (str= kw "link-flags"))
-          1
-          0))
-    (else 0)))
-
-;;; The one keyword a target clause cannot omit ("" = none).
-(define [(proj-need [role Int]) String]
-  (cond
-    ((= role 1) "path")
-    ((= role 2) "src")
-    ((= role 4) "root")
-    (else "")))
-
-;;; Is `name` in `names`?
-(define [(proj-has [names (Vec String)] [name String]) Int]
-  (let loop (([i Int] 0))
-    (if (>= i (vec-len names))
-        0
-        (if (str= (vec-at names i) name) 1 (loop (+ i 1))))))
-
-;;; The index of `text` in `declared`, or -1.
-(define [(proj-declared [declared (Vec String)] [text String]) Int]
-  (let loop (([i Int] 0))
-    (if (>= i (vec-len declared))
-        -1
-        (if (str= (vec-at declared i) text) i (loop (+ i 1))))))
-
-;;; One diagnostic, reported as a failure (0).
-(define [(proj-diag [p Prog] [at Int] [msg String]) Int]
-  (begin (diag p at msg) 0))
-
-;;; `` `<head><tail>` `` — the exact wording shared with the stage-0 desugarer.
-(define [(proj-msg [head String] [tail String]) String]
-  (str-concat "`" (str-concat head tail)))
-
-;;; May a `mode` (`deps` / `objects`) reference a target of `role`?
-(define [(proj-role-allowed [mode String] [role Int]) Int]
-  (cond
-    ((str= mode "deps") (if (or (= role 1) (= role 3)) 1 0))
-    (else (if (= role 2) 1 0))))
-
-;;; The value node of `kw` among `kids` (pairs start at index 2), or -1.
-(define [(proj-kv [p Prog] [kids (Vec Int)] [kw String]) Int]
-  (let (([cnt Int] (vec-len kids)))
-    (let loop (([k Int] 2))
-      (if (>= (+ k 1) cnt)
-          -1
-          (if (and (= (proj-kw-tag? p (vec-at kids k)) 1)
-                   (str= (proj-kw-name p (vec-at kids k)) kw))
-              (vec-at kids (+ k 1))
-              (loop (+ k 2)))))))
-
-;;; One `#:deps` / `#:objects` entry must be a declared id of an accepted role.
-(define [(proj-check-ref [p Prog] [entry Int] [head String] [kw String]
-                         [mode String] [declared (Vec String)] [roles (Vec Int)]) Int]
-  (if (not (= (kind-of p entry) KIND-SYM))
-      (proj-diag p entry (proj-msg head "` `#:kw` entries must be target ids"))
-      (let (([text String] (name-of p entry))
-            ([index Int] (proj-declared declared (name-of p entry))))
-        (if (< index 0)
-            (proj-diag p entry (proj-msg head (str-concat "` references unknown target `" (str-concat text "`"))))
-            (if (= (proj-role-allowed mode (vec-at roles index)) 0)
-                (proj-diag p entry
-                  (proj-msg head
-                    (str-concat "` `#:"
-                      (str-concat kw
-                        (str-concat "` cannot use a `"
-                          (str-concat (proj-role-name (vec-at roles index))
-                            "` target here"))))))
-                1)))))
-
-;;; Validate a whole `#:deps` / `#:objects` value node.
-(define [(proj-check-refs [p Prog] [value Int] [head String] [kw String]
-                          [mode String] [declared (Vec String)] [roles (Vec Int)]) Int]
-  (if (and (/= (kind-of p value) KIND-LIST) (/= (kind-of p value) KIND-BRACKET))
-      (proj-diag p value (proj-msg head (str-concat "` `#:" (str-concat kw "` expects a list like (id ...)"))))
-      (let loop (([entry Int] (head-of p value)))
-        (if (< entry 0)
-            1
-            (if (= (proj-check-ref p entry head kw mode declared roles) 1)
-                (loop (next-of p entry))
-                0)))))
-
-;;; Scan a target clause's keyword pairs and check its required keyword.
-(define [(proj-check-kws [p Prog] [clause Int] [role Int] [head String]) Int]
-  (let (([kids (Vec Int)] (proj-children p clause))
-        ([have (Vec String)] (vec-new)))
-    (let loop (([k Int] 2))
-      (if (>= k (vec-len kids))
-          (let (([need String] (proj-need role)))
-            (if (= (str-len need) 0)
-                1
-                (if (= (proj-has have need) 1)
-                    1
-                    (proj-diag p clause (proj-msg head (str-concat "` requires `#:" (str-concat need "`")))))))
-          (let (([kw-node Int] (vec-at kids k)))
-            (if (= (proj-kw-tag? p kw-node) 0)
-                (proj-diag p kw-node (proj-msg head "` takes `#:keyword` arguments"))
-                (let (([kw String] (proj-kw-name p kw-node)))
-                  (if (= (proj-kw-ok role kw) 0)
-                      (proj-diag p kw-node (proj-msg head (str-concat "` does not accept `#:" (str-concat kw "`"))))
-                      (if (= (proj-has have kw) 1)
-                          (proj-diag p kw-node
-                            (str-concat "duplicate `#:" (str-concat kw (str-concat "` in `" (str-concat head "`")))))
-                          (if (>= (+ k 1) (vec-len kids))
-                              (proj-diag p kw-node (str-concat "`#:" (str-concat kw "` needs a value")))
-                              (begin (vec-push! have kw) (loop (+ k 2)))))))))))))
-
-;;; Full validation of one target clause (role 1-4).
-(define [(proj-check-target [p Prog] [clause Int] [role Int]
-                            [declared (Vec String)] [roles (Vec Int)]) Int]
-  (let (([kids (Vec Int)] (proj-children p clause))
-        ([head String] (name-of p (head-of p clause))))
-    (if (< (vec-len kids) 2)
-        (proj-diag p clause (proj-msg head "` expects a target id"))
-        (let (([id-node Int] (vec-at kids 1)))
-          (if (or (not (= (kind-of p id-node) KIND-SYM)) (= (proj-kw-tag? p id-node) 1))
-              (proj-diag p id-node (proj-msg head "` expects a target id"))
-              (let (([index Int] (proj-declared declared (name-of p id-node))))
-                (if (>= index 0)
-                    (proj-diag p id-node
-                      (str-concat "duplicate target id `" (str-concat (name-of p id-node) "`")))
-                    (if (= (proj-check-kws p clause role head) 0)
-                        0
-                        (let (([deps Int] (proj-kv p kids "deps"))
-                              ([objects Int] (proj-kv p kids "objects")))
-                          (cond
-                            ((and (>= deps 0)
-                                  (= (proj-check-refs p deps head "deps" "deps" declared roles) 0)) 0)
-                            ((and (>= objects 0)
-                                  (= (proj-check-refs p objects head "objects" "objects" declared roles) 0)) 0)
-                            (else 1)))))))))))
-
-;;; `step` / `do` clauses defer their expressions into thunks.
-(define [(proj-check-thunk [p Prog] [clause Int] [role Int]) Int]
-  (let (([kids (Vec Int)] (proj-children p clause)))
-    (if (= role 6)
-        (if (< (vec-len kids) 2)
-            (proj-diag p clause "`do` expects at least one expression")
-            1)
-        (if (/= (vec-len kids) 3)
-            (proj-diag p clause "`step` expects a step name string and one expression")
-            (if (not (= (kind-of p (vec-at kids 1)) KIND-STR))
-                (proj-diag p (vec-at kids 1) "`step` expects a step name string")
-                1)))))
-
-;;; Validate a whole `(project ...)` form; 1 = safe to splice.
-(define [(proj-check [p Prog] [form Int]) Int]
-  (let (([kids (Vec Int)] (proj-children p form)))
-    (if (< (vec-len kids) 2)
-        (proj-diag p form "`project` expects a name string")
-        (if (not (= (kind-of p (vec-at kids 1)) KIND-STR))
-            (proj-diag p (vec-at kids 1) "`project` expects a name string")
-            (let walk (([k Int] 2)
-                       ([declared (Vec String)] (vec-new))
-                       ([roles (Vec Int)] (vec-new))
-                       ([version-seen Int] 0))
-              (if (>= k (vec-len kids))
-                  1
-                  (let (([node Int] (vec-at kids k)))
-                    (if (and (= (kind-of p node) KIND-SYM) (= (proj-kw-tag? p node) 1))
-                        (let (([kw String] (proj-kw-name p node)))
-                          (if (not (str= kw "version"))
-                              (proj-diag p node (str-concat "unknown `#:" (str-concat kw "` in `project`")))
-                              (if (= version-seen 1)
-                                  (proj-diag p node "duplicate `#:version`")
-                                  (if (>= (+ k 1) (vec-len kids))
-                                      (proj-diag p node "`#:version` needs a value")
-                                      (walk (+ k 2) declared roles 1)))))
-                        (let (([is-list Int] (if (= (kind-of p node) KIND-LIST) 1 0))
-                              ([head String] (if (= (kind-of p node) KIND-LIST)
-                                               (name-of p (head-of p node))
-                                               "")))
-                          (let (([role Int] (if (= is-list 1) (proj-role head) 0)))
-                            (if (= role 0)
-                                (if (= (str-len head) 0)
-                                    (proj-diag p node "unknown project clause")
-                                    (proj-diag p node (str-concat "unknown project clause `" (str-concat head "`"))))
-                                (if (>= role 5)
-                                    (if (= (proj-check-thunk p node role) 1)
-                                        (walk (+ k 1) declared roles version-seen)
-                                        0)
-                                    (if (= (proj-check-target p node role declared roles) 0)
-                                        0
-                                        (begin
-                                          (vec-push! declared (name-of p (child p node 1)))
-                                          (vec-push! roles role)
-                                          (walk (+ k 1) declared roles version-seen)))))))))))))))
-
-;;; `(str-concat a (str-concat " " b))` over `parts` (a Vec of nodes); `""`
-;;; when empty — the same join the stage-0 desugarer emits.
-(define [(proj-join [a Arena] [parts (Vec Int)]) Int]
-  (if (= (vec-len parts) 0)
-      (proj-str a "")
-      (let loop (([k Int] (- (vec-len parts) 1))
-                 ([acc Int] (vec-at parts (- (vec-len parts) 1))))
-        (if (<= k 0)
-            acc
-            (let (([space Int] (proj-node a KIND-LIST ""))
-                  ([cat Int] (proj-node a KIND-LIST "")))
-              (begin
-                (append-child a space (proj-sym a "str-concat"))
-                (append-child a space (proj-str a " "))
-                (append-child a space acc)
-                (append-child a cat (proj-sym a "str-concat"))
-                (append-child a cat (vec-at parts (- k 1)))
-                (append-child a cat space)
-                (loop (- k 1) cat)))))))
-
-;;; One reference projection: `(build:dep-flag id)` / `build:lib-flag` /
-;;; `build:obj-path`, chosen from the referenced clause's role.
-(define [(proj-ref-part [a Arena] [text String] [declared (Vec String)]
-                        [roles (Vec Int)]) Int]
-  (let (([part Int] (proj-node a KIND-LIST ""))
-        ([index Int] (proj-declared declared text)))
-    (begin
-      (append-child a part
-        (proj-sym a (cond
-                      ((= (vec-at roles index) 1) "build:dep-flag")
-                      ((= (vec-at roles index) 3) "build:lib-flag")
-                      (else "build:obj-path"))))
-      (append-child a part (proj-sym a text))
-      part)))
-
-;;; The joined projection expression for a `#:deps` / `#:objects` keyword.
-(define [(proj-refs [p Prog] [a Arena] [kids (Vec Int)] [kw String]
-                    [declared (Vec String)] [roles (Vec Int)]) Int]
-  (let (([value Int] (proj-kv p kids kw)))
-    (if (< value 0)
-        (proj-str a "")
-        (let (([entries (Vec Int)] (proj-children p value))
-              ([parts (Vec Int)] (vec-new)))
-          (begin
-            (let eloop (([e Int] 0))
-              (if (>= e (vec-len entries))
-                  (Unit)
-                  (begin
-                    (vec-push! parts
-                      (proj-ref-part a (name-of p (vec-at entries e)) declared roles))
-                    (eloop (+ e 1)))))
-            (proj-join a parts))))))
-
-;;; One target clause -> its `let` binding node (valid form assumed).
-(define [(proj-binding [p Prog] [a Arena] [clause Int] [role Int]
-                       [declared (Vec String)] [roles (Vec Int)]) Int]
-  (let (([kids (Vec Int)] (proj-children p clause))
-        ([call Int] (proj-node a KIND-LIST ""))
-        ([binding Int] (proj-node a KIND-LIST ""))
-        ([id-text String] (name-of p (child p clause 1))))
-    (begin
-      (append-child a call (proj-sym a (proj-builder role)))
-      (append-child a call (proj-str a id-text))
-      (cond
-        ((= role 1)
-          (proj-arg a call (proj-kv p kids "path") (proj-str a "")))
-        ((= role 2)
-          (begin
-            (proj-arg a call (proj-kv p kids "src") (proj-str a ""))
-            (proj-arg a call (proj-kv p kids "cflags") (proj-str a ""))))
-        ((= role 3)
-          (begin
-            (proj-arg a call (proj-kv p kids "root") (proj-str a ""))
-            (proj-arg a call (proj-kv p kids "module-root") (proj-str a id-text))
-            (append-child a call (proj-refs p a kids "deps" declared roles))))
-        (else
-          (begin
-            (proj-arg a call (proj-kv p kids "root") (proj-str a ""))
-            (proj-arg a call (proj-kv p kids "module-root") (proj-str a ""))
-            (append-child a call (proj-refs p a kids "deps" declared roles))
-            (append-child a call (proj-refs p a kids "objects" declared roles))
-            (proj-arg a call (proj-kv p kids "link-flags") (proj-str a "")))))
-      ;; the `deps` / `objects` keyword may hold the joined expression itself
-      (proj-adopt a binding (child p clause 1))
-      (append-child a binding call)
-      binding)))
-
-;;; A `step` / `do` clause -> its `let` body call with a deferred thunk.
-(define [(proj-thunk-call [p Prog] [a Arena] [clause Int] [role Int]) Int]
-  (let (([kids (Vec Int)] (proj-children p clause))
-        ([call Int] (proj-node a KIND-LIST ""))
-        ([thunk Int] (proj-node a KIND-LIST ""))
-        ([unit Int] (proj-node a KIND-LIST "")))
-    (begin
-      (append-child a call (proj-sym a (if (= role 5) "build-step" "build-do")))
-      (if (= role 5)
-          (proj-adopt a call (vec-at kids 1))
-          0)
-      (append-child a thunk (proj-sym a "lambda"))
-      (append-child a thunk (proj-node a KIND-LIST ""))
-      (let eloop (([e Int] (if (= role 5) 2 1)))
-        (if (>= e (vec-len kids))
-            (Unit)
-            (begin (proj-adopt a thunk (vec-at kids e)) (eloop (+ e 1)))))
-      (append-child a thunk unit)
-      (begin
-        (append-child a unit (proj-sym a "Unit"))
-        (append-child a call thunk)
-        call))))
-
-;;; `(let (<binding>) <inner>)` — one wrapper frame.
-(define [(proj-let-around [a Arena] [binding Int] [inner Int]) Int]
-  (let (([form Int] (proj-node a KIND-LIST ""))
-        ([blist Int] (proj-node a KIND-LIST "")))
-    (begin
-      (append-child a blist binding)
-      (append-child a form (proj-sym a "let"))
-      (append-child a form blist)
-      (append-child a form inner)
-      form)))
-
-;;; `(let ((<last binding>)) <body...> (Unit))`: the innermost frame, whose
-;;; single binder is the last target clause (the graph header when there is
-;;; none).
-(define [(proj-inner-let [a Arena] [g Int] [binds (Vec Int)] [body (Vec Int)]) Int]
-  (let (([form Int] (proj-node a KIND-LIST ""))
-        ([blist Int] (proj-node a KIND-LIST ""))
-        ([unitlist Int] (proj-node a KIND-LIST "")))
-    (begin
-      (append-child a blist
-        (if (= (vec-len binds) 0) g (vec-at binds (- (vec-len binds) 1))))
-      (append-child a form (proj-sym a "let"))
-      (append-child a form blist)
-      (let xloop (([x Int] 0))
-        (if (>= x (vec-len body))
-            0
-            (begin (append-child a form (vec-at body x)) (xloop (+ x 1)))))
-      (append-child a unitlist (proj-sym a "Unit"))
-      (append-child a form unitlist)
-      form)))
-
-;;; Wrap one single-binding `let` per earlier binding, right-to-left, with the
-;;; graph header outermost: the manifest's declaration order is the evaluation
-;;; order, and every initialiser stays in the scope of the binders before it.
-;;;
-;;; One `let` carrying several bindings would be re-hoisted by the nanopass
-;;; control hoister as soon as a *later* initialiser performs an effect, and
-;;; that hoist loses the earlier binders (`(build:obj-path geo)` then reads a
-;;; zero); nested single-binding frames keep every projection intact.
-(define [(proj-wrap-binds [a Arena] [g Int] [binds (Vec Int)] [inner Int]) Int]
-  (let (([n Int] (vec-len binds)))
-    (let loop (([w Int] (- n 2)) ([acc Int] inner))
-      (if (< w 0)
-          (if (= n 0) acc (proj-let-around a g acc))
-          (loop (- w 1) (proj-let-around a (vec-at binds w) acc))))))
-
-;;; Splice a validated `(project ...)` at root `i`: `build` replaces the form,
-;;; `main` is appended with the same leaf unit.
-(define [(proj-splice [p Prog] [i Int]) Int]
-  (let (([a Arena] (. p arena))
-        ([form Int] (vec-at (ar-roots a) i))
-        ([uid Int] (root-unit-of p i))
-        ([kids (Vec Int)] (proj-children p form))
-        ([binds (Vec Int)] (vec-new))
-        ([body (Vec Int)] (vec-new))
-        ([declared (Vec String)] (vec-new))
-        ([roles (Vec Int)] (vec-new))
-        ([version (Vec Int)] (vec-new)))
-    (begin
-      ;; pass 1: clauses -> binding / body nodes, in declaration order
-      (let pass (([k Int] 2))
-        (if (>= k (vec-len kids))
-            (Unit)
-            (let (([node Int] (vec-at kids k)))
-              (if (and (= (kind-of p node) KIND-SYM) (= (proj-kw-tag? p node) 1))
-                  (begin (vec-push! version (vec-at kids (+ k 1))) (pass (+ k 2)))
-                  (let (([role Int] (proj-role (name-of p (head-of p node)))))
-                    (begin
-                      (if (>= role 5)
-                          (vec-push! body (proj-thunk-call p a node role))
-                          (begin
-                            (vec-push! binds
-                              (proj-binding p a node role declared roles))
-                            (vec-push! declared (name-of p (child p node 1)))
-                            (vec-push! roles role)))
-                      (pass (+ k 1))))))))
-      ;; `(graph (build-graph "name" "version"))` — the header binding
-      (let (([gcall Int] (proj-node a KIND-LIST ""))
-            ([gbinding Int] (proj-node a KIND-LIST ""))
-            ([ver-node Int] (if (> (vec-len version) 0)
-                                (vec-at version 0)
-                                (proj-str a ""))))
-        (begin
-          (append-child a gcall (proj-sym a "build-graph"))
-          (proj-adopt a gcall (vec-at kids 1))
-          (proj-adopt a gcall ver-node)
-          (append-child a gbinding (proj-sym a "graph"))
-          (append-child a gbinding gcall)
-          (let (([letform Int] (proj-inner-let a gbinding binds body))
-                ([nested Int] (proj-wrap-binds a gbinding binds letform))
-                ([header Int] (proj-node a KIND-BRACKET ""))
-                ([buildfn Int] (proj-node a KIND-LIST ""))
-                ([rowentry Int] (proj-node a KIND-LIST ""))
-                ([row Int] (proj-node a KIND-LIST ""))
-                ([bdef Int] (proj-node a KIND-LIST ""))
-                ([mainhdr Int] (proj-node a KIND-BRACKET ""))
-                ([mainfn Int] (proj-node a KIND-LIST ""))
-                ([maindef Int] (proj-node a KIND-LIST "")))
-            (begin
-              ;; `(define #:pub #:row ((Build)) [(build) Unit] <let>)`
-              (append-child a buildfn (proj-sym a "build"))
-              (append-child a header buildfn)
-              (append-child a header (proj-sym a "Unit"))
-              (append-child a rowentry (proj-sym a "Build"))
-              (append-child a row rowentry)
-              (append-child a bdef (proj-sym a "define"))
-              (append-child a bdef (proj-sym a "#:pub"))
-              (append-child a bdef (proj-sym a "#:row"))
-              (append-child a bdef row)
-              (append-child a bdef header)
-              (append-child a bdef nested)
-              ;; `(define [(main) Int] (build:run-cli build))`
-              (append-child a mainfn (proj-sym a "main"))
-              (append-child a mainhdr mainfn)
-              (append-child a mainhdr (proj-sym a "Int"))
-              (append-child a maindef (proj-sym a "define"))
-              (append-child a maindef mainhdr)
-              (let (([run Int] (proj-node a KIND-LIST "")))
-                (begin
-                  (append-child a run (proj-sym a "build:run-cli"))
-                  (append-child a run (proj-sym a "build"))
-                  (append-child a maindef run)))
-              ;; roots: `build` replaces the form, `main` joins its unit
-              (vec-set! (ar-roots a) i bdef)
-              (vec-push! (ar-roots a) maindef)
-              (vec-push! (ar-units a) uid)
-              0)))))))
-
-;;; Desugar every `(project ...)` root in place (before registration).
-(define [(expand-projects [p Prog]) Int]
-  (let (([a Arena] (. p arena)))
-    (let loop (([i Int] 0))
-      (if (>= i (vec-len (ar-roots a)))
-          0
-          (let (([form Int] (vec-at (ar-roots a) i)))
-            (begin
-              (if (and (= (kind-of p form) KIND-LIST)
-                       (str= (name-of p (head-of p form)) "project"))
-                  (if (= (proj-check p form) 1)
-                      (begin (proj-splice p i) 0)
-                      0)
-                  0)
-              (loop (+ i 1))))))))
 
 (define [(elab-program [p Prog]) Int]
   (begin
@@ -1510,11 +1012,8 @@
     (register-units p)
     ;; SH-8: the built-in `PlaceElab` heads (`.`, `&*`, `.*`, `ref:proj`)
     (places-init p)
-    ;; `(project ...)` desugars into `build` + `main` before any registration
-    ;; pass sees it (see `expand-projects` above).
-    (expand-projects p)
-    (let (([n Int] (vec-len (ar-roots (. p arena)))))
-      (let loop (([i Int] 0))
+    (let ((n #:of Int (vec-len (ar-roots (. p arena)))))
+      (let loop ((i #:of Int 0))
         (if (>= i n)
           0
           (begin
@@ -1526,27 +1025,27 @@
       ;; them, so an algebra may well mention a signature declared in a unit
       ;; whose forms come later in `ar-roots`; registering signatures first makes
       ;; `sig-find` see it regardless of that order.
-      (let loop2 (([i Int] 0))
+      (let loop2 ((i #:of Int 0))
         (if (>= i n)
           0
-          (let (([form Int] (vec-at (ar-roots (. p arena)) i)))
+          (let ((form #:of Int (vec-at (ar-roots (. p arena)) i)))
             (begin
               (cur-unit-set p (root-unit-of p i))
-              (if (= (kind-of p form) KIND-LIST)
-                (let (([op String] (name-of p (head-of p form))))
+              (if (= (is-list? p form) 1)
+                (let ((op #:of String (name-of p (head-of p form))))
                   (begin
                     (if (str= op "define-sig") (register-sig p form) 0)
                     0))
                 0)
               (loop2 (+ i 1))))))
-      (let loop2b (([i Int] 0))
+      (let loop2b ((i #:of Int 0))
         (if (>= i n)
           0
-          (let (([form Int] (vec-at (ar-roots (. p arena)) i)))
+          (let ((form #:of Int (vec-at (ar-roots (. p arena)) i)))
             (begin
               (cur-unit-set p (root-unit-of p i))
-              (if (= (kind-of p form) KIND-LIST)
-                (let (([op String] (name-of p (head-of p form))))
+              (if (= (is-list? p form) 1)
+                (let ((op #:of String (name-of p (head-of p form))))
                   (cond
                     ((str= op "define") (register-define p form))
                     ((str= op "extern") (register-externs p form))
@@ -1554,7 +1053,7 @@
                     (else 0)))
                 0)
               (loop2b (+ i 1))))))
-      (let loop3 (([k Int] 0))
+      (let loop3 ((k #:of Int 0))
         (if (>= k (vec-len (. p p-decls)))
           0
           (begin
@@ -1564,7 +1063,7 @@
 
 ;;; Driver entry: elaborate every root of `arena` and return the unit.
 (define [(elab-check [arena Arena]) Prog]
-  (let (([p Prog] (new-prog arena)))
+  (let ((p #:of Prog (new-prog arena)))
     (begin
       (elab-program p)
       p)))

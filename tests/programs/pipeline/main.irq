@@ -2,7 +2,7 @@
 
 (define [(main) Int]
   (begin
-    (let (([parts (Vec String)] (vec-new)))
+    (let ((parts #:of (Vec String) (vec-new)))
       (begin
         (vec-push! parts "alpha")
         (vec-push! parts "beta")
@@ -17,7 +17,7 @@
     (exit 0)))
 
 (define [(vec-of [a String] [b String]) (Vec String)]
-  (let (([v (Vec String)] (vec-new)))
+  (let ((v #:of (Vec String) (vec-new)))
     (begin
       (vec-push! v a)
       (vec-push! v b)

@@ -108,7 +108,7 @@
     (vec-push! (. cg cg-t-a) -1)
     (vec-push! (. cg cg-t-b) -1)
     (vec-push! (. cg cg-t-c) -1)
-    (let (([b Int] (- (vec-len (. cg cg-blk-fn)) 1)))
+    (let ((b #:of Int (- (vec-len (. cg cg-blk-fn)) 1)))
       (begin
         ;; first block of a function is its entry
         (if (< (vec-at (. cg cg-fn-blk) fn) 0)
@@ -148,8 +148,8 @@
 ;;; Intern a callee name: the index is what a `call` instruction stores, so the
 ;;; emitter resolves each distinct callee exactly once.
 (define [(cg-callee [cg Cg] [name String]) Int]
-  (let (([a Arena] (. cg cg-arena)))
-    (let loop (([i Int] 0))
+  (let ((a #:of Arena (. cg cg-arena)))
+    (let loop ((i #:of Int 0))
       (if (>= i (vec-len (. cg cg-callees)))
         (begin
           (vec-push! (. cg cg-callees) (add-node a 0 name 0))
@@ -162,9 +162,9 @@
   (node-text (. cg cg-arena) (vec-at (. cg cg-callees) id)))
 
 (define [(cg-args-begin [cg Cg] [vals (Vec Int)]) Int]
-  (let (([start Int] (vec-len (. cg cg-args))))
+  (let ((start #:of Int (vec-len (. cg cg-args))))
     (begin
-      (let loop (([k Int] 0))
+      (let loop ((k #:of Int 0))
         (if (>= k (vec-len vals))
           0
           (begin (vec-push! (. cg cg-args) (vec-at vals k)) (loop (+ k 1)))))

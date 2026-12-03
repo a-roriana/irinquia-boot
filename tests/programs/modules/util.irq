@@ -4,5 +4,5 @@
   (+ (. p left) (. p right)))
 
 (define [(repeat-str [s String] [n Int]) String]
-  (let loop (([i Int] 0) ([acc String] ""))
+  (let loop ((i #:of Int 0) (acc #:of String ""))
     (if (= i n) acc (loop (+ i 1) (str-concat acc s)))))

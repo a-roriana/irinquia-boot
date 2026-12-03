@@ -66,6 +66,12 @@
   [#:effect (build-lib [id String] [root String] [module-root String] [deps String]) Lib]
   [#:effect (build-exe [id String] [root String] [module-root String]
                        [deps String] [objects String] [link-flags String]) Exe]
+  ;; `#:elab (sugar ref build)` on an `(exe ...)` clause: same target, but the
+  ;; compiler entry is *generated* so only the selected `std/elab/*` rule sets
+  ;; are linked in (`build:elab-entry`).
+  [#:effect (build-exe-elab [id String] [root String] [module-root String]
+                            [deps String] [objects String] [link-flags String]
+                            [elab String]) Exe]
   [#:effect (build-step [name String] [body (fn Unit)]) Unit]
   [#:effect (build-do [body (fn Unit)]) Unit])
 
@@ -111,7 +117,7 @@
 (define [(build:sh [cmd String]) Unit]
   (begin
     (println (str-concat "+ " cmd))
-    (let (([st Int] (manual-proof "irq_system runs cmd in a shell and returns its wait status"
+    (let ((st #:of Int (manual-proof "irq_system runs cmd in a shell and returns its wait status"
                          (irq_system cmd))))
       (if (= st 0)
           (Unit)
@@ -119,13 +125,13 @@
 
 ;;; The `irq` compiler invoked for `(exe ...)` clauses.
 (define [(build:compiler) String]
-  (let (([e String] (manual-proof "IRQ names the compiler; unset reads as the default"
+  (let ((e #:of String (manual-proof "IRQ names the compiler; unset reads as the default"
                        (irq_getenv "IRQ"))))
     (if (> (str-len e) 0) e "irq")))
 
 ;;; The C compiler used for `(c-obj ...)` clauses.
 (define [(build:cc) String]
-  (let (([e String] (manual-proof "IRQ_CC names the C compiler; unset reads as the default"
+  (let ((e #:of String (manual-proof "IRQ_CC names the C compiler; unset reads as the default"
                        (irq_getenv "IRQ_CC"))))
     (if (> (str-len e) 0) e "cc")))
 
@@ -137,7 +143,7 @@
 
 ;;; The directory part of `path` (`selfhost/main.irq` -> `selfhost`).
 (define [(build:dir-of [path String]) String]
-  (let loop (([i Int] (- (str-len path) 1)))
+  (let loop ((i #:of Int (- (str-len path) 1)))
     (if (< i 0)
         ""
         (if (= (str-at path i) 47)
@@ -149,7 +155,7 @@
 (define [(build:mr-flag [root String] [module-root String]) String]
   (if (= (str-len module-root) 0)
       ""
-      (let (([dir String] (build:dir-of root)))
+      (let ((dir #:of String (build:dir-of root)))
         (if (= (str-len dir) 0)
             ""
             (str-concat " -M " (str-concat module-root (str-concat "=" dir)))))))
@@ -159,7 +165,7 @@
 ;;; splice that variable into a shell command, so `$(...)` still expands).
 (define [(build:exe-cmd [id String] [root String] [module-root String]
                         [deps String] [objects String] [link-flags String]) String]
-  (let (([ld String] (if (= (str-len link-flags) 0)
+  (let ((ld #:of String (if (= (str-len link-flags) 0)
                          objects
                          (str-concat objects (str-concat " " link-flags)))))
     (str-concat "IRQ_LD_EXTRA='" 
@@ -173,11 +179,93 @@
                     (str-concat " "
                       (str-concat deps (build:mr-flag root module-root)))))))))))))
 
+;;; --- `#:elab (...)`: the generated, selectively-linked compiler entry ------
+;;;
+;;; `(exe demo #:root "selfhost/main.irq" #:elab (sugar ref build) ...)` makes
+;;; `build-exec` write `target/<id>-entry.irq` — an entry that imports the
+;;; `selfhost` driver *plus only the requested `std/elab/*` rule sets* — and
+;;; compiles that instead of `#:root`.  A bare `#:root "selfhost/main.irq"`
+;;; with no `#:elab` still yields the core-only compiler.
+
+;;; `"sugar ref build"` -> `("sugar" "ref" "build")`.
+(define [(build:elab-mods [s String]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 0) (start #:of Int 0))
+      (if (>= i (str-len s))
+        (begin
+          (if (> i start) (begin (vec-push! out (str-sub s start (- i start))) (Unit)) (Unit))
+          out)
+        (if (= (str-at s i) 32)
+          (begin
+            (if (> i start) (begin (vec-push! out (str-sub s start (- i start))) (Unit)) (Unit))
+            (loop (+ i 1) (+ i 1)))
+          (loop (+ i 1) start))))))
+
+;;; `(if (elab-sugar-claim head) #t (if ... #f))`
+(define [(build:claim-chain [ms (Vec String)] [i Int]) String]
+  (if (>= i (vec-len ms))
+    "#f"
+    (str-concat "(if (elab-"
+      (str-concat (vec-at ms i)
+        (str-concat "-claim head) #t "
+          (str-concat (build:claim-chain ms (+ i 1)) ")"))))))
+
+;;; The first rule that actually changes the form wins; an unchanged result
+;;; means "not mine", so the next module gets a turn.
+(define [(build:rewrite-chain [ms (Vec String)] [i Int]) String]
+  (if (>= i (vec-len ms))
+    "form"
+    (if (= (+ i 1) (vec-len ms))
+      (str-concat "(elab-" (str-concat (vec-at ms i) "-rewrite head form)"))
+      (str-concat "(let ((r #:of String (elab-)"
+        (str-concat (vec-at ms i)
+          (str-concat "-rewrite head form))) (if (str= r form) "
+            (str-concat (build:rewrite-chain ms (+ i 1)) " r))")))))))
+
+;;; Concatenate `parts` in order.
+(define [(build:join [parts (Vec String)]) String]
+  (let ((n #:of Int (vec-len parts)))
+    (if (= n 0)
+      ""
+      (let loop ((i #:of Int 1) (acc #:of String (vec-at parts 0)))
+        (if (>= i n)
+          acc
+          (loop (+ i 1) (str-concat acc (vec-at parts i))))))))
+
+;;; The entry source for `#:elab (mod ...)`: the `selfhost` driver plus only
+;;; the requested `std/elab/*` rule sets, behind one `Elab` algebra.
+(define [(build:elab-entry [id String] [mods String]) String]
+  (let ((ms #:of (Vec String) (build:elab-mods mods))
+        (parts #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! parts
+        (str-concat ";;; generated by std/build.irq — #:elab (" (str-concat mods ")\n")))
+      (vec-push! parts "(import selfhost:driver)\n")
+      (vec-push! parts "(import selfhost:elab_hook)\n")
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len ms))
+          0
+          (begin
+            (vec-push! parts
+              (str-concat "(import std:elab:" (str-concat (vec-at ms i) ")\n")))
+            (loop (+ i 1)))))
+      (vec-push! parts "(define-alg (Elab) #:as elab-entry\n")
+      (vec-push! parts "  (define #:effect (elab-claim [head String] #:cont k)\n")
+      (vec-push! parts
+        (str-concat "    (continue k " (str-concat (build:claim-chain ms 0) "))\n")))
+      (vec-push! parts "  (define #:effect (elab-rewrite [head String] [form String] #:cont k)\n")
+      (vec-push! parts
+        (str-concat "    (continue k " (str-concat (build:rewrite-chain ms 0) "))\n")))
+      (vec-push! parts ")\n\n")
+      (vec-push! parts "(define [(main) Int]\n")
+      (vec-push! parts "  (with-alg (elab-entry) (selfhost-main)))\n")
+      (build:join parts))))
+
 ;;; --- argv scanning (both algebras live in one process) -------------------
 
 ;;; `#t` iff `--plan` appears anywhere after the program name.
 (define [(build:plan?) Bool]
-  (let loop (([i Int] 1))
+  (let loop ((i #:of Int 1))
     (if (>= i (argc))
         #f
         (if (str= (argv i) "--plan") #t (loop (+ i 1))))))
@@ -185,10 +273,10 @@
 ;;; The selected target/step id: the first argv entry after the program
 ;;; name that is not a `--flag` ("" = build/run everything).
 (define [(build:selected) String]
-  (let loop (([i Int] 1))
+  (let loop ((i #:of Int 1))
     (if (>= i (argc))
         ""
-        (let (([a String] (argv i)))
+        (let ((a #:of String (argv i)))
           (if (str= a "--plan")
               (loop (+ i 1))
               (if (str= a "--exec")
@@ -199,7 +287,7 @@
 
 ;;; Does this id participate in this run?  No selection means yes.
 (define [(build:requested? [id String]) Bool]
-  (let (([sel String] (build:selected)))
+  (let ((sel #:of String (build:selected)))
     (if (= (str-len sel) 0) #t (str= sel id))))
 
 ;;; --- PlanAlgebra: `--plan` prints, nothing else happens -------------------
@@ -221,6 +309,13 @@
                              [deps String] [objects String] [link-flags String] #:cont k)
     (begin (println (nd6 "exe" id root module-root deps objects link-flags))
       (continue k (Exe id root module-root deps objects link-flags (build:bin-file id)))))
+  ;; The plan is byte-identical with and without `#:elab` — `--plan` describes
+  ;; the *declared* root, never the generated entry.
+  (define #:effect (build-exe-elab [id String] [root String] [module-root String]
+                                 [deps String] [objects String] [link-flags String]
+                                 [elab String] #:cont k)
+    (begin (println (nd6 "exe" id root module-root deps objects link-flags))
+      (continue k (Exe id root module-root deps objects link-flags (build:bin-file id)))))
   (define #:effect (build-step [name String] [body (fn Unit)] #:cont k)
     (begin (println (nd1 "step" name))
       (continue k (Step name))))
@@ -236,7 +331,7 @@
   (define #:effect (build-dep [id String] [path String] #:cont k)
     (continue k (Dep id path)))
   (define #:effect (build-c-obj [id String] [src String] [cflags String] #:cont k)
-    (let (([out String] (build:obj-file id)))
+    (let ((out #:of String (build:obj-file id)))
       (begin
         (if (build:requested? id)
             (build:sh
@@ -254,11 +349,29 @@
     (continue k (Lib id root module-root deps)))
   (define #:effect (build-exe [id String] [root String] [module-root String]
                              [deps String] [objects String] [link-flags String] #:cont k)
-    (let (([out String] (build:bin-file id)))
+    (let ((out #:of String (build:bin-file id)))
       (begin
         (if (build:requested? id)
             (build:sh (build:exe-cmd id root module-root deps objects link-flags))
             (Unit))
+        (continue k (Exe id root module-root deps objects link-flags out)))))
+  ;; Same target, but the source compiled is the *generated* entry that links
+  ;; only the selected `std/elab/*` rule sets.  `--plan` never reaches here, so
+  ;; the manifest tree stays artefact-free until a real build.
+  (define #:effect (build-exe-elab [id String] [root String] [module-root String]
+                                 [deps String] [objects String] [link-flags String]
+                                 [elab String] #:cont k)
+    (let ((out #:of String (build:bin-file id))
+          (entry #:of String (str-concat "target/" (str-concat id "-entry.irq"))))
+      (begin
+        (if (build:requested? id)
+          (begin
+            (build:sh "mkdir -p target")
+            (if (write-file entry (build:elab-entry id elab))
+              (Unit)
+              (begin (eprint "irq-build: cannot write ") (eprint entry) (exit 1)))
+            (build:sh (build:exe-cmd id entry module-root (str-concat deps " -M selfhost=selfhost -M std=std") objects link-flags)))
+          (Unit))
         (continue k (Exe id root module-root deps objects link-flags out)))))
   (define #:effect (build-step [name String] [body (fn Unit)] #:cont k)
     (begin

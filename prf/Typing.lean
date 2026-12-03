@@ -102,7 +102,7 @@ inductive Typing : {tv : Nat} → (Δ : TyEnv tv) →
   | tAbsurd {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in Γ_mid Γ_out : Ctx tv d n}
       {v : Val tv d n} {a : Ty tv d} :
       Typing Δ Γ_in v .bot Γ_mid →
-      CtxSameShape Γ_mid Γ_out →
+      (∀ z : Fin n, (Γ_out.get z).ty = (Γ_mid.get z).ty) →
       (∀ z : Fin n, Upper.le (Γ_out.get z).mod.upper (Γ_mid.get z).mod.upper = true) →
       Typing Δ Γ_in (.absurd a v) a Γ_out
 
@@ -132,12 +132,6 @@ inductive Typing : {tv : Nat} → (Δ : TyEnv tv) →
         e b (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, m_ref_out, []⟩ Γ_out) →
       m_ref_out.discharged = true →
       Typing Δ Γ_in (.borrowOuter r bk x e) b Γ_out
-
-  | tEndReg {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in Γ_out : Ctx tv d n}
-      {k : Fin d} {e : Expr tv d n} {b : Ty tv d} :
-      b.survivesCut k = true →
-      Typing Δ (Ctx.cut k Γ_in) e b Γ_out →
-      Typing Δ Γ_in (.endReg k e) b Γ_out
 
   | tNew {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ_in Γ_out : Ctx tv d n}
       {r : Reg d} {v : Val tv d n} {a : Ty tv d} :

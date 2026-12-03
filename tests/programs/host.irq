@@ -12,7 +12,7 @@
 
 (define [(main) Int]
   (begin
-    (let (([xs (Vec Int)] (vec-new)))
+    (let ((xs #:of (Vec Int) (vec-new)))
       (begin
         (vec-push! xs 1)
         (vec-push! xs 2)

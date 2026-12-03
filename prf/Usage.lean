@@ -21,9 +21,6 @@ def renR {d d' : Nat} (ρ : Fin d → Fin d') (l : Loan d) : Loan d' :=
 def strengthen {d : Nat} (l : Loan (d + 1)) : Option (Loan d) :=
   l.reg.strengthen.map (fun r' => ⟨r', l.kind⟩)
 
-def survivesCut {d : Nat} (k : Fin d) (l : Loan d) : Bool :=
-  l.reg.survivesCut k
-
 end Loan
 
 /-- Context entry `x : (ty, mod, loans)` at type-var depth `tv` and region depth `d`,
@@ -87,21 +84,6 @@ def popLocal {tv d n : Nat} : Ctx tv (d + 1) n → Ctx tv d n
         , mod   := b.mod
         , loans := b.loans.filterMap Loan.strengthen }
         (popLocal Γ)
-
-/-- Computable `CutEnv(k, Γ)` for `end-reg_k`: disables bindings mentioning `≤ k`,
-    and strips released loans `≤ k` from surviving hosts. -/
-def cut {tv d n : Nat} : (k : Fin d) → Ctx tv d n → Ctx tv d n
-  | _, .empty => .empty
-  | k, .extend b Γ =>
-      .extend (if b.ty.survivesCut k then
-                 { ty    := b.ty
-                 , mod   := b.mod
-                 , loans := b.loans.filter (Loan.survivesCut k) }
-               else
-                 { ty    := b.ty
-                 , mod   := ⟨b.mod.lower, .u0⟩
-                 , loans := [] })
-        (cut k Γ)
 
 end Ctx
 

@@ -44,7 +44,6 @@ inductive Term : TermSort → (tv d n : Nat) → Type where
   | absurd         {tv d n : Nat} (a : Ty tv d) (v : Term .val tv d n) : Term .expr tv d n
   | borrowLocal    {tv d n : Nat} (bk : BorrowKind) (x : Fin n) (body : Term .expr tv (d + 1) (n + 1)) : Term .expr tv d n
   | borrowOuter    {tv d n : Nat} (r : Fin d) (bk : BorrowKind) (x : Fin n) (body : Term .expr tv d (n + 1)) : Term .expr tv d n
-  | endReg         {tv d n : Nat} (k : Fin d) (body : Term .expr tv d n) : Term .expr tv d n
   | refNew         {tv d n : Nat} (r : Reg d) (v : Term .val tv d n) : Term .expr tv d n
   | get            {tv d n : Nat} (v : Term .val tv d n) : Term .expr tv d n
   | replace        {tv d n : Nat} (v1 v2 : Term .val tv d n) : Term .expr tv d n
@@ -88,7 +87,6 @@ def renTerm {s : TermSort} {tv d n m : Nat} (ρ : Fin n → Fin m) :
   | .absurd a v            => .absurd a (renTerm ρ v)
   | .borrowLocal bk x e    => .borrowLocal bk (ρ x) (renTerm (liftRen ρ) e)
   | .borrowOuter r bk x e  => .borrowOuter r bk (ρ x) (renTerm (liftRen ρ) e)
-  | .endReg k e            => .endReg k (renTerm ρ e)
   | .refNew r v            => .refNew r (renTerm ρ v)
   | .get v                 => .get (renTerm ρ v)
   | .replace v1 v2         => .replace (renTerm ρ v1) (renTerm ρ v2)
@@ -129,7 +127,6 @@ def renTermR {s : TermSort} {tv d d' n : Nat} (ρ : Fin d → Fin d') :
   | .absurd a v            => .absurd (a.renR ρ) (renTermR ρ v)
   | .borrowLocal bk x e    => .borrowLocal bk x (renTermR (Reg.liftRen ρ) e)
   | .borrowOuter r bk x e  => .borrowOuter (ρ r) bk x (renTermR ρ e)
-  | .endReg k e            => .endReg (ρ k) (renTermR ρ e)
   | .refNew r v            => .refNew (r.ren ρ) (renTermR ρ v)
   | .get v                 => .get (renTermR ρ v)
   | .replace v1 v2         => .replace (renTermR ρ v1) (renTermR ρ v2)
@@ -178,7 +175,6 @@ def notBorrowedTerm {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n �
   | .absurd _ v             => notBorrowedTerm x v
   | .borrowLocal _ y e      => (y.val != x.val) && notBorrowedTerm x.succ e
   | .borrowOuter _ _ y e    => (y.val != x.val) && notBorrowedTerm x.succ e
-  | .endReg _ e             => notBorrowedTerm x e
   | .refNew _ v             => notBorrowedTerm x v
   | .get v                  => notBorrowedTerm x v
   | .replace v1 v2          => notBorrowedTerm x v1 && notBorrowedTerm x v2
@@ -220,8 +216,7 @@ def subTerm {s : TermSort} {tv d n m : Nat} (σ : Fin n → Val tv d m) :
   | .borrowOuter r bk y e   =>
       match σ y with
       | .var y' => .borrowOuter r bk y' (subTerm (liftSubTerm σ) e)
-      | v       => .endReg r (.letIn (.val v) (shiftRTerm (subTerm (liftSubTerm σ) e)))
-  | .endReg k e             => .endReg k (subTerm σ e)
+      | v       => .letIn (.val v) (shiftRTerm (subTerm (liftSubTerm σ) e))
   | .refNew r v             => .refNew r (subTerm σ v)
   | .get v                  => .get (subTerm σ v)
   | .replace v1 v2          => .replace (subTerm σ v1) (subTerm σ v2)
@@ -262,7 +257,6 @@ def hasFreeVar {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n → Boo
   | .absurd _ v             => hasFreeVar x v
   | .borrowLocal _ y e      => (y.val == x.val) || hasFreeVar x.succ e
   | .borrowOuter _ _ y e    => (y.val == x.val) || hasFreeVar x.succ e
-  | .endReg _ e             => hasFreeVar x e
   | .refNew _ v             => hasFreeVar x v
   | .get v                  => hasFreeVar x v
   | .replace v1 v2          => hasFreeVar x v1 || hasFreeVar x v2

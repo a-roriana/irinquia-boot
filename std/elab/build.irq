@@ -1,0 +1,277 @@
+;;; std/elab/build.irq — the `(project ...)` build DSL.
+;;;
+;;; The core compiler no longer knows this form: `selfhost/elab_unit.irq` used
+;;; to own a ~510-line `proj-*` desugarer, and it now lives here as a plain
+;;; source-to-source rule.  A manifest root expands to the two defines
+;;; `std/build.irq` documents:
+;;;
+;;;   (define #:pub #:row ((Build)) [(build) Unit] (let (...) ... (Unit)))
+;;;   (define [(main) Int] (build:run-cli build))
+;;;
+;;; The `let` bindings are the target clauses in declaration order (a leading
+;;; `graph` binding emits the header through `build-graph`); `step` / `do`
+;;; clauses become thunked calls in the `let` body, so `--plan` evaluates none
+;;; of their expressions.  A clause the rule does not fully understand makes it
+;;; return the form unchanged, so the core elaborator reports `project` as an
+;;; unknown head instead of a half-desugared mess.
+
+(module std:elab:build)
+
+(import std:elab:base)
+
+;;; --- the claim table -------------------------------------------------------
+
+(define #:pub [(elab-build-claim [head String]) Bool] (str= head "project"))
+
+;;; --- clause vocabulary -----------------------------------------------------
+
+;;; 1 dep, 2 c-obj, 3 lib, 4 exe, 5 step, 6 do, 0 unknown.
+(define [(sx-role [h String]) Int]
+  (if (str= h "dep") 1
+    (if (str= h "c-obj") 2
+      (if (str= h "lib") 3
+        (if (str= h "exe") 4
+          (if (str= h "step") 5
+            (if (str= h "do") 6 0)))))))
+
+;;; Which `#:keyword`s each target clause accepts (mirrors `proj-kw-ok`).
+(define [(sx-kw-ok [role Int] [kw String]) Bool]
+  (if (= role 1)
+    (str= kw "#:path")
+    (if (= role 2)
+      (if (str= kw "#:src") #t (str= kw "#:cflags"))
+      (if (= role 3)
+        (if (str= kw "#:root") #t
+          (if (str= kw "#:module-root") #t (str= kw "#:deps")))
+        (if (str= kw "#:root") #t
+          (if (str= kw "#:module-root") #t
+            (if (str= kw "#:deps") #t
+              (if (str= kw "#:objects") #t (if (str= kw "#:link-flags") #t (str= kw "#:elab"))))))))))
+
+;;; The value after `kw`, or "" when the keyword is absent.
+(define [(sx-kw-value [c (Vec String)] [kw String]) String]
+  (let loop ((i #:of Int 2))
+    (if (>= i (vec-len c))
+      ""
+      (if (str= (vec-at c i) kw)
+        (if (< (+ i 1) (vec-len c)) (vec-at c (+ i 1)) "")
+        (loop (+ i 1))))))
+
+;;; `(str-concat a (str-concat " " b))` over `v` — the join `proj-join` built.
+(define [(sx-join-expr [v (Vec String)]) String]
+  (let ((n #:of Int (vec-len v)))
+    (if (= n 0)
+      ""
+      (if (= n 1)
+        (vec-at v 0)
+        (let loop ((k #:of Int (- n 2)) (acc #:of String (vec-at v (- n 1))))
+          (if (< k 0)
+            acc
+            (loop (- k 1) (str-concat (vec-at v k) (str-concat " " acc)))))))))
+
+;;; The index of `id` in `ids`, or -1.
+(define [(sx-index [ids (Vec String)] [id String]) Int]
+  (let loop ((i #:of Int 0))
+    (if (>= i (vec-len ids))
+      -1
+      (if (str= (vec-at ids i) id) i (loop (+ i 1))))))
+
+;;; The `build:*` projection one `#:deps` / `#:objects` entry contributes, by
+;;; the role of the clause it names.  An unknown reference invalidates the
+;;; whole form (`ok` is cleared) exactly like `proj-check` did.
+(define [(sx-ref-part [id String] [ids (Vec String)] [roles (Vec Int)]
+                      [ok (Vec Int)]) String]
+  (let ((i #:of Int (sx-index ids id)))
+    (if (< i 0)
+      (begin (vec-push! ok 0) "")
+      (let ((r #:of Int (vec-at roles i)))
+        (if (= r 1)
+          (sx-call "build:dep-flag" (sx1 id))
+          (if (= r 3)
+            (sx-call "build:lib-flag" (sx1 id))
+            (sx-call "build:obj-path" (sx1 id))))))))
+
+;;; The joined projection of a `#:deps` / `#:objects` value (a list of ids).
+(define [(sx-refs [value String] [ids (Vec String)] [roles (Vec Int)]
+                  [ok (Vec Int)]) String]
+  (if (= (str-len value) 0)
+    ""
+    (let ((p #:of (Vec String) (sx-parts value)))
+      (if (= (vec-len p) 0)
+        (begin (vec-push! ok 0) "")
+        (let ((out #:of (Vec String) (vec-new)))
+          (begin
+            (let loop ((i #:of Int 0))
+              (if (>= i (vec-len p))
+                0
+                (begin
+                  (vec-push! out (sx-ref-part (vec-at p i) ids roles ok))
+                  (loop (+ i 1)))))
+            (sx-join-expr out)))))))
+
+;;; `(lambda () body ... (Unit))`
+(define [(sx-thunk [c (Vec String)] [from Int]) String]
+  (let ((args #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! args "()")
+      (let loop ((i #:of Int from))
+        (if (>= i (vec-len c))
+          0
+          (begin (vec-push! args (vec-at c i)) (loop (+ i 1)))))
+      (vec-push! args "(Unit)")
+      (sx-call "lambda" args))))
+
+;;; One clause -> its `let` binding (roles 1-4) or its body call (roles 5-6).
+(define [(sx-target [c (Vec String)] [role Int] [ids (Vec String)]
+                    [roles (Vec Int)] [ok (Vec Int)]) String]
+  (let ((id #:of String (vec-at c 1)))
+    (if (= role 1)
+      (sx-call "build-dep"
+        (sx2 (sx-quote id) (sx-opt (sx-kw-value c "#:path"))))
+      (if (= role 2)
+        (sx-call "build-c-obj"
+          (sx3 (sx-quote id)
+               (sx-opt (sx-kw-value c "#:src"))
+               (sx-opt (sx-kw-value c "#:cflags"))))
+        (if (= role 3)
+          (sx-call "build-lib"
+            (sx4 (sx-quote id)
+                 (sx-opt (sx-kw-value c "#:root"))
+                 (let ((mr #:of String (sx-kw-value c "#:module-root")))
+                   (if (= (str-len mr) 0) (sx-quote id) mr))
+                 (sx-opt (sx-refs (sx-kw-value c "#:deps") ids roles ok))))
+          (if (= role 4)
+            (let ((elab #:of String (sx-kw-value c "#:elab")))
+              (if (= (str-len elab) 0)
+                (sx-call "build-exe"
+                  (sx6 (sx-quote id)
+                       (sx-opt (sx-kw-value c "#:root"))
+                       (sx-opt (sx-kw-value c "#:module-root"))
+                       (sx-opt (sx-refs (sx-kw-value c "#:deps") ids roles ok))
+                       (sx-opt (sx-refs (sx-kw-value c "#:objects") ids roles ok))
+                       (sx-opt (sx-kw-value c "#:link-flags"))))
+                (sx-call "build-exe-elab"
+                  (sx7 (sx-quote id)
+                       (sx-opt (sx-kw-value c "#:root"))
+                       (sx-opt (sx-kw-value c "#:module-root"))
+                       (sx-opt (sx-refs (sx-kw-value c "#:deps") ids roles ok))
+                       (sx-opt (sx-refs (sx-kw-value c "#:objects") ids roles ok))
+                       (sx-opt (sx-kw-value c "#:link-flags"))
+                       (sx-quote (sx-join (sx-parts elab) " "))))))
+          (if (= role 5)
+            (sx-call "build-step"
+              (sx2 (vec-at c 1) (sx-thunk c 2)))
+            (sx-call "build-do" (sx1 (sx-thunk c 1))))))))))
+
+;;; --- the rule ----------------------------------------------------------------
+
+(define [(sx-project [form String]) String]
+  (let ((p #:of (Vec String) (sx-parts form)))
+    (if (< (vec-len p) 3)
+      form
+      (let ((rest #:of (Vec String) (vec-new)))
+        (begin
+          (let loop ((i #:of Int 2))
+            (if (>= i (vec-len p))
+              0
+              (begin (vec-push! rest (vec-at p i)) (loop (+ i 1)))))
+          (let ((v #:of (Vec String) (vec-new))
+                (clauses #:of (Vec String) (vec-new))
+                (bad #:of (Vec Int) (vec-new)))
+            (begin
+              (let loop ((i #:of Int 0))
+                (if (>= i (vec-len rest))
+                  0
+                  (if (str= (vec-at rest i) "#:version")
+                    (if (< (+ i 1) (vec-len rest))
+                      (begin
+                        (vec-push! v (vec-at rest (+ i 1)))
+                        (loop (+ i 2)))
+                      (begin (vec-push! bad 1) 0))
+                    (begin
+                      (vec-push! clauses (vec-at rest i))
+                      (loop (+ i 1))))))
+              (if (= (vec-len bad) 1)
+                form
+                (sx-project-build form p clauses (if (= (vec-len v) 0) "" (vec-at v 0)))))))))))
+
+(define [(sx-project-build [form String] [p (Vec String)] [clauses (Vec String)]
+                           [ver String]) String]
+  (let ((ids #:of (Vec String) (vec-new))
+        (roles #:of (Vec Int) (vec-new))
+        (binds #:of (Vec String) (vec-new))
+        (body #:of (Vec String) (vec-new))
+        (ok #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len clauses))
+          0
+          (let ((c #:of (Vec String) (sx-parts (vec-at clauses i))))
+            (if (< (vec-len c) 2)
+              (begin (vec-push! ok 0) 0)
+              (let ((role #:of Int (sx-role (vec-at c 0))))
+                (if (= role 0)
+                  (begin (vec-push! ok 0) 0)
+                  (begin
+                    (vec-push! ids (vec-at c 1))
+                    (vec-push! roles role)
+                    (if (>= role 5)
+                      (vec-push! body (sx-target c role ids roles ok))
+                      (begin
+                        ;; a target clause carries only its known keywords
+                        (let kloop ((k #:of Int 2))
+                          (if (>= k (vec-len c))
+                            0
+                            (if (not (sx-kw-ok role (vec-at c k)))
+                              (begin (vec-push! ok 0) 0)
+                              (if (>= (+ k 1) (vec-len c))
+                                (begin (vec-push! ok 0) 0)
+                                (kloop (+ k 2))))))
+                        ;; A target clause becomes a *binder*:
+                      ;; `(runtime (build-c-obj "runtime" ...))`, not just the
+                      ;; initialiser call — `sx-project-let` wraps each entry
+                      ;; as one single-binding `let`.
+                      (vec-push! binds
+                        (sx-list (sx2 (vec-at c 1)
+                                      (sx-target c role ids roles ok))))))
+                    (loop (+ i 1))))))))
+      (if (> (vec-len ok) 0)
+        form
+        (sx-project-let p binds body ver))))))
+
+;;; `(graph (build-graph "name" "version"))`
+(define [(sx-graph [p (Vec String)] [ver String]) String]
+  (sx-call "graph"
+    (sx1 (sx-call "build-graph" (sx2 (vec-at p 1) ver)))))
+
+;;; The nested single-binding `let` stack plus the two top-level defines.
+(define [(sx-project-let [p (Vec String)] [binds (Vec String)]
+                         [body (Vec String)] [ver String]) String]
+  (let ((n #:of Int (vec-len binds))
+        (tail #:of (Vec String) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len body))
+          0
+          (begin (vec-push! tail (vec-at body i)) (loop (+ i 1)))))
+      (vec-push! tail "(Unit)")
+      ;; innermost frame: the last target clause, or the graph header alone
+      (let ((first #:of String (if (= n 0) (sx-graph p ver) (vec-at binds (- n 1)))))
+        (let ((inner #:of String (sx-call "let" (sx-cons (sx-list (sx1 first)) tail))))
+          (let wloop ((w #:of Int (- n 2)) (acc #:of String inner))
+            (if (< w 0)
+              (let ((final #:of String (if (= n 0)
+                        acc
+                        (sx-call "let"
+                          (sx2 (sx-list (sx1 (sx-graph p ver))) acc)))))
+                (str-concat "(define #:pub #:row ((Build)) [(build) Unit] "
+                  (str-concat final
+                    ")\n(define [(main) Int] (build:run-cli build))")))
+              (wloop (- w 1)
+                (sx-call "let"
+                  (sx2 (sx-list (sx1 (vec-at binds w))) acc))))))))))
+
+;;; --- the entry points the `Elab` algebra dispatches to ---------------------
+
+(define #:pub [(elab-build-rewrite [head String] [form String]) String]
+  (if (str= head "project") (sx-project form) form))

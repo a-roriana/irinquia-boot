@@ -37,22 +37,6 @@ theorem reg_le_ren {d d' : Nat} {ρ : Fin d → Fin d'} (h : RegRen ρ) {a b : R
     simp only [Reg.le, Reg.ren, decide_eq_true_eq, Bool.false_eq_true] at hab ⊢
   exact h.mono _ _ hab
 
-theorem reg_survivesCut_ren {d d' : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ) (r : Reg d)
-    (k : Fin d) : Reg.survivesCut (ρ k) (r.ren ρ) = r.survivesCut k := by
-  cases r with
-  | «local» i =>
-      simp only [Reg.survivesCut, Reg.ren, decide_eq_decide]
-      constructor
-      · intro hlt
-        rcases Nat.lt_or_ge k.val i.val with h | h
-        · exact h
-        · exfalso
-          have h2 := hρ.mono i k h
-          omega
-      · intro hlt
-        exact hρ.strict k i hlt
-  | topReg => rfl
-
 theorem reg_strengthen_ren {d d' : Nat} (ρ : Fin d → Fin d') (r : Reg (d + 1)) (r' : Reg d)
     (h : r.strengthen = some r') : (r.ren (Reg.liftRen ρ)).strengthen = some (r'.ren ρ) := by
   cases r with
@@ -179,37 +163,6 @@ theorem ty_wfAt_ren {tv d d' : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ)
   | contD r m g q b ih =>
       simp only [Ty.wfAt, Bool.and_eq_true, Reg.wfAt, Ty.renR] at h ⊢
       exact ⟨reg_le_ren hρ h.1, ih hρ bd h.2⟩
-
-theorem ty_survivesCut_ren {tv d d' : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ)
-    (a : Ty tv d) (k : Fin d) :
-    (a.renR ρ).survivesCut (ρ k) = a.survivesCut k := by
-  induction a with
-  | var i => rfl
-  | unit => rfl
-  | bot => rfl
-  | prod a b iha ihb => simp [Ty.survivesCut, Ty.renR, iha hρ k, ihb hρ k]
-  | sum a b iha ihb => simp [Ty.survivesCut, Ty.renR, iha hρ k, ihb hρ k]
-  | mu body ih => simpa [Ty.survivesCut, Ty.renR] using ih hρ k
-  | arrow r m a b iha ihb =>
-      simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ, iha hρ k, ihb hρ k]
-  | forallTy k' body ih => simpa [Ty.survivesCut, Ty.renR] using ih hρ k
-  | forallReg r m bd body ih =>
-      simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ, ih hρ k]
-  | forallMod m1 m2 body ih => simpa [Ty.survivesCut, Ty.renR] using ih hρ k
-  | forallSig s body ih => simpa [Ty.survivesCut, Ty.renR] using ih hρ k
-  | algPass r m s aid => simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ]
-  | algAct r m g ret aid ih =>
-      simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ, ih hρ k]
-  | dyn s body ih => simpa [Ty.survivesCut, Ty.renR] using ih hρ k
-  | ref r m a ih => simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ, ih hρ k]
-  | contP r m g q => simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ]
-  | contD r m g q b ih => simp [Ty.survivesCut, Ty.renR, reg_survivesCut_ren hρ, ih hρ k]
-
-theorem loan_survivesCut_ren {d d' : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ)
-    (l : Loan d) (k : Fin d) :
-    Loan.survivesCut (ρ k) (l.renR ρ) = Loan.survivesCut k l := by
-  cases l with
-  | mk r kd => exact reg_survivesCut_ren hρ r k
 
 
 theorem reg_strengthen_ren_map {d d' : Nat} (ρ : Fin d → Fin d') (r : Reg (d+1)) :
@@ -386,48 +339,6 @@ theorem ctx_renR_shiftR {tv d d' n : Nat} (ρ : Fin d → Fin d') (Γ : Ctx tv d
 
 
 
-
-set_option linter.unusedSimpArgs false in
-theorem loan_list_ren_cut {d d' : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ) (ls : List (Loan d))
-    (k : Fin d) :
-    (ls.filter (Loan.survivesCut k)).map (Loan.renR ρ)
-      = (ls.map (Loan.renR ρ)).filter (Loan.survivesCut (ρ k)) := by
-  induction ls with
-  | nil => rfl
-  | cons l ls ih =>
-      rw [List.filter_cons, List.map_cons, List.filter_cons, loan_survivesCut_ren hρ]
-      by_cases h : Loan.survivesCut k l = true
-      · simp only [h, Bool.false_eq_true, ↓reduceIte, List.map_cons]
-        exact congrArg _ ih
-      · simp only [h, Bool.false_eq_true, ↓reduceIte]
-        exact ih
-
-/-- Entry-level action of `end-reg_k`. -/
-def entryCut {tv d : Nat} (k : Fin d) (b : CtxEntry tv d) : CtxEntry tv d :=
-  if b.ty.survivesCut k then
-    { ty := b.ty, mod := b.mod, loans := b.loans.filter (Loan.survivesCut k) }
-  else { ty := b.ty, mod := ⟨b.mod.lower, .u0⟩, loans := [] }
-
-set_option linter.unusedSimpArgs false in
-theorem entryRen_entryCut {tv d d' : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ)
-    (b : CtxEntry tv d) (k : Fin d) :
-    entryRen ρ (entryCut k b) = entryCut (ρ k) (entryRen ρ b) := by
-  simp only [entryCut, entryRen, ty_survivesCut_ren hρ]
-  by_cases h : b.ty.survivesCut k = true
-  · simp only [h, Bool.false_eq_true, ↓reduceIte, loan_list_ren_cut hρ]
-  · simp only [h, Bool.false_eq_true, ↓reduceIte, List.map_nil]
-
-theorem ctx_renR_cut {tv d d' n : Nat} {ρ : Fin d → Fin d'} (hρ : RegRen ρ)
-    (Γ : Ctx tv d n) (k : Fin d) :
-    Ctx.renR ρ (Ctx.cut k Γ) = Ctx.cut (ρ k) (Ctx.renR ρ Γ) := by
-  induction Γ with
-  | empty => rfl
-  | extend b Γ ih =>
-      rw [show Ctx.cut k (Ctx.extend b Γ) = Ctx.extend (entryCut k b) (Ctx.cut k Γ) from rfl]
-      rw [ctx_renR_extend, ctx_renR_extend]
-      rw [show Ctx.cut (ρ k) (Ctx.extend (entryRen ρ b) (Ctx.renR ρ Γ))
-            = Ctx.extend (entryCut (ρ k) (entryRen ρ b)) (Ctx.cut (ρ k) (Ctx.renR ρ Γ)) from rfl]
-      rw [ih, entryRen_entryCut hρ]
 
 /-- Entry-level action of `popLocal`. -/
 def entryPop {tv d : Nat} (b : CtxEntry tv (d+1)) : CtxEntry tv d :=
@@ -753,10 +664,13 @@ theorem typing_renReg {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
   | tFix h ih => intro d' ρ hρ; exact Typing.tFix (ih d' ρ hρ)
   | tAbsurd h hs hu ih =>
       intro d' ρ hρ
-      refine Typing.tAbsurd (ih d' ρ hρ) (ctxSameShape_ren ρ hs) ?_
-      intro z
-      simp only [ctx_get_renR, entryRen]
-      exact hu z
+      refine Typing.tAbsurd (ih d' ρ hρ) ?_ ?_
+      · intro z
+        simp only [ctx_get_renR, entryRen]
+        rw [hs z]
+      · intro z
+        simp only [ctx_get_renR, entryRen]
+        exact hu z
   | tBorrowLocal hcan hb hdis hls hstr ih =>
       rename_i d n Γ_in Γ_mid x bk e bBody b m_ref_out ls_ref_out
       intro d' ρ hρ
@@ -791,13 +705,6 @@ theorem typing_renReg {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         rw [ty_renR_get'] at h
         simpa [Reg.ren] using h
       · rw [ctx_get_renR, canBorrow_entryRen]; exact hcan
-  | tEndReg hsv hb ih =>
-      rename_i d n Γ_in Γ_out k e b
-      intro d' ρ hρ
-      have hb' := ih d' ρ hρ
-      rw [ctx_renR_cut hρ] at hb'
-      refine Typing.tEndReg (k := ρ k) (b := b.renR ρ) ?_ hb'
-      rw [ty_survivesCut_ren hρ]; exact hsv
   | tNew hlow hk hwa h ih =>
       rename_i d n Γ_in Γ_out r v a
       intro d' ρ hρ
@@ -1077,15 +984,6 @@ theorem ctx_addLoan_get_ne {tv d : Nat} : ∀ (n : Nat) (Γ : Ctx tv d n) {x y :
           | zero => rfl
           | succ j => exact ctx_addLoan_get_ne _ Γ (fun hc => h (Fin.succ_inj.mpr hc)) l
 
-theorem ctx_cut_get {tv d n : Nat} (Γ : Ctx tv d n) (k : Fin d) (x : Fin n) :
-    (Ctx.cut k Γ).get x = entryCut k (Γ.get x) := by
-  induction Γ with
-  | empty => exact Fin.elim0 x
-  | extend b Γ ih =>
-      cases x using Fin.cases with
-      | zero => rfl
-      | succ j => exact ih j
-
 theorem ctx_popLocal_get {tv d n : Nat} (Γ : Ctx tv (d+1) n) (x : Fin n) :
     (Ctx.popLocal Γ).get x = entryPop (Γ.get x) := by
   induction Γ with
@@ -1182,41 +1080,6 @@ theorem ctxWk_addLoan {tv d n m : Nat} {ρ : Fin n → Fin m} {Γ' : Ctx tv d m}
       intro hc
       exact hz x hc.symm
     rw [ctx_addLoan_get_ne _ Γ' hzx.symm l]; exact h.offLoans z hz
-
-theorem entryCut_ty {tv d : Nat} (k : Fin d) (b : CtxEntry tv d) : (entryCut k b).ty = b.ty := by
-  simp only [entryCut]
-  by_cases h : b.ty.survivesCut k = true <;>
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
-
-theorem entryCut_mod_lower {tv d : Nat} (k : Fin d) (b : CtxEntry tv d) :
-    (entryCut k b).mod.lower = b.mod.lower := by
-  simp only [entryCut]
-  by_cases h : b.ty.survivesCut k = true <;>
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
-
-set_option linter.unusedSimpArgs false in
-theorem entryCut_loans_nil {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
-    (h : b.loans = []) : (entryCut k b).loans = [] := by
-  simp only [entryCut]
-  by_cases hc : b.ty.survivesCut k = true
-  · simp only [hc, Bool.false_eq_true, ↓reduceIte, h, List.filter_nil]
-  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
-
-theorem ctxWk_cut {tv d n m : Nat} {ρ : Fin n → Fin m} {Γ' : Ctx tv d m}
-    {Γ : Ctx tv d n} {R : Ctx tv d m} (h : CtxWk ρ Γ' Γ R) (k : Fin d) :
-    CtxWk ρ (Ctx.cut k Γ') (Ctx.cut k Γ) (Ctx.cut k R) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro x
-    rw [ctx_cut_get, ctx_cut_get, h.img]
-  · intro z hz
-    rw [ctx_cut_get, ctx_cut_get, entryCut_ty, entryCut_ty]
-    exact h.offTy z hz
-  · intro z hz
-    rw [ctx_cut_get, ctx_cut_get, entryCut_mod_lower, entryCut_mod_lower]
-    exact h.offLower z hz
-  · intro z hz
-    rw [ctx_cut_get]
-    exact entryCut_loans_nil k _ (h.offLoans z hz)
 
 theorem ctxWk_lift_extend {tv d n m : Nat} {ρ : Fin n → Fin m} {Γ' : Ctx tv d m}
     {Γ : Ctx tv d n} {R : Ctx tv d m} (h : CtxWk ρ Γ' Γ R) (b : CtxEntry tv d) :
@@ -1930,7 +1793,7 @@ theorem typing_weakening {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           exact HS x
         · have hz : ∀ x : Fin n, ρ x ≠ x' := fun x hc => himg ⟨x, hc⟩
           rw [ctxWkOutU0_get_off Γ'_in Γ_out hz]
-          exact ⟨(wkm.offTy x' hz).symm, (wkm.offLoans x' hz).symm⟩
+          exact (wkm.offTy x' hz).symm
       · intro z
         by_cases himg : ∃ x : Fin n, ρ x = z
         · obtain ⟨x, hx⟩ := himg
@@ -1940,18 +1803,6 @@ theorem typing_weakening {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
         · have hz : ∀ x : Fin n, ρ x ≠ z := fun x hc => himg ⟨x, hc⟩
           rw [ctxWkOutU0_get_off Γ'_in Γ_out hz]
           exact rfl
-  | tEndReg H REC =>
-      rename_i d n Γ_in Γ_out k e b IH
-      intro m ρ Γ'_in hinj hΓ hloans
-      obtain ⟨Γ'_mid, htm, wkm⟩ := IH m ρ (Ctx.cut k Γ'_in)
-        (fun x y heq => hinj x y heq)
-        (fun x => by rw [ctx_cut_get, ctx_cut_get, hΓ])
-        (fun z hz => by rw [ctx_cut_get]; exact entryCut_loans_nil k _ (hloans z hz))
-      exact ⟨Γ'_mid, Typing.tEndReg H htm,
-        ctxWk_change_ref wkm (fun z hz => by
-          rw [ctx_cut_get]
-          exact ⟨(entryCut_ty k (Γ'_in.get z)).symm,
-            (entryCut_mod_lower k (Γ'_in.get z)).symm⟩)⟩
   | tSub REC HCX =>
       rename_i d n Γ_in Γ_mid Γ_out t a IH
       intro m ρ Γ'_in hinj hΓ hloans
@@ -2647,22 +2498,6 @@ theorem Ctx.ins_shiftR {tv d : Nat} :
               = Ctx.extend (entryShiftR e) (Ctx.shiftR (Ctx.ins _ Γ j b))
           rw [Ctx.ins_shiftR _ Γ j b]
 
-/-- Insertion commutes with `end-reg_k` context cutting. -/
-theorem Ctx.ins_cut {tv d : Nat} (k : Fin d) :
-    ∀ (n : Nat) (Γ : Ctx tv d n) (i : Fin (n+1)) (b : CtxEntry tv d),
-      Ctx.ins n (Ctx.cut k Γ) i (entryCut k b) = Ctx.cut k (Ctx.ins n Γ i b)
-  | 0, .empty, i, b => by
-      have hi : i = (0 : Fin (0+1)) := Fin.ext (Nat.lt_one_iff.mp i.isLt)
-      subst hi
-      rfl
-  | _+1, .extend e Γ, i, b => by
-      cases i using Fin.cases with
-      | zero => rfl
-      | succ j =>
-          show Ctx.extend (entryCut k e) (Ctx.ins _ (Ctx.cut k Γ) j (entryCut k b))
-              = Ctx.extend (entryCut k e) (Ctx.cut k (Ctx.ins _ Γ j b))
-          rw [Ctx.ins_cut k _ Γ j b]
-
 /-- Insertion commutes with region-`0` exit (`popLocal`). -/
 theorem Ctx.ins_popLocal {tv d : Nat} :
     ∀ (n : Nat) (Γ : Ctx tv (d+1) n) (i : Fin (n+1)) (b : CtxEntry tv (d+1)),
@@ -2702,7 +2537,6 @@ theorem hasFreeVar_renTermR : ∀ {s : TermSort} {tv d n : Nat} {x : Fin n} {d' 
   | _, _, _, _, _, _, ρ, .absurd _ v => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (ρ) v]
   | _, _, _, _, _, _, ρ, .borrowLocal _ _ e => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (Reg.liftRen ρ) e]
   | _, _, _, _, _, _, ρ, .borrowOuter _ _ _ e => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (ρ) e]
-  | _, _, _, _, _, _, ρ, .endReg _ e => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (ρ) e]
   | _, _, _, _, _, _, ρ, .refNew _ v => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (ρ) v]
   | _, _, _, _, _, _, ρ, .get v => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (ρ) v]
   | _, _, _, _, _, _, ρ, .replace v1 v2 => by simp only [renTermR, hasFreeVar]; rw [hasFreeVar_renTermR (ρ) v1, hasFreeVar_renTermR (ρ) v2]
@@ -2739,7 +2573,6 @@ theorem notBorrowedTerm_renTermR : ∀ {s : TermSort} {tv d n : Nat} {x : Fin n}
   | _, _, _, _, _, _, ρ, .absurd _ v => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (ρ) v]
   | _, _, _, _, _, _, ρ, .borrowLocal _ _ e => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (Reg.liftRen ρ) e]
   | _, _, _, _, _, _, ρ, .borrowOuter _ _ _ e => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (ρ) e]
-  | _, _, _, _, _, _, ρ, .endReg _ e => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (ρ) e]
   | _, _, _, _, _, _, ρ, .refNew _ v => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (ρ) v]
   | _, _, _, _, _, _, ρ, .get v => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (ρ) v]
   | _, _, _, _, _, _, ρ, .replace v1 v2 => by simp only [renTermR, notBorrowedTerm]; rw [notBorrowedTerm_renTermR (ρ) v1, notBorrowedTerm_renTermR (ρ) v2]
@@ -2878,7 +2711,6 @@ theorem subTerm_varTerm : ∀ {s : TermSort} {tv d n : Nat} (t : Term s tv d n),
   | _, _, _, _, .absurd _ v => by rw [subTerm, subTerm_varTerm v]
   | _, _, _, _, .borrowLocal _ _ e => by rw [subTerm, liftSubTermR_var, subTerm_varTerm e]
   | _, _, _, _, .borrowOuter _ _ _ e => by rw [subTerm, liftSubTerm_var, subTerm_varTerm e]
-  | _, _, _, _, .endReg _ e => by rw [subTerm, subTerm_varTerm e]
   | _, _, _, _, .refNew _ v => by rw [subTerm, subTerm_varTerm v]
   | _, _, _, _, .get v => by rw [subTerm, subTerm_varTerm v]
   | _, _, _, _, .replace v1 v2 => by rw [subTerm, subTerm_varTerm v1, subTerm_varTerm v2]
@@ -2959,7 +2791,6 @@ theorem hasFreeVar_renTerm : ∀ {s : TermSort} {tv d n m : Nat} (z : Fin m) (x 
   | _, _, _, _, _, z, x, ρ, .absurd _ v, h => by simp only [renTerm, hasFreeVar]; rw [hasFreeVar_renTerm (z := z) (x := x) (ρ) v (h)]
   | _, _, _, _, _, z, x, ρ, .borrowLocal _ y e, h => by simp only [renTerm, hasFreeVar]; rw [beq_val_congr (fin_val_iff (h y))]; rw [hasFreeVar_renTerm (z := z.succ) (x := x.succ) (liftRen (ρ)) e (liftRen_iff (h))]
   | _, _, _, _, _, z, x, ρ, .borrowOuter _ _ y e, h => by simp only [renTerm, hasFreeVar]; rw [beq_val_congr (fin_val_iff (h y))]; rw [hasFreeVar_renTerm (z := z.succ) (x := x.succ) (liftRen (ρ)) e (liftRen_iff (h))]
-  | _, _, _, _, _, z, x, ρ, .endReg _ e, h => by simp only [renTerm, hasFreeVar]; rw [hasFreeVar_renTerm (z := z) (x := x) (ρ) e (h)]
   | _, _, _, _, _, z, x, ρ, .refNew _ v, h => by simp only [renTerm, hasFreeVar]; rw [hasFreeVar_renTerm (z := z) (x := x) (ρ) v (h)]
   | _, _, _, _, _, z, x, ρ, .get v, h => by simp only [renTerm, hasFreeVar]; rw [hasFreeVar_renTerm (z := z) (x := x) (ρ) v (h)]
   | _, _, _, _, _, z, x, ρ, .replace v1 v2, h => by simp only [renTerm, hasFreeVar]; rw [hasFreeVar_renTerm (z := z) (x := x) (ρ) v1 (h), hasFreeVar_renTerm (z := z) (x := x) (ρ) v2 (h)]
@@ -2997,7 +2828,6 @@ theorem notBorrowedTerm_renTerm : ∀ {s : TermSort} {tv d n m : Nat} (z : Fin m
   | _, _, _, _, _, z, x, ρ, .absurd _ v, h => by simp only [renTerm, notBorrowedTerm]; rw [notBorrowedTerm_renTerm (z := z) (x := x) (ρ) v (h)]
   | _, _, _, _, _, z, x, ρ, .borrowLocal _ y e, h => by simp only [renTerm, notBorrowedTerm]; rw [bne_val_congr (fin_val_iff (h y))]; rw [notBorrowedTerm_renTerm (z := z.succ) (x := x.succ) (liftRen (ρ)) e (liftRen_iff (h))]
   | _, _, _, _, _, z, x, ρ, .borrowOuter _ _ y e, h => by simp only [renTerm, notBorrowedTerm]; rw [bne_val_congr (fin_val_iff (h y))]; rw [notBorrowedTerm_renTerm (z := z.succ) (x := x.succ) (liftRen (ρ)) e (liftRen_iff (h))]
-  | _, _, _, _, _, z, x, ρ, .endReg _ e, h => by simp only [renTerm, notBorrowedTerm]; rw [notBorrowedTerm_renTerm (z := z) (x := x) (ρ) e (h)]
   | _, _, _, _, _, z, x, ρ, .refNew _ v, h => by simp only [renTerm, notBorrowedTerm]; rw [notBorrowedTerm_renTerm (z := z) (x := x) (ρ) v (h)]
   | _, _, _, _, _, z, x, ρ, .get v, h => by simp only [renTerm, notBorrowedTerm]; rw [notBorrowedTerm_renTerm (z := z) (x := x) (ρ) v (h)]
   | _, _, _, _, _, z, x, ρ, .replace v1 v2, h => by simp only [renTerm, notBorrowedTerm]; rw [notBorrowedTerm_renTerm (z := z) (x := x) (ρ) v1 (h), notBorrowedTerm_renTerm (z := z) (x := x) (ρ) v2 (h)]
@@ -3055,7 +2885,6 @@ theorem hasFreeVar_renTerm_none : ∀ {s : TermSort} {tv d n m : Nat} (z : Fin m
   | _, _, _, _, _, z, ρ, .absurd _ v, h => by simp only [renTerm, hasFreeVar]; exact hasFreeVar_renTerm_none (z := z) (ρ) v (h)
   | _, _, _, _, _, z, ρ, .borrowLocal _ y e, h => by simp only [renTerm, hasFreeVar, beq_val_false (fun hv => h y (Fin.val_inj.mp hv)), Bool.false_or]; exact hasFreeVar_renTerm_none (z := z.succ) (liftRen (ρ)) e (liftRen_ne_succ (h))
   | _, _, _, _, _, z, ρ, .borrowOuter _ _ y e, h => by simp only [renTerm, hasFreeVar, beq_val_false (fun hv => h y (Fin.val_inj.mp hv)), Bool.false_or]; exact hasFreeVar_renTerm_none (z := z.succ) (liftRen (ρ)) e (liftRen_ne_succ (h))
-  | _, _, _, _, _, z, ρ, .endReg _ e, h => by simp only [renTerm, hasFreeVar]; exact hasFreeVar_renTerm_none (z := z) (ρ) e (h)
   | _, _, _, _, _, z, ρ, .refNew _ v, h => by simp only [renTerm, hasFreeVar]; exact hasFreeVar_renTerm_none (z := z) (ρ) v (h)
   | _, _, _, _, _, z, ρ, .get v, h => by simp only [renTerm, hasFreeVar]; exact hasFreeVar_renTerm_none (z := z) (ρ) v (h)
   | _, _, _, _, _, z, ρ, .replace v1 v2, h => by simp only [renTerm, hasFreeVar, Bool.or_eq_false_iff]; exact ⟨hasFreeVar_renTerm_none (z := z) (ρ) v1 (h), hasFreeVar_renTerm_none (z := z) (ρ) v2 (h)⟩
@@ -3104,7 +2933,6 @@ theorem renTermR_renTerm : ∀ {s : TermSort} {tv d n : Nat} {d' m : Nat}
   | _, _, _, _, _, _, ρ, σ, .absurd _ v => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (ρ) (σ) v]
   | _, _, _, _, _, _, ρ, σ, .borrowLocal _ _ e => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (Reg.liftRen (ρ)) (liftRen (σ)) e]
   | _, _, _, _, _, _, ρ, σ, .borrowOuter _ _ _ e => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (ρ) (liftRen (σ)) e]
-  | _, _, _, _, _, _, ρ, σ, .endReg _ e => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (ρ) (σ) e]
   | _, _, _, _, _, _, ρ, σ, .refNew _ v => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (ρ) (σ) v]
   | _, _, _, _, _, _, ρ, σ, .get v => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (ρ) (σ) v]
   | _, _, _, _, _, _, ρ, σ, .replace v1 v2 => by simp only [renTerm, renTermR]; rw [renTermR_renTerm (ρ) (σ) v1, renTermR_renTerm (ρ) (σ) v2]
@@ -3275,8 +3103,8 @@ theorem typing_val_cons_vlam {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
 
 /-- **Cons weakening for value typings.** A value typing transports to the context extended by
     an arbitrary loan-free entry at the head, with the value shifted and the *same* entry in the
-    output context.  Restricted to values (`s = .val`): expression rules such as `end-reg`,
-    `borrow-local` or `with-alg-act` would rewrite the entry (`Ctx.cut` / `Ctx.popLocal`), and are
+    output context.  Restricted to values (`s = .val`): expression rules such as `let`,
+    `borrow-local` or `with-alg-act` would rewrite the entry (`Ctx.popLocal`), and are
     therefore excluded; the body of a closure is handled by `typing_weakening` instead. -/
 theorem typing_cons_val_aux {tv : Nat} {Δ : TyEnv tv} :
     ∀ {s : TermSort} {d n : Nat} {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d},

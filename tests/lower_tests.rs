@@ -80,7 +80,7 @@ fn lowers_if_begin_and_let() {
     let ir = emit(
         r#"
         (define [(max-of [a Int] [b Int]) Int]
-          (let (([big Int] 0))
+          (let ((big #:of Int 0))
             (begin
               (if (> a b)
                   (set! big a)
@@ -98,8 +98,8 @@ fn lowers_sequential_let_bindings() {
     let ir = emit(
         r#"
         (define [(step [x Int]) Int]
-          (let (([a Int] (+ x 1))
-                ([b Int] (+ a 1)))
+          (let ((a #:of Int (+ x 1))
+                (b #:of Int (+ a 1)))
             b))
         "#,
     );
@@ -170,7 +170,7 @@ fn lowers_named_let_as_a_loop() {
     let ir = emit(
         r#"
         (define [(countdown [n Int]) Int]
-          (let loop (([i Int] n) ([acc Int] 0))
+          (let loop ((i #:of Int n) (acc #:of Int 0))
             (if (= i 0)
                 acc
                 (loop (- i 1) (+ acc i)))))
@@ -215,7 +215,7 @@ fn lowers_lambda_with_captures() {
 fn lowers_top_level_value_thunks() {
     let ir = emit(
         r#"
-        (define answer Int 42)
+        (define answer #:of Int 42)
         (define [(use-answer) Int] (+ answer 1))
         "#,
     );
@@ -271,7 +271,7 @@ fn lowers_basic_reference_operations() {
     let ir = emit(
         r#"
         (define [(bump [x Int]) Int]
-          (let (([slot (Ref Int)] (.&! x)))
+          (let ((slot #:of (Ref Int) (.&! x)))
             (set! (&* slot) (+ (get (&* slot)) 1))
             (replace (&* slot) 0)))
         "#,

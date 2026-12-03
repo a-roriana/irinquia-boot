@@ -27,7 +27,7 @@
 
 1. *Substructural Modality Contract Lattice*: Variable obligations, permissions, and reference aliasing/mutability are governed by a $2 times 3 = 6$-element product lattice $m = (l, u) in "Lower" times "Upper"$ over lower obligation $\{l_0 < l_1\}$ and pure QTT upper permission semiring $\{u_0 < u_1 < u_omega\}$.
 2. *ANF Core & `let`-Bound Lexical Regions*: Every sequential binding `let x = e_1 in e_2` pushes lexical region `0` for `e_2` (`shift_R`) and pops it on exit via inductive type strengthening (`StrengthenTy`), preventing local references, downward/upward protocol continuations, and $r = 0$ closures from escaping without needing a separate `region` primitive.
-3. *Input-Output Leftover-Context Subtraction & Orthogonal Borrow Tags*: Judgments thread a length-indexed context $Delta; Gamma_"in" tack.r_s t : A tack.l Gamma_"out"$ whose entries $x : (A, m, L)$ track each binding's remaining modality $m$ alongside orthogonal active borrow provenance tags $L$ (lists of `(reg, kind)` loans with `kind` $in \{"shared", "excl"\}$). Variable consumption subtracts permissions directly via `"use"`, scope exits enforce `"discharged"(m)` ($m."lower" = l_0$), branch convergence uses explicit leftover subsumption ($Gamma_1 <=_"ctx" Gamma_2$), closures seal captures via `"ClosureCtx"`, and lexical exit (`popLocal`) or explicit region cutting (`end-reg` / `"CutEnv"`) releases loans uniformly by depth without fractional upper permissions or per-variable `Lock` heuristics.
+3. *Input-Output Leftover-Context Subtraction & Orthogonal Borrow Tags*: Judgments thread a length-indexed context $Delta; Gamma_"in" tack.r_s t : A tack.l Gamma_"out"$ whose entries $x : (A, m, L)$ track each binding's remaining modality $m$ alongside orthogonal active borrow provenance tags $L$ (lists of `(reg, kind)` loans with `kind` $in \{"shared", "excl"\}$). Variable consumption subtracts permissions directly via `"use"`, scope exits enforce `"discharged"(m)` ($m."lower" = l_0$), branch convergence uses explicit leftover subsumption ($Gamma_1 <=_"ctx" Gamma_2$, with `"t-absurd"` exempting `loans` and $l_1$ obligations iff returning `bot`), closures seal captures via `"ClosureCtx"`, and pure lexical innermost exit (`"popLocal"` on `let`, `borrow_0`, and `with-alg-act`) releases depth-0 loans uniformly without non-lexical region cuts, fractional upper permissions, or per-variable `Lock` heuristics (outer-surviving values lower via slot hoisting / `MaybeUninit` + `set!`).
 4. *Join-Point Recursion (`named let` & `letrec` Encoding)*: Surface `named let` and `letrec` bindings are non-first-class and tail-call only: they lower cleanly without privileged Core loop constructs via an enclosing downward `with-alg_0` (`exit_k` handlers to $Q_(D,"fin")$) around a `bot`-returning `fix` (whose `"Any"` closure capture blocks escaping linear/exclusive handles while permitting unrestricted/shared ones), compiling directly to pure CFG basic-block jumps with Rank-1 `let`-generalization into the body.
 5. *Bipartite Protocols (`with-alg` / `call/sig` / `resume`) & Algebras-as-Objects*: Active protocols alternate between Primal ($Q_P$) and Dual ($Q_D$) turns over $G = (Q_P, Q_D, q_0, Q_(P,"fin"), Q_(D,"fin"), Sigma_"act", delta, Omega, "Payload")$. Dual terminal exits ($Q_(D,"fin")$) unify at a single handler return type $B_"ret"$, whereas Primal terminal exits ($Q_(P,"fin")$) partition by call transition $(q_P, alpha)$, letting distinct `[#:effect (op_i A_i) R_i]` cut-edge bridges carry distinct return types. Symmetric `#:drop` bridges unwind cleanly as unprivileged effectful transitions on both sides. First-class algebras (`algPass`, `algAct`) act as closure-like object values (`with-alg(v_alg)`); surface `opaque` return types desugar as compile-time module/function abstraction (RPIT, zero runtime packing), while `"dyn" Sigma` inhabits kind `Unsized` and is accessed strictly behind pointers (`ref_r^m ("dyn" Sigma)` via `to-dyn`).
 
@@ -199,7 +199,7 @@ v ::= & x mid () mid ell_r^(i, pi) \
       & | thick (v_1, v_2) mid "inl"(v) mid "inr"(v) mid "roll"(v) \
 e ::= & v mid v_1 thin v_2 mid v thin [A] mid v thin ["reg"] mid v thin [m] mid v thin [A_"alg"] \
       & | thick "let" thin x = e_1 "in" e_2 \
-      & | thick "borrow"_r^m (x) "as" p "in" e mid "end-reg"_k(e) \
+      & | thick "borrow"_r^m (x) "as" p "in" e \
       & | thick "ref"_r thin v mid !v mid "replace"(v_1, v_2) mid "reborrow"_r^m thin v mid "to-dyn"_Sigma(v) \
       & | thick "proj-ref"_i(v) mid "split-ref"(v, r_1, r_2 => e) mid "case-ref"(v, r_1 => e_1, r_2 => e_2) \
       & | thick "split"(v, x_1, x_2 => e) mid "case"(v, x_1 => e_1, x_2 => e_2) mid "unroll"(v, x => e) \
@@ -255,16 +255,13 @@ A length-indexed value context $Gamma$ maps each variable $x$ to a `CtxEntry` $(
      forall (r, "bk'") in L. thin "bk'" != "excl" & "if" "bk" = "shared"
    )
    $
-3. *Lexical Lifting (`shift_R`) and Region-0 Exit (`popLocal`)*:
-   `"shift"_R(Gamma)` lifts every binding's type and every loan region $(r, "bk") |-> (r + 1, "bk")$ across $d |-> d + 1$. On exit from region `0` ($d + 1 |-> d$), `"popLocal"(Gamma)` strengthens each binding type, preserves its remaining modality $m$, and pops depth-0 loans while shifting outer loans $r + 1 |-> r$ via `"filterMap" "Loan.strengthen"`.
-4. *Explicit Region Cutting (`CutEnv(k, Gamma)` / `Ctx.cut`)*:
-   Pointwise on each binding $z : (A_z, m_z, L_z) in Gamma$:
-   - If $"survivesCut"(k, A_z)$ (every local region in $A_z$ has depth $> k$): keep $z : (A_z, m_z, \{l in L_z mid "survivesCut"(k, l)\})$, stripping released loans at depth $<= k$ while retaining outer loans $> k$.
-   - Otherwise ($A_z$ mentions any reference, continuation, or closure of depth $<= k$): set $z : (A_z, (m_z."lower", u_0), emptyset)$, disabling all aliases, sub-borrows, and closures tied to region $<= k$ while preserving any unsatisfied $l_1$ obligation.
-5. *Context Shape Agreement (`CtxSameShape`) and Leftover Subsumption (`CtxLe`, $<=_"ctx"$)*:
+3. *Lexical Lifting (`shift_R`) and Pure Innermost Region-0 Exit (`popLocal`)*:
+   `"shift"_R(Gamma)` lifts every binding's type and every loan region $(r, "bk") |-> (r + 1, "bk")$ across $d |-> d + 1$. On pure lexical innermost exit from region `0` ($d + 1 |-> d$, triggered by `"t-let"`, `"t-borrow-local"`, and `"t-with-alg-act"`), `"popLocal"(Gamma)` strengthens each binding type, preserves its remaining modality $m$, and pops depth-0 loans while shifting outer loans $r + 1 |-> r$ via `"filterMap" "Loan.strengthen"`. Values that outlive an inner scope lower via outer-slot hoisting (`MaybeUninit` + `set!`) rather than arbitrary-depth region cuts.
+4. *Context Shape Agreement (`CtxSameShape`) and Leftover Subsumption (`CtxLe`, $<=_"ctx"$)*:
    - $"CtxSameShape"(Gamma_1, Gamma_2)$ holds iff $Gamma_1$ and $Gamma_2$ have identical types and active loan lists at every index $x$.
    - $Gamma_1 <=_"ctx" Gamma_2$ (`CtxLe`) holds iff $"CtxSameShape"(Gamma_1, Gamma_2)$ and $forall x. thin Gamma_1(x)."mod" <=_"ctx" Gamma_2(x)."mod"$.
-6. *Closure Capture Accounting (`ClosureCtx`)*:
+   - Non-`bot` branches (`"t-case"`, `"t-case-ref"`) converge via `"t-sub"` ($<=_"ctx"$), enforcing full `"CtxSameShape"` (including identical active `loans`) and $l_1$ discharge; only `bot`-returning `"t-absurd"` branches exempt `loans` and $l_1$ obligations.
+5. *Closure Capture Accounting (`ClosureCtx`)*:
    For a closure of region $r$ and modality $m$, $"ClosureCtx"(r, m, Gamma_"in", Gamma_"bodyIn", Gamma_"bodyOut", Gamma_"out")$ holds pointwise on every index $x$ with entries $(b_"in", b_"bodyIn", b_"bodyOut", b_"out")$ iff:
    - All four entries agree on type and active loans ($b_"bodyIn"."ty" = b_"bodyOut"."ty" = b_"out"."ty" = b_"in"."ty"$ and $b_"bodyIn"."loans" = b_"bodyOut"."loans" = b_"out"."loans" = b_"in"."loans"$), and $"discharged"(b_"bodyOut"."mod")$ holds; and
    - Either *uncaptured*: $b_"bodyIn"."mod" = "Zero"$ and $b_"out"."mod" = b_"in"."mod"$;
@@ -383,7 +380,7 @@ Notice how `"t-let"` unifies sequential binding and region allocation in a singl
       $Delta; Gamma_0 tack.r "case"(v, x_1 => e_1, x_2 => e_2) : B tack.l Gamma_"out"$,
       label: "t-case")
 
-In `"t-case"`, both branches unify at a common leftover context $Gamma_"out"$ (using `"t-sub"` to weaken any branch that retains strictly more permissions).
+In `"t-case"`, both branches unify at a common leftover context $Gamma_"out"$ (using `"t-sub"` to weaken any branch that retains strictly more permissions, preserving exact `loans` equality and $l_1$ obligations on all non-`bot` paths).
 
 #rule($Delta; Gamma_0 tack.r_v v : mu a. thin A tack.l Gamma_1 quad A' = A[a := mu a. thin A] \ Delta; Gamma_1, x : (A', "tyMod"(A'), emptyset) tack.r e : B tack.l Gamma_2, x : (A', m_"out", emptyset) quad "discharged"(m_"out")$,
       $Delta; Gamma_0 tack.r "unroll"(v, x => e) : B tack.l Gamma_2$,
@@ -395,13 +392,13 @@ In `"t-case"`, both branches unify at a common leftover context $Gamma_"out"$ (u
 
 In `"t-fix"`, requiring $v : A ->_r^"Any" A$ automatically subjects the recursive body to `"Any"` capture checking in `"v-lam"` (`ClosureCtx`), keeping capture checking uniform when `fix` encodes `named let` / `letrec` join blocks (enforced non-first-class and tail-call only at elaboration time), while any iteration-local `borrow_0` is popped via `"popLocal"` inside the body.
 
-#rule($Delta; Gamma_"in" tack.r_v v : bot tack.l Gamma_"mid" quad "CtxSameShape"(Gamma_"mid", Gamma_"out") quad forall z. thin "upper"(Gamma_"out"(z)."mod") <=_U "upper"(Gamma_"mid"(z)."mod")$,
+#rule($Delta; Gamma_"in" tack.r_v v : bot tack.l Gamma_"mid" quad forall z. thin Gamma_"out"(z)."ty" = Gamma_"mid"(z)."ty" quad forall z. thin "upper"(Gamma_"out"(z)."mod") <=_U "upper"(Gamma_"mid"(z)."mod")$,
       $Delta; Gamma_"in" tack.r "absurd" thin v : A tack.l Gamma_"out"$,
       label: "t-absurd")
 
-`"t-absurd"` allows any output context $Gamma_"out"$ matching $Gamma_"mid"$'s types and active loan structure without raising any variable's upper permission bound (discharging pending linear obligations along unreachable paths while never resurrecting erased $u_0$ bindings).
+`"t-absurd"` allows any output context $Gamma_"out"$ matching $Gamma_"mid"$'s binding types without raising any variable's upper permission bound ($"upper"(Gamma_"out"(z)."mod") <=_U "upper"(Gamma_"mid"(z)."mod")$). Returning `bot` exempts both pending $l_1$ obligations and active `loans` along unreachable paths while never resurrecting erased $u_0$ bindings; conversely, non-`bot` branches (`"t-case"`, `"t-case-ref"`) still require full `CtxLe` convergence (identical active `loans` and $<=_"ctx"$), so `loans` and $l_1$ obligations are exempted *if and only if* returning `bot`.
 
-=== Borrowing, Explicit Region Cutting (`end-reg`), and Store Operations
+=== Borrowing and Store Operations
 
 #rule($Gamma_"in"(x) = (A_x, m_x, L_x) quad "canBorrow"("bk", m_x, L_x) quad m_"ref" = "toRefMod"("bk") \ Gamma_"bodyIn" = "addLoan"("shift"_R(Gamma_"in"), x, (0, "bk")), p : ("ref"_0^(m_"ref") ("shift"_R A_x), m_"ref", emptyset) \ Delta; Gamma_"bodyIn" tack.r e : B_"body" tack.l Gamma_"mid", p : ("ref"_0^(m_"ref") ("shift"_R A_x), m_("ref","out"), L_("ref","out")) \ "discharged"(m_("ref","out")) quad "filterMap"("Loan.strengthen", L_("ref","out")) = emptyset quad "StrengthenTy"(B_"body", B)$,
       $Delta; Gamma_"in" tack.r "borrow"_0^("bk")(x) "as" p "in" e : B tack.l "popLocal"(Gamma_"mid")$,
@@ -411,11 +408,7 @@ In `"t-fix"`, requiring $v : A ->_r^"Any" A$ automatically subjects the recursiv
       $Delta; Gamma_"in" tack.r "borrow"_r^("bk")(x) "as" p "in" e : B tack.l Gamma_"out"$,
       label: "t-borrow-outer")
 
-#rule($"survivesCut"(k, B) quad Delta; "CutEnv"(k, Gamma_"in") tack.r e : B tack.l Gamma_"out"$,
-      $Delta; Gamma_"in" tack.r "end-reg"_k(e) : B tack.l Gamma_"out"$,
-      label: "t-end-reg")
-
-Notice `"t-end-reg"` treats shared (`Any`) and exclusive (`Aff`) borrows uniformly without per-variable `Lock` tracking: `"CutEnv"(k, Gamma_"in")` disables all aliases, packed ADTs, and local closures mentioning region $<= k$ (setting their upper permission to $u_0$ while preserving $l_1$ obligations) and strips loans at depth $<= k$ from surviving hosts, while nested outer loans $> k$ remain active in $L_z$.
+Region lifetime exit uses pure lexical innermost popping (`"popLocal"` on `"t-let"`, `"t-borrow-local"`, and `"t-with-alg-act"`), treating shared (`Any`) and exclusive (`Aff`) borrows uniformly without per-variable `Lock` tracking: `"t-borrow-local"` pushes region `0` and releases its `(0, bk)` loan upon returning from `e`, while `"t-borrow-outer"` records a loan `(r, bk)` at an enclosing region `r` that is released when the enclosing `"popLocal"` for `r` exits. Values computed inside an inner region that must survive an enclosing scope lower via outer-slot hoisting (`MaybeUninit` + `set!`) rather than arbitrary-depth region cuts.
 
 #rule($"lower"("tyMod"(A)) = l_0 quad Delta tack.rr A :: "Type" quad "WfAt"(r, A) quad Delta; Gamma_"in" tack.r_v v : A tack.l Gamma_"out"$,
       $Delta; Gamma_"in" tack.r "ref"_r thin v : "ref"_r^"Aff" A tack.l Gamma_"out"$,
@@ -481,7 +474,7 @@ Notice `"t-resume"` returns $B_"ret"$ on forward resumptions (preventing escapin
 
 = Type Erasure and CEK Abstract Machine
 
-Type erasure $| - |$ strips modalities, regions, bounded quantifiers, `"reborrow"`, `"to-dyn"`, and `"end-reg"_k` (`|"end-reg"_k(e)| = |e|`), preserving dynamic region markers `let_reg x = e_1 in e_2` / `bor x in e`, delimiter prompts, and fat pointers `(ell, "vtable")` for `"dyn"`.
+Type erasure $| - |$ strips modalities, regions, bounded quantifiers, `"reborrow"`, and `"to-dyn"`, preserving dynamic region markers `let_reg x = e_1 in e_2` / `bor x in e`, delimiter prompts, and fat pointers `(ell, "vtable")` for `"dyn"`.
 
 == Machine State & Key Transitions
 
@@ -515,7 +508,7 @@ On `"resume"("cont"_D(k_"id"), beta, v)`:
 = Metatheoretical Guarantees
 
 1. *Preservation & Progress*: Closed well-typed ANF expressions preserve well-typedness under CEK steps and either evaluate to a value or step without entering `"dangled"`, `"leaked"`, or `"reentered"` traps.
-2. *`let`-Region, Closure Borrow & Early Cut Soundness*: `"StrengthenTy"` and `"popLocal"` prevent references, prompt entries, downward continuations, and $r = 0$ closures from outliving any `let` or `borrow_0` frame while popping depth-0 loans on exit; `"ClosureCtx"` seals captured bindings by region and modality so delayed `lambda`/`fix` bodies cannot smuggle linear or exclusive handles; `"v-var"` requires empty active loans (`loans = []`) while `"canBorrow"` enforces shared/exclusive compatibility; and `"t-end-reg"` / `"CutEnv"` disables all aliases and closures referencing region $<= k$ while releasing loans at depth $<= k$ uniformly without `Lock` heuristics.
+2. *`let`-Region & Closure Borrow Soundness*: `"StrengthenTy"` and `"popLocal"` prevent references, prompt entries, downward continuations, and $r = 0$ closures from outliving any `let`, `borrow_0`, or `with-alg-act` frame while popping depth-0 loans uniformly on innermost lexical exit (with outer-surviving values lowered via slot hoisting / `MaybeUninit` + `set!`, and `bot`-returning `"t-absurd"` branches exempting `loans` and `l_1` obligations while preserving types and `upper` bounds); `"ClosureCtx"` seals captured bindings by region and modality so delayed `lambda`/`fix` bodies cannot smuggle linear or exclusive handles; and `"v-var"` requires empty active loans (`loans = []`) while `"canBorrow"` enforces shared/exclusive compatibility without `Lock` heuristics.
 3. *Join-Point Basic Blocks & `named let` / `letrec` Expressiveness*: `"fix"` shares `"Any"` capture checking cleanly without second-class loop privileges in Core, while `with-alg_0` + `bot`-returning `fix` witnesses full multi-exit `named let` and tail-only `letrec` expressiveness (pure CFG basic blocks with `let`-generalization and non-unified exit types).
 4. *Symmetric Unprivileged `#:drop` & Partitioned Protocol Termination*: Both Primal `cont_P` teardown and Dual `cont_D` teardown lower to ordinary `eff` bridges over standard stack frames (`"reentered"`-free and `"leaked"`-free), with Dual exits unified at $B_"ret"$ and Primal exits partitioned per call edge $(q_P, alpha)$.
 5. *Decidable Constraint Checking*: All generic constraints resolve deterministically without backtracking ($O(1)$ modalities and region depth bounds, $O(|rho|)$ sorted row matching, $O(n alpha(n))$ signature sharing).

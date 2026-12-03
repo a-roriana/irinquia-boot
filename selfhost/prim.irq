@@ -45,9 +45,9 @@
     (else -1)))
 
 (define [(prim-bool-id [name String]) Int]
+  ;; `and` / `or` are *not* primitives: they are stdlib surface sugar installed
+  ;; by the `Elab` hook (`std/elab/sugar.irq`), so a bare compiler rejects them.
   (cond
-    ((str= name "and") PRIM-AND)
-    ((str= name "or") PRIM-OR)
     ((str= name "not") PRIM-NOT)
     (else -1)))
 
@@ -114,28 +114,28 @@
 ;;; Ask each category in turn; `-1` means "this category does not claim the
 ;;; name".  The categories are disjoint, so the first claim wins.
 (define [(prim-find [name String]) Int]
-  (let (([pid Int] (prim-arith-id name)))
+  (let ((pid #:of Int (prim-arith-id name)))
     (if (>= pid 0)
       pid
-      (let (([pid2 Int] (prim-cmp-id name)))
+      (let ((pid2 #:of Int (prim-cmp-id name)))
         (if (>= pid2 0)
           pid2
-          (let (([pid3 Int] (prim-bool-id name)))
+          (let ((pid3 #:of Int (prim-bool-id name)))
             (if (>= pid3 0)
               pid3
-              (let (([pid4 Int] (prim-str-id name)))
+              (let ((pid4 #:of Int (prim-str-id name)))
                 (if (>= pid4 0)
                   pid4
-                  (let (([pid5 Int] (prim-conv-id name)))
+                  (let ((pid5 #:of Int (prim-conv-id name)))
                     (if (>= pid5 0)
                       pid5
-                      (let (([pid6 Int] (prim-vec-id name)))
+                      (let ((pid6 #:of Int (prim-vec-id name)))
                         (if (>= pid6 0)
                           pid6
-                          (let (([pid7 Int] (prim-print-id name)))
+                          (let ((pid7 #:of Int (prim-print-id name)))
                             (if (>= pid7 0)
                               pid7
-                              (let (([pid8 Int] (prim-ptr-id name)))
+                              (let ((pid8 #:of Int (prim-ptr-id name)))
                                 (if (>= pid8 0) pid8 (prim-io-id name))))))))))))))))))
 
 ;;; ---------------------------------------------------------------------------

@@ -75,7 +75,7 @@ theorem rtOf_shiftR : {tv d : Nat} → (a : Ty tv d) → rtOf a.shiftR = rtOf a
   | _, _, .contP _ _ _ _ => rfl
   | _, _, .contD _ _ _ _ b => by simp [Ty.shiftR, rtOf, rtOf_shiftR b]
 
-/-- Type strengthening (`end-reg` / `let` region-`0` exit) is invisible to the bound-`0`
+/-- Type strengthening (region-`0` exit) is invisible to the bound-`0`
     erasure. -/
 theorem rtOf_strengthen : {tv d : Nat} → {a : Ty tv (d + 1)} → {b : Ty tv d} →
     a.strengthen = some b → rtOf b = rtOf a
@@ -775,7 +775,7 @@ theorem rtOfP_shiftR_cases {tv d : Nat} (σ : Fin d → Nat) (p : Nat) :
     (a : Ty tv d) → rtOfP (Fin.cases p σ) a.shiftR = rtOfP σ a
   | a => by rw [rtOfP_shiftR, finCases_succ_fun]
 
-/-- The prompt rendered for a surviving region is unchanged by `end-reg` strengthening. -/
+/-- The prompt rendered for a surviving region is unchanged by region-`0` strengthening. -/
 theorem promptOf_strengthen {d : Nat} (σ : Fin d → Nat) (k : Nat) :
     (r : Reg (d + 1)) → (r' : Reg d) → r.strengthen = some r' →
       promptOf σ r' = promptOf (Fin.cases k σ) r
@@ -792,7 +792,7 @@ theorem promptOf_strengthen {d : Nat} (σ : Fin d → Nat) (k : Nat) :
       rfl
 
 set_option linter.unusedSimpArgs false in
-/-- Region strengthening (`end-reg` / `let`-region exit) commutes with the prompt-parameterized
+/-- Region strengthening (region-`0` exit) commutes with the prompt-parameterized
     translation: the strengthened type is the original translated under an environment that
     agrees on every surviving region. -/
 theorem rtOfP_strengthen (σ : Fin d → Nat) (k : Nat) : {tv : Nat} →
@@ -1088,15 +1088,6 @@ theorem rtCtxP_shiftR {tv d n : Nat} (σ : Fin (d + 1) → Nat) :
   | .empty => rfl
   | .extend b Γ => by
       simp only [Ctx.shiftR, rtCtxP, rtOfP_shiftR σ b.ty, rtCtxP_shiftR σ Γ]
-
-/-- Context translation commutes with `end-reg` cutting (cutting never rewrites the type). -/
-theorem rtCtxP_cut {tv d n : Nat} (σ : Fin d → Nat) : (k : Fin d) → (Γ : Ctx tv d n) →
-    rtCtxP σ (Ctx.cut k Γ) = rtCtxP σ Γ
-  | _, .empty => rfl
-  | k, .extend b Γ => by
-      simp only [Ctx.cut, rtCtxP]
-      rw [rtCtxP_cut σ k Γ]
-      split <;> rfl
 
 theorem rtCtxP_empty {tv : Nat} :
     rtCtxP (σ := fun i => Fin.elim0 i) (Ctx.empty (tv := tv) (d := 0)) = RCtx.empty := by
@@ -1532,11 +1523,6 @@ theorem bridge_erase_rtping {tv : Nat} {s : TermSort} {d n : Nat}
   | absurd hg _ ih =>
       intro ST bound σ hb henv hST
       exact .rAbsurd (ih ST bound σ hb henv hST) (tyGood_wf hb hg)
-  | endReg _ _ ih =>
-      intro ST bound σ hb henv hST
-      have h' := ih ST bound σ hb henv hST
-      rw [rtCtxP_cut σ _ _] at h'
-      exact h'
   | new hg _ hr _ _ hp ih =>
       intro ST bound σ hb henv hST
       obtain ⟨tys, hty⟩ := hST
@@ -1635,7 +1621,6 @@ theorem bridge_coverAll {tv : Nat} {s : TermSort} {d n : Nat}
   | letIn _ _ _ _ _ ih1 ih2 => intro S; exact ⟨ih1 S, ih2 S⟩
   | split _ _ _ _ _ ih1 ih2 => intro S; exact ⟨ih1 S, ih2 S⟩
   | absurd _ _ ih => intro S; exact ih S
-  | endReg _ _ ih => intro S; exact ih S
   | new _ _ _ _ _ _ ih => intro S; exact ih S
   | get _ _ _ _ ih => intro S; exact ih S
   | replace _ _ _ _ ih1 ih2 => intro S; exact ⟨ih1 S, ih2 S⟩
@@ -1672,7 +1657,6 @@ theorem bridge_contOcc {tv : Nat} {s : TermSort} {d n : Nat}
       intro k
       simp only [erase, contOcc, ih1 k, ih2 k, Nat.add_zero]
   | absurd _ _ ih => intro k; exact ih k
-  | endReg _ _ ih => intro k; exact ih k
   | new _ _ _ _ _ _ ih => intro k; exact ih k
   | get _ _ _ _ ih => intro k; exact ih k
   | replace _ _ _ _ ih1 ih2 =>

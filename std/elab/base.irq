@@ -1,0 +1,240 @@
+;;; std/elab/base.irq — the S-expression *text* toolkit the `std/elab` rules
+;;; share.
+;;;
+;;; The `Elab` hook (`selfhost/elab_hook.irq`) is a source-to-source pre-pass:
+;;; the driver hands a rule the exact source span of a form and splices back
+;;; whatever the rule returns.  Rules therefore never see an `Arena` — they
+;;; only move text around — and this unit is the whole vocabulary they need:
+;;; find a datum's extent, split a form into its head and arguments, and put a
+;;; form back together.
+;;;
+;;; Character codes follow `selfhost/lex.irq`: `(` 40, `)` 41, `[` 91, `]` 93,
+;;; `"` 34, `;` 59, `'` 39, `,` 44, `\` 92.
+
+(module std:elab:base)
+
+(define #:pub [(sx-ws? [c Int]) Bool]
+  (or (= c 32) (= c 9) (= c 10) (= c 13) (= c 12)))
+
+(define #:pub [(sx-open? [c Int]) Bool] (or (= c 40) (= c 91)))
+(define #:pub [(sx-close? [c Int]) Bool] (or (= c 41) (= c 93)))
+
+;;; A character that ends an atom (mirrors `is-delim` in the lexer).
+(define #:pub [(sx-delim? [c Int]) Bool]
+  (or (sx-ws? c)
+      (= c 40) (= c 41) (= c 91) (= c 93)
+      (= c 34) (= c 59) (= c 39) (= c 44)))
+
+;;; Index just past the atom starting at `i`.
+(define #:pub [(sx-atom [s String] [i Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((j #:of Int i))
+      (if (or (>= j n) (sx-delim? (str-at s j))) j (loop (+ j 1))))))
+
+;;; Index just past the datum starting at `i`, skipping strings, `;` comments,
+;;; `'` quotes and `#;` datum comments.
+(define #:pub [(sx-end [s String] [i Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (if (>= i n)
+      i
+      (let ((c #:of Int (str-at s i)))
+        (cond
+          ((sx-ws? c) (sx-end s (+ i 1)))
+          ((= c 59)
+            (let loop ((j #:of Int i))
+              (if (or (>= j n) (= (str-at s j) 10)) j (loop (+ j 1)))))
+          ((= c 34)
+            (let loop ((j #:of Int (+ i 1)))
+              (if (>= j n)
+                n
+                (if (= (str-at s j) 92)
+                  (loop (+ j 2))
+                  (if (= (str-at s j) 34) (+ j 1) (loop (+ j 1)))))))
+          ((= c 39) (sx-end s (+ i 1)))
+          ((and (= c 35) (< (+ i 1) n) (= (str-at s (+ i 1)) 59))
+            ;; `#; datum` — skip the marker *and* the commented datum
+            (sx-end s (+ i 2)))
+          ((sx-open? c)
+            (let loop ((j #:of Int (+ i 1)) (d #:of Int 1))
+              (if (>= j n)
+                n
+                (let ((k #:of Int (str-at s j)))
+                  (cond
+                    ((or (= k 34) (= k 59)) (let ((e #:of Int (sx-end s j)))
+                                              (loop e d)))
+                    ((and (= k 35) (< (+ j 1) n) (= (str-at s (+ j 1)) 59))
+                      (loop (sx-end s (+ j 2)) d))
+                    ((sx-open? k) (loop (+ j 1) (+ d 1)))
+                    ((sx-close? k)
+                      (if (= d 1) (+ j 1) (loop (+ j 1) (- d 1))))
+                    (else (loop (+ j 1) d)))))))
+          (else (sx-atom s i)))))))
+
+;;; Index of the next datum after whitespace/comments.
+(define #:pub [(sx-skip [s String] [i Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((j #:of Int i))
+      (if (>= j n)
+        j
+        (let ((c #:of Int (str-at s j)))
+          (if (sx-ws? c)
+            (loop (+ j 1))
+            (if (= c 59) (loop (sx-end s j)) j)))))))
+
+;;; Every top-level datum of the list text `s` (its own head included).
+;;; `s` must start with `(` or `[`; anything else yields an empty vector.
+(define #:pub [(sx-parts [s String]) (Vec String)]
+  (let ((n #:of Int (str-len s))
+        (out #:of (Vec String) (vec-new)))
+    (let ((i0 #:of Int (sx-skip s 0)))
+      (if (or (>= i0 n) (not (sx-open? (str-at s i0))))
+        out
+        (let ((e #:of Int (sx-end s i0)))
+          (let loop ((j #:of Int (sx-skip s (+ i0 1))))
+            (if (or (>= j n) (>= j (- e 1)))
+              out
+              (let ((k #:of Int (sx-end s j)))
+                (begin
+                  (vec-push! out (str-sub s j (- k j)))
+                  (loop (sx-skip s k)))))))))))
+
+;;; The arguments of a list text (its head excluded).
+(define #:pub [(sx-args [s String]) (Vec String)]
+  (let ((p #:of (Vec String) (sx-parts s))
+        (out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 1))
+      (if (>= i (vec-len p))
+        out
+        (begin (vec-push! out (vec-at p i)) (loop (+ i 1)))))))
+
+(define #:pub [(sx-head [s String]) String]
+  (let ((p #:of (Vec String) (sx-parts s)))
+    (if (= (vec-len p) 0) "" (vec-at p 0))))
+
+;;; `" " `-join.
+(define #:pub [(sx-join [parts (Vec String)] [sep String]) String]
+  (let ((n #:of Int (vec-len parts)))
+    (if (= n 0)
+      ""
+      (let loop ((i #:of Int 1) (acc #:of String (vec-at parts 0)))
+        (if (>= i n)
+          acc
+          (loop (+ i 1) (str-concat acc (str-concat sep (vec-at parts i)))))))))
+
+;;; `(head arg ...)` rebuilt from a head and its argument texts.
+(define #:pub [(sx-call [head String] [args (Vec String)]) String]
+  (let ((n #:of Int (vec-len args)))
+    (str-concat "("
+      (str-concat head
+        (str-concat
+          (let loop ((i #:of Int 0) (acc #:of String ""))
+            (if (>= i n)
+              acc
+              (loop (+ i 1) (str-concat acc (str-concat " " (vec-at args i))))))
+          ")")))))
+
+;;; The body of a `when`/`cond`/`lease` clause: one item stands alone, none
+;;; becomes `(Unit)`, several become `(begin ...)`.
+(define #:pub [(sx-body [a (Vec String)] [k Int]) String]
+  (let ((n #:of Int (vec-len a)))
+    (if (>= k n)
+      "(Unit)"
+      (if (= (+ k 1) n)
+        (vec-at a k)
+        (sx-call "begin" (sx-from a k))))))
+
+;;; `(p1 p2 ...)` — a whole list from its parts (no head special-casing).
+(define #:pub [(sx-list [parts (Vec String)]) String]
+  (str-concat "(" (str-concat (sx-join parts " ") ")")))
+
+;;; `x` consed onto the front of `v`.
+(define #:pub [(sx-cons [x String] [v (Vec String)]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! out x)
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len v))
+          0
+          (begin (vec-push! out (vec-at v i)) (loop (+ i 1)))))
+      out)))
+
+;;; A quoted string literal holding `t` (identifiers and paths need no escapes;
+;;; the rules only ever quote symbols they read back out of the source).
+(define #:pub [(sx-quote [t String]) String]
+  (str-concat "\"" (str-concat t "\"")))
+
+;;; The elements of `v` from index `k` on.
+(define #:pub [(sx-from [v (Vec String)] [k Int]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int k))
+      (if (>= i (vec-len v))
+        out
+        (begin (vec-push! out (vec-at v i)) (loop (+ i 1)))))))
+
+;;; Insert `v` at position 1 of `parts` (whose element 0 is the head): the
+;;; thread-first shape `->` and `doto` need — `(f a b)` -> `(f v a b)`.
+(define #:pub [(sx-into [parts (Vec String)] [v String]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin
+      (if (= (vec-len parts) 0)
+        (begin (vec-push! out v) 0)
+        (begin
+          (vec-push! out (vec-at parts 0))
+          (vec-push! out v)
+          (let loop ((i #:of Int 1))
+            (if (>= i (vec-len parts))
+              0
+              (begin (vec-push! out (vec-at parts i)) (loop (+ i 1)))))))
+      out)))
+
+;;; `(head arg ...)` rebuilt from a whole-parts vector (element 0 = head).
+
+;;; `(head arg ...)` rebuilt from a whole-parts vector (element 0 = head).
+;;; An *absent* keyword value must still be a real `""` literal: an empty
+;;; argument would collapse into the surrounding whitespace when the generated
+;;; text is re-parsed, silently dropping the parameter.
+(define #:pub [(sx-opt [v String]) String]
+  (if (= (str-len v) 0) (sx-quote "") v))
+
+;;; A seven-element vector.
+(define #:pub [(sx7 [a String] [b String] [c String] [d String] [e String] [f String] [g String]) (Vec String)]
+  (let ((v #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! v a) (vec-push! v b) (vec-push! v c)
+      (vec-push! v d) (vec-push! v e) (vec-push! v f) (vec-push! v g)
+      v)))
+
+(define #:pub [(sx-form [parts (Vec String)]) String]
+  (if (= (vec-len parts) 0)
+    "()"
+    (sx-call (vec-at parts 0) (sx-from parts 1))))
+
+;;; A one-element vector.
+(define #:pub [(sx1 [x String]) (Vec String)]
+  (let ((v #:of (Vec String) (vec-new)))
+    (begin (vec-push! v x) v)))
+
+;;; A two-element vector.
+(define #:pub [(sx2 [x String] [y String]) (Vec String)]
+  (let ((v #:of (Vec String) (vec-new)))
+    (begin (vec-push! v x) (vec-push! v y) v)))
+
+;;; A three-element vector.
+(define #:pub [(sx3 [x String] [y String] [z String]) (Vec String)]
+  (let ((v #:of (Vec String) (vec-new)))
+    (begin (vec-push! v x) (vec-push! v y) (vec-push! v z) v)))
+
+;;; A four-element vector.
+(define #:pub [(sx4 [a String] [b String] [c String] [d String]) (Vec String)]
+  (let ((v #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! v a) (vec-push! v b) (vec-push! v c) (vec-push! v d)
+      v)))
+
+;;; A six-element vector.
+(define #:pub [(sx6 [a String] [b String] [c String] [d String] [e String] [f String]) (Vec String)]
+  (let ((v #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! v a) (vec-push! v b) (vec-push! v c)
+      (vec-push! v d) (vec-push! v e) (vec-push! v f)
+      v)))

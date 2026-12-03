@@ -347,7 +347,7 @@ fn load_forms(
 /// `import_candidates`).
 fn import_target(symbols: &SymbolCons, form: &Ast) -> Option<String> {
     let items = match &form.elem {
-        Elem::List(items) | Elem::Bracket(items) => items,
+        Elem::List(items) => items,
         _ => return None,
     };
     let head = items.first()?.as_ident()?;
@@ -366,7 +366,7 @@ fn uses_llvm_shim(symbols: &SymbolCons, forms: &[Ast]) -> bool {
             Elem::Ident(symbol) => symbols
                 .proj_cloned(*symbol)
                 .is_some_and(|name| name.starts_with("irq_llvm")),
-            Elem::List(items) | Elem::Bracket(items) => {
+            Elem::List(items) => {
                 items.iter().any(|item| walk(symbols, item))
             }
             Elem::Lit(_) | Elem::Comment(..) => false,

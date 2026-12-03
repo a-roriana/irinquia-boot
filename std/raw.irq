@@ -70,8 +70,12 @@
 ;;;
 ;;; The well-known cleanup signature of `docs/syntax.md` §8.5.  It is a
 ;;; *passive* method signature with one erased type parameter, so the compiler
-;;; can synthesize `(std:Drop:drop v)` for a linear binding and pick the
+;;; can synthesize `(drop v)` for a linear binding and pick the
 ;;; instance of `v`'s own type `T` (SH-8).  A linear resource type declares its
 ;;; `(std:Drop T)` algebra next to its declaration (`std/box.irq`).
-(define-sig #:pub #:forall (T) std:Drop
+;;;
+;;; `#:lang drop` is the decoupling marker: the compiler records *this*
+;;; signature as the language's destructor hook and never spells the name
+;;; `std:Drop` anywhere in `selfhost/` (`sig-drop-find`).
+(define-sig #:pub #:forall (T) #:lang drop std:Drop
   [(drop [val T]) Unit])

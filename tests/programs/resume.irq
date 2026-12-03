@@ -9,7 +9,7 @@
   (if (= n 0) 0 (+ n (rec (- n 1)))))
 
 (define [(with-slot) Int]
-  (let (([slot (Ref Int)] (.&! 41)))
+  (let ((slot #:of (Ref Int) (.&! 41)))
     (begin
       (println (int->str (replace (&* slot) 42)))
       (println (int->str (get (&* slot))))

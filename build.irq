@@ -33,10 +33,15 @@
   ;; prefix and resolves through `IRQ_STD_DIR`, so it is declared as one.
   (lib std #:root "std" #:module-root "std")
 
-  ;; The self-hosted compiler.  The shim object and LLVM's own link flags ride
-  ;; in `IRQ_LD_EXTRA`; the runtime object comes from `IRQ_RUNTIME_O` /
-  ;; `IRQ_RUNTIME_DIR` (or `runtime/irq_runtime.o` next to this tree).
-  (exe selfhost #:root "selfhost/main.irq"
+  ;; The self-hosted compiler, *assembled*: `compiler.irq` is the entry that
+  ;; links the `selfhost` driver with the `std/elab` surface-sugar modules, so
+  ;; the shipped `irq` understands `when`/`cond`/`and`/`or`/`->`/`doto`/
+  ;; `unless`/`lease`/`(project ...)`.  Compiling `selfhost/main.irq` instead
+  ;; yields the bare core-only compiler (no stdlib sugars at all).
+  ;; The shim object and LLVM's own link flags ride in `IRQ_LD_EXTRA`; the
+  ;; runtime object comes from `IRQ_RUNTIME_O` / `IRQ_RUNTIME_DIR` (or
+  ;; `runtime/irq_runtime.o` next to this tree).
+  (exe selfhost #:root "compiler.irq"
                 #:objects (llvm-shim)
                 #:link-flags "$(llvm-config --ldflags --libs --system-libs)")
 

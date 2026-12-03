@@ -65,11 +65,11 @@
     (vec-push! (. a values) value)
     (vec-push! (. a heads) -1)
     (vec-push! (. a nexts) -1)
-    (let (([index Int] (- (vec-len (. a kinds)) 1)))
+    (let ((index #:of Int (- (vec-len (. a kinds)) 1)))
       (begin (set-node-head a index -1) index))))
 
 (define [(push-root [a Arena] [node Int]) Int]
-  (let (([index Int] (vec-len (. a roots))))
+  (let ((index #:of Int (vec-len (. a roots))))
     (begin
       (vec-push! (. a roots) node)
       (if (> index 0) (set-node-next a (vec-at (. a roots) (- index 1)) node) 0)
@@ -77,11 +77,11 @@
 
 ;;; Append `child` to `parent`'s child list, keeping order.
 (define [(append-child [a Arena] [parent Int] [child Int]) Int]
-  (let (([head Int] (node-head a parent)))
+  (let ((head #:of Int (node-head a parent)))
     (if (< head 0)
         (set-node-head a parent child)
-        (let loop (([cur Int] head))
-          (let (([next Int] (node-next a cur)))
+        (let loop ((cur #:of Int head))
+          (let ((next #:of Int (node-next a cur)))
             (if (< next 0)
                 (set-node-next a cur child)
                 (loop next)))))))
@@ -90,19 +90,19 @@
 (define [(parse-form [toks Toks] [src String] [a Arena] [i Int]) Int2]
   (if (>= i (tok-len toks))
       (Int2 (add-node a 6 "" 0) i)
-      (let (([kind Int] (tok-kind toks i))
-            ([start Int] (tok-start toks i))
-            ([stop Int] (tok-stop toks i)))
+      (let ((kind #:of Int (tok-kind toks i))
+            (start #:of Int (tok-start toks i))
+            (stop #:of Int (tok-stop toks i)))
         (cond
           ;; `#;` datum comment: skip the next datum, then parse this one.
           ((= kind 11)
-            (let (([skipped Int2] (parse-form toks src a (+ i 1))))
+            (let ((skipped #:of Int2 (parse-form toks src a (+ i 1))))
               (parse-form toks src a (. skipped snd))))
           ;; quote: `(quote x)`
           ((= kind 10)
-            (let (([quoted Int2] (parse-form toks src a (+ i 1)))
-                  ([node Int] (add-node a 6 "'" 0))
-                  ([sym Int] (add-node a 0 "quote" 0)))
+            (let ((quoted #:of Int2 (parse-form toks src a (+ i 1)))
+                  (node #:of Int (add-node a 6 "'" 0))
+                  (sym #:of Int (add-node a 0 "quote" 0)))
               (begin
                 (append-child a node sym)
                 (append-child a node (. quoted fst))
@@ -122,23 +122,23 @@
 
 ;;; Parse the children of the list opened at token `i` until `close`.
 (define [(parse-list [toks Toks] [src String] [a Arena] [i Int] [close Int] [kind Int]) Int2]
-  (let (([node Int] (add-node a kind "" 0)))
-    (let loop (([j Int] (+ i 1)))
+  (let ((node #:of Int (add-node a kind "" 0)))
+    (let loop ((j #:of Int (+ i 1)))
       (if (>= j (tok-len toks))
           (Int2 node j)
           (if (= (tok-kind toks j) close)
               (Int2 node (+ j 1))
-              (let (([child Int2] (parse-form toks src a j)))
+              (let ((child #:of Int2 (parse-form toks src a j)))
                 (begin
                   (append-child a node (. child fst))
                   (loop (. child snd)))))))))
 
 ;;; Parse a whole token stream into `a`'s root list.
 (define [(parse-all [toks Toks] [src String] [a Arena]) Int]
-  (let loop (([i Int] 0))
+  (let loop ((i #:of Int 0))
     (if (>= i (tok-len toks))
         (vec-len (. a roots))
-        (let (([form Int2] (parse-form toks src a i)))
+        (let ((form #:of Int2 (parse-form toks src a i)))
           (begin
             (push-root a (. form fst))
             (loop (. form snd)))))))
@@ -148,20 +148,20 @@
 ;;; ---------------------------------------------------------------------------
 
 (define [(print-node [a Arena] [out (Vec String)] [i Int] [depth Int]) Int]
-  (let (([kind Int] (node-kind a i)))
+  (let ((kind #:of Int (node-kind a i)))
     (cond
       ((or (= kind 6) (= kind 7))
-        (let (([open String] (if (= kind 6) "(" "["))
-              ([close String] (if (= kind 6) ")" "]")))
+        (let ((open #:of String (if (= kind 6) "(" "["))
+              (close #:of String (if (= kind 6) ")" "]")))
           (begin
             (vec-push! out open)
-            (let (([head Int] (node-head a i)))
+            (let ((head #:of Int (node-head a i)))
               (if (>= head 0)
-                  (let loop (([child Int] head) ([first Int] 1))
+                  (let loop ((child #:of Int head) (first #:of Int 1))
                     (begin
                       (if (= first 1) 0 (begin (vec-push! out " ") 0))
                       (print-node a out child (+ depth 1))
-                      (let (([next Int] (node-next a child)))
+                      (let ((next #:of Int (node-next a child)))
                         (if (< next 0) 0 (loop next 0)))))
                   0))
             (vec-push! out close))))
@@ -170,20 +170,20 @@
 
 ;;; Concatenate the pieces collected in `out`.
 (define [(join-pieces [out (Vec String)]) String]
-  (let loop (([i Int] 0) ([acc String] ""))
+  (let loop ((i #:of Int 0) (acc #:of String ""))
     (if (>= i (vec-len out))
         acc
-        (let (([piece String] (vec-at out i)))
+        (let ((piece #:of String (vec-at out i)))
           (loop (+ i 1) (str-concat acc piece))))))
 
 ;;; Render the arena as indented source text.
 (define [(print-arena [a Arena]) String]
-  (let (([out (Vec String)] (vec-new)))
+  (let ((out #:of (Vec String) (vec-new)))
     (begin
-      (let loop (([i Int] 0))
+      (let loop ((i #:of Int 0))
         (if (>= i (vec-len (. a roots)))
             (vec-len out)
-            (let (([node Int] (vec-at (. a roots) i)))
+            (let ((node #:of Int (vec-at (. a roots) i)))
               (begin
                 (print-node a out node 0)
                 (vec-push! out "\n")

@@ -70,7 +70,6 @@ theorem supported_contOcc {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       intro k; simp only [erase, contOcc, ih1 k, ih2 k]
   | split _ _ _ _ _ _ ih1 ih2 =>
       intro k; simp only [erase, contOcc, ih1 k, ih2 k]
-  | endReg _ ih => intro k; exact ih k
   | new _ _ _ _ ih => intro k; exact ih k
   | get _ _ _ ih => intro k; exact ih k
   | replace _ _ ih1 ih2 =>
@@ -423,7 +422,6 @@ theorem supported_coverAll {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       intro hno S
       simp only [erase, noLoc, Bool.and_eq_true] at hno
       exact ⟨ih1 hno.1 S, ih2 hno.2 S⟩
-  | endReg _ ih => intro hno S; exact ih hno S
   | new _ _ _ _ ih =>
       intro hno S
       exact ih (by simpa [erase, noLoc] using hno) S
@@ -687,34 +685,6 @@ theorem Modality.dep_of_qual_ne_lin {m : Modality} (hq : usageQual m)
       | u0 => exact Modality.eq_dep ⟨rfl, rfl⟩
       | u1 => exact False.elim (hne rfl)
       | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
-
-theorem usageQual_entryCut {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
-    (hq : usageQual b.mod) : usageQual (entryCut k b).mod := by
-  simp only [entryCut]
-  by_cases h : b.ty.survivesCut k = true
-  · simp only [h, ite_true]; exact hq
-  · simp only [h]; exact ⟨hq.1, rfl⟩
-
-theorem entryCut_upper_u0 {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
-    (h : b.mod.upper = .u0) : (entryCut k b).mod.upper = .u0 := by
-  simp only [entryCut]
-  by_cases h2 : b.ty.survivesCut k = true
-  · simp only [h2, ite_true]; exact h
-  · simp only [h2]; rfl
-
-theorem entryCut_dep {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
-    (h : b.mod = Modality.dep) : (entryCut k b).mod = Modality.dep := by
-  simp only [entryCut]
-  by_cases h2 : b.ty.survivesCut k = true
-  · simp only [h2, ite_true]; exact h
-  · simp only [h2]; rw [h]; rfl
-
-theorem entryCut_zero {tv d : Nat} (k : Fin d) (b : CtxEntry tv d)
-    (h : b.mod = Modality.zero) : (entryCut k b).mod = Modality.zero := by
-  simp only [entryCut]
-  by_cases h2 : b.ty.survivesCut k = true
-  · simp only [h2, ite_true]; exact h
-  · simp only [h2]; rw [h]; rfl
 
 theorem Upper.le_trans3 {a b c : Upper} (h1 : Upper.le a b = true)
     (h2 : Upper.le b c = true) : Upper.le a c = true := by
@@ -1622,48 +1592,6 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
             exact c25 (c15 hdep)
           · intro hzero
             exact c26 (c16 hzero)
-  | tEndReg H REC =>
-      rename_i d n Γ_in Γ_out k e b IH
-      intro F_in aF hfrag
-      cases hfrag with
-      | endReg hf =>
-          intro z hpt
-          have hcutpt : ((Ctx.cut k F_in).get z).ty = ((Ctx.cut k Γ_in).get z).ty := by
-            rw [ctx_cut_get, ctx_cut_get, entryCut_ty, entryCut_ty]
-            exact hpt
-          obtain ⟨c1, c2, c3, c4, c5, c6⟩ := IH (Ctx.cut k F_in) _ hf z hcutpt
-          refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-          · intro hq
-            exact c1 (by rw [ctx_cut_get]; exact usageQual_entryCut k _ hq)
-          · intro hq hout
-            exact c2 (by rw [ctx_cut_get]; exact usageQual_entryCut k _ hq) hout
-          · intro hlin hty hout
-            by_cases hcut : ((Ctx.cut k Γ_in).get z).mod = Modality.lin
-            · exact c3 hcut (by rw [ctx_cut_get, entryCut_ty]; exact hty) hout
-            · exfalso
-              rw [ctx_cut_get] at hcut
-              have hcut' : (entryCut k (Γ_in.get z)).mod ≠ Modality.lin := hcut
-              have h1d : (entryCut k (Γ_in.get z)).mod = Modality.dep := by
-                simp only [entryCut]
-                by_cases hs : (Γ_in.get z).ty.survivesCut k
-                · simp only [entryCut, hs, ite_true] at hcut'⊢
-                  rw [hlin] at hcut'
-                  exact False.elim (absurd rfl hcut')
-                · simp only [hs]
-                  rw [hlin]
-                  simp [Modality.lin, Modality.dep]
-              have h1d' : ((Ctx.cut k Γ_in).get z).mod = Modality.dep := by
-                rw [ctx_cut_get]
-                exact h1d
-              have h2d := c5 h1d'
-              rw [h2d] at hout
-              simp [Modality.dep] at hout
-          · intro h0
-            exact c4 (by rw [ctx_cut_get]; exact entryCut_upper_u0 k _ h0)
-          · intro hdep
-            exact c5 (by rw [ctx_cut_get]; exact entryCut_dep k _ hdep)
-          · intro hzero
-            exact c6 (by rw [ctx_cut_get]; exact entryCut_zero k _ hzero)
   | tWithAlgPass R1 HLE R2 HDIS =>
       rename_i d n Γ0 Γ1 Γ2 r rAlg m0 sig aid vAlg e bRet m0_out IH1 IH2
       intro F_in aF hfrag
@@ -2494,7 +2422,7 @@ theorem supportedTy_shiftR_inv {tv d : Nat} {Δ : TyEnv tv} {a : Ty tv d}
 
 /-- Every entry of a fragment context carries a supported type.  Each rule of the fragment
     either leaves the context alone, extends it with a supported binder type, or shifts it by
-    one region (`letIn`, `withAlgAct`) / cuts it (`endReg`), both of which preserve the types;
+    one region (`letIn`, `withAlgAct`), which preserves the types;
     the leaves (`var`, `unit`, `algPass`, `algAct`, `lam`) carry `SupportedCtx` outright. -/
 theorem supportedFrag_get_supportedTy {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d} (hf : SupportedFrag Δ Γ t a) :
@@ -2510,10 +2438,6 @@ theorem supportedFrag_get_supportedTy {tv : Nat} {Δ : TyEnv tv} {s : TermSort} 
   | val h1 ih => exact ih
   | letIn h1 hsty hq h2 hstr ih1 ih2 => exact ih1
   | split h1 s1 s2 q1 q2 h2 ih1 ih2 => exact ih1
-  | endReg h1 ih =>
-      intro x
-      have h := ih x
-      rwa [ctx_cut_get, entryCut_ty] at h
   | new hr hnp hsty h1 ih => exact ih
   | get hm hobl h1 ih => exact ih
   | replace h1 h2 ih1 ih2 => exact ih1

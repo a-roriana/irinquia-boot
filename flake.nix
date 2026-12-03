@@ -93,11 +93,13 @@
             $(llvm-config --cflags)
           LLVM_LINK="$(llvm-config --ldflags --libs --system-libs | tr '\n' ' ')"
 
-          # Stage 0 (`irq`) -> stage 1 -> stage 2.
-          irq selfhost/main.irq -o build/stage1
+          # Stage 0 (`irq`) -> stage 1 -> stage 2.  The entry is `compiler.irq`,
+          # the assembled compiler (selfhost driver + `std/elab` sugar modules);
+          # `selfhost/main.irq` is the bare core-only variant.
+          irq compiler.irq -o build/stage1
           IRQ_RUNTIME_O="$PWD/build/irq_runtime.o" \
           IRQ_LD_EXTRA="$PWD/build/irq_llvm.o $LLVM_LINK" \
-            build/stage1 selfhost/main.irq --build -o build/stage2
+            build/stage1 compiler.irq --build -o build/stage2
 
           # Smoke test: stage 2 has to compile and run a real program, and
           # resolve `std:` imports through the packaged `std/`.
@@ -109,10 +111,13 @@
 
         installPhase = ''
           runHook preInstall
-          mkdir -p $out/bin $out/share/irq/std
+          mkdir -p $out/bin $out/share/irq/std $out/share/irq/selfhost
           cp build/stage2 $out/bin/irq-stage2
           cp build/irq_runtime.o build/irq_llvm.o $out/share/irq/
-          cp std/*.irq $out/share/irq/std/
+          # The whole `std/` tree (including `std/elab/`) plus the `Elab`
+          # signature unit `std/elab.irq` imports through `../selfhost/`.
+          cp -r std/. $out/share/irq/std/
+          cp selfhost/elab_hook.irq $out/share/irq/selfhost/
           # `irq` is the self-hosted compiler with the packaged standard
           # library and runtime objects wired in, so it works from any
           # directory: `(import std/box)` resolves through `IRQ_STD_DIR`, and
@@ -129,13 +134,81 @@
           platforms = systems;
         };
       };
+      # Lean 4 wrapped so every `lake` / `lean` invocation runs inside a hard
+      # cgroup memory cap via `systemd-run --user --scope` (`MemoryMax=${mem}M`,
+      # `MemorySwapMax=0`; default 1024 MiB, `LEAN_MAX_MEMORY` overrides, `0` or
+      # empty disables) with `LEAN_NUM_THREADS` defaulting to 2.  When a user
+      # systemd bus is unavailable (e.g. Darwin / CI), `lean` falls back to `-M`.
+      mkLeanCapped = pkgs: let
+        lean4 = pkgs.leanPackages.lean4;
+      in pkgs.symlinkJoin {
+        name = "${lean4.name}-capped";
+        paths = [ lean4 ];
+        postBuild = ''
+          rm "$out/bin/lean" "$out/bin/lake"
+          # Keep the real `lake` binary inside `$out/bin/` so `/proc/self/exe`'s
+          # parent directory stays `$out/bin` and `lake` resolves `$out` as its
+          # sysroot (`$out/bin/lean`, `$out/lib/lean`).
+          install -m 755 "${lean4}/bin/lake" "$out/bin/.lake-unwrapped"
+
+          cat > "$out/bin/lake" <<'EOF'
+          #!${pkgs.runtimeShell}
+          set -eu
+          export LEAN_NUM_THREADS="''${LEAN_NUM_THREADS:-2}"
+          mem="''${LEAN_MAX_MEMORY-1024}"
+          self_dir="$(dirname "$0")"
+          if [ -z "''${IRQ_LEAN_SCOPED-}" ] && [ -n "$mem" ] && [ "$mem" != "0" ] \
+             && command -v systemd-run >/dev/null 2>&1 \
+             && [ -n "''${XDG_RUNTIME_DIR-}" ] && [ -S "''${XDG_RUNTIME_DIR}/bus" ]; then
+            export IRQ_LEAN_SCOPED=1
+            exec systemd-run --user --quiet --scope \
+              -p "MemoryMax=''${mem}M" -p MemorySwapMax=0 \
+              -- "$self_dir/.lake-unwrapped" "$@"
+          fi
+          exec "$self_dir/.lake-unwrapped" "$@"
+          EOF
+          chmod +x "$out/bin/lake"
+
+          cat > "$out/bin/lean" <<'EOF'
+          #!${pkgs.runtimeShell}
+          set -eu
+          export LEAN_NUM_THREADS="''${LEAN_NUM_THREADS:-2}"
+          mem="''${LEAN_MAX_MEMORY-1024}"
+          if [ -z "''${IRQ_LEAN_SCOPED-}" ] && [ -n "$mem" ] && [ "$mem" != "0" ]; then
+            if command -v systemd-run >/dev/null 2>&1 \
+               && [ -n "''${XDG_RUNTIME_DIR-}" ] && [ -S "''${XDG_RUNTIME_DIR}/bus" ]; then
+              export IRQ_LEAN_SCOPED=1
+              exec systemd-run --user --quiet --scope \
+                -p "MemoryMax=''${mem}M" -p MemorySwapMax=0 \
+                -- "${lean4}/bin/lean" "$@"
+            fi
+            has_mem=0
+            for arg in "$@"; do
+              case "$arg" in
+                --|--run) break ;;
+                -M|--memory|--memory=*|-M[0-9]*) has_mem=1; break ;;
+              esac
+            done
+            if [ "$has_mem" = 0 ]; then
+              exec "${lean4}/bin/lean" -M "$mem" "$@"
+            fi
+          fi
+          exec "${lean4}/bin/lean" "$@"
+          EOF
+          chmod +x "$out/bin/lean"
+        '';
+        meta = lean4.meta // {
+          description = "${lean4.meta.description or "Lean 4"} (systemd-run cgroup memory-capped wrapper)";
+        };
+      };
+
     in {
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          # Lean 4 comes straight from nixpkgs: no elan, no network, nothing
-          # written to $HOME and no .lake directory (there is no lakefile).
+          # Lean 4 comes straight from nixpkgs (wrapped with a 1024 MiB default
+          # memory cap): no elan, no network, nothing written to $HOME.
           packages = [
-            pkgs.leanPackages.lean4
+            (mkLeanCapped pkgs)
             # inkwell is built with features ["llvm21-1"], so llvm-sys 211 needs
             # LLVM 21.1 (llvm-config lives in the .dev output) plus libffi/libxml2.
             pkgs.llvmPackages_21.llvm.dev
@@ -143,6 +216,7 @@
             pkgs.libxml2
           ];
           shellHook = ''
+            export LEAN_NUM_THREADS="''${LEAN_NUM_THREADS:-2}"
             export LLVM_SYS_211_PREFIX="${pkgs.llvmPackages_21.llvm.dev}"
             export LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.libffi pkgs.libxml2 ]}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
           '';

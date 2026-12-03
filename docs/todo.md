@@ -33,16 +33,13 @@ Deferred design discussions and follow-up items that have **zero impact on curre
 
 ## 4. Formalization (`prf/`)
 - **In progress**: Closing the final 4 `sorry`s in [`prf/Theorems.lean`](../prf/Theorems.lean) (`typing_subst` and the `SupportedFrag` bridge `erase_preserves_typing` / `typing_implies_config_typing_lin_cov` / `typing_soundness_no_trap`).
-- **Cleanup**: Unused legacy `Cut` (`may`/`must` flow sets) in [`prf/Region.lean`](../prf/Region.lean) can be removed once convenient.
 
 ---
 
-## 5. Replace `end-reg_k` (`Ctx.cut`) with Pure Innermost `pop`
-Planned Core simplification—replace arbitrary `end-reg_k` / `Ctx.cut` directly with lexical innermost `pop`:
+## 5. Compiler Lowering: Replace `end-reg` with Innermost `pop`
+`prf/` and [`docs/formal.typ`](./formal.typ) are already refactored to pure `popLocal` + `bot`-only `tAbsurd` exemption; remaining compiler/surface work (`src/`):
 
-- **Pure innermost `pop` (`pop-reg`)**:
-  - Instead of killing arbitrary depth `k` via `Ctx.cut` (`survivesCut` / `u0` / `kill` morphisms), region exit only pops the innermost scope frame completely (exiting `k` frames = consecutive `pop`s).
-  - Unrelated values computed inside a borrow scope that must survive past `pop` are handled by hoisting uninitialized slot declarations outside the borrow frame with definite-initialization / `MaybeUninit` + in-place `set!` (preserving evaluation order without selective partial killing).
-  - This eliminates non-innermost cutting fragility, `u0` zombies, `kill` morphisms, and the unrelated-inner-handler `with-alg-act` cut issue in one stroke.
+- **Innermost `pop` & slot hoisting**:
+  - Replace surface `end-reg` with innermost scope `pop`, lowering values computed inside a borrow scope that must outlive it via outer uninitialized slot hoisting (`MaybeUninit` / definite-init + `set!`).
 - **`Bot` branch loan exemption**:
-  - Exempt diverging `Bot` branches (`tAbsurd`, non-resuming aborts / `Q_{D,fin}` escapes) from `loans` alignment with the surviving branch (only enforce `l1` obligation discharge on non-halt control transfers), so one-branch `pop` does not coerce sibling branches (matching explicit lexical scoping).
+  - Apply the same `bot`-only (`tAbsurd`) `loans` and `l1` exemption in the compiler's typechecker (and keep non-`bot` branches strictly aligned, with no special IIFE lowering privilege).

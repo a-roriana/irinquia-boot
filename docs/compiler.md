@@ -142,3 +142,57 @@ Once `Elab` emits complete `Core IR`, the remaining frontend verification and lo
 - **Control-Flow & Substructural Verification**: tail-position & post-`Bot` dead-code checks, linear/affine leftover-modality & borrow-tag verification (`end-reg` cuts, active loan freezing), and modality interval checks.
 - **Regions, Cleanup & Coercions**: `(min-reg)` / $\rho_{\text{call}}$ / $\le_F$ verification (`StrengthenTy`, `CapturesWf`), `std:Drop` and `(&* ...)` insertion, and field copyability checks.
 - **Lowering & Erasure**: downward `#:return` escape lowering, protocol automaton lowering (`#:flat` / `#:hybrid` / `#:stacklet`), modality/region erasure (`lowerTy`, `lowerCtx`), and translation to [src/ir.rs](../src/ir.rs).
+
+---
+
+## 9. Stdlib elaboration (`Elab` hook) — decoupled surface sugar
+
+The self-hosted compiler owns **no stdlib syntax**.  Every stdlib surface form
+is a source-to-source rule installed through the `Elab` signature:
+
+```scheme
+;; selfhost/elab_hook.irq  — the compiler's only extension point
+(define-sig #:pub Elab
+  [#:effect (elab-claim   [head String]) Bool]
+  [#:effect (elab-rewrite [head String] [form String]) String])
+```
+
+* `selfhost/driver.irq`'s `load-file`/`file-arena` call `elab-source`, which
+  tokenizes once, offers each `(`-headed form to `elab-claim` (memoised per
+  distinct head), and splices `elab-rewrite`'s text back in **before** the
+  final `tokenize`/`parse-all`.  Rewritten text therefore carries correct
+  spans and needs no arena surgery in `std/`.
+* `selfhost/main.irq` installs **`elab-none`** (claims nothing) → the bare
+  compiler rejects every stdlib sugar as an unknown head.
+* `compiler.irq` installs **`elab-entry`**, whose handlers delegate to the
+  imported `std/elab` rule sets → the assembled compiler.
+
+Rule sets (all pure S-expression text rewrites, written in core Irinquia only):
+
+| module | heads | notes |
+| :-- | :-- | :-- |
+| `std/elab/sugar.irq` | `when`, `unless`, `cond`, `and`, `or`, `->`, `doto` | nested-`if` desugarings; `doto` binds `__doto` |
+| `std/elab/ref.irq` | `let` (lease pattern), `transit!` | `(let (((lease r) e)) …)` → `(with-alg (e) (call/alg (mk-lease) ((send r) …)))` |
+| `std/elab/build.irq` | `project` | the `(project …)` manifest → the two `define`s of `std/build.irq:6-7`; **~510 lines moved out of `selfhost/elab_unit.irq`** |
+| `std/elab/base.irq` | — | shared S-expression text toolkit (`sx-parts`, `sx-args`, `sx-call`, …) |
+
+`std/elab.irq` re-exports `elab-all-claim` / `elab-all-rewrite` (first rule
+that actually changes the form wins; an unchanged result means "not mine").
+
+### `#:lang drop` — the destructor hook is data, not a name
+
+`selfhost/` never spells `std:Drop`.  `std/raw.irq` declares
+
+```scheme
+(define-sig #:pub #:forall (T) #:lang drop std:Drop [(drop [val T]) Unit])
+```
+
+`register-sig` records the marker in `Globals.sg-lang`, and `drop-impl`
+(`selfhost/elab_ref.irq`) looks up `sig-drop-find` instead of
+`sig-find-flat p "std:Drop"`.  `drop/auto` stays a core, type-directed form.
+
+### Removed from the core
+
+`when`, `cond`, `and`, `or` (and the `PRIM-AND`/`PRIM-OR` primitive names),
+`lease`/`transit!` plus their `syn-*` builders, and the whole `proj-*`
+`(project …)` desugarer no longer exist in `selfhost/`.

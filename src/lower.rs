@@ -626,8 +626,18 @@ fn project_list(span: Span, items: Vec<Ast>) -> Ast {
     project_node(Elem::List(items), span)
 }
 
-fn project_bracket(span: Span, items: Vec<Ast>) -> Ast {
-    project_node(Elem::Bracket(items), span)
+/// The parameter list of a `define` / `letrec` / algebra-method target, and
+/// its inline return type when the target writes one.
+///
+/// `(f params...)` and `[(f params...) Ret]` are distinguished purely by
+/// whether the target's first child is itself a list — never by whether the
+/// delimiters were `(...)` or `[...]`.
+fn fn_header(target: &Ast) -> Option<(&[Ast], Option<&Ast>)> {
+    let items = target.as_list()?;
+    match items.first() {
+        Some(first) if first.is_list() => Some((first.as_list()?, items.get(1))),
+        _ => Some((items, None)),
+    }
 }
 
 /// The text of a form's head symbol, if it is a list with an ident head.
@@ -1065,7 +1075,7 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
                 span,
                 vec![project_ident(symbols, span, "Build")],
             )]),
-            project_bracket(
+            project_list(
                 span,
                 vec![
                     project_list(span, vec![project_ident(symbols, span, "build")]),
@@ -1079,7 +1089,7 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
         span,
         vec![
             project_ident(symbols, span, "define"),
-            project_bracket(
+            project_list(
                 span,
                 vec![
                     project_list(span, vec![project_ident(symbols, span, "main")]),
@@ -1258,7 +1268,7 @@ impl<'s> Lowerer<'s> {
 
     fn head(&self, ast: &Ast) -> Option<Symbol> {
         match &ast.elem {
-            Elem::List(items) | Elem::Bracket(items) => {
+            Elem::List(items) => {
                 items.first().and_then(|item| item.as_ident())
             }
             _ => None,
@@ -1487,7 +1497,7 @@ impl<'s> Lowerer<'s> {
     fn ty_from_ast(&mut self, ast: &Ast) -> Ty {
         match &ast.elem {
             Elem::Ident(symbol) => self.ty_from_name(*symbol),
-            Elem::List(items) | Elem::Bracket(items) => {
+            Elem::List(items) => {
                 let Some(head) = items.first().and_then(|item| item.as_ident()) else {
                     return Ty::Unknown;
                 };
@@ -1589,7 +1599,7 @@ impl<'s> Lowerer<'s> {
                 ) || self.types.contains_key(symbol)
                     || name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
             }
-            Elem::List(items) | Elem::Bracket(items) => items
+            Elem::List(items) => items
                 .first()
                 .and_then(|item| item.as_ident())
                 .map(|symbol| {
@@ -1623,14 +1633,9 @@ impl<'s> Lowerer<'s> {
                     // per concrete instantiation.
                     if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing) {
                         let body = self.body_after_ret(&target, trailing).to_vec();
-                        let raw_params: Vec<Ast> = match &target.elem {
-                            Elem::List(items) => items[1..].to_vec(),
-                            Elem::Bracket(items) => items
-                                .first()
-                                .and_then(|item| item.as_list())
-                                .map(|header| header[1..].to_vec())
-                                .unwrap_or_default(),
-                            _ => Vec::new(),
+                        let raw_params: Vec<Ast> = match fn_header(&target) {
+                            Some((header, _)) => header[1..].to_vec(),
+                            None => Vec::new(),
                         };
                         let mut decls = Vec::with_capacity(params.len());
                         for (offset, (param, _)) in params.into_iter().enumerate() {
@@ -1641,10 +1646,11 @@ impl<'s> Lowerer<'s> {
                                 .unwrap_or_else(|| self.mk_ident(form.span, "RawPtr"));
                             decls.push((param, type_ast, None));
                         }
-                        // The declared return type: inline in a bracketed
-                        // header, otherwise written before the body.
-                        let ret_ast = match &target.elem {
-                            Elem::Bracket(items) => items.get(1).cloned(),
+                        // The declared return type: inline in a `[(f ...)
+                        // Ret]` header (either delimiter style), otherwise
+                        // written before the body.
+                        let ret_ast = match fn_header(&target) {
+                            Some((_, Some(ret))) => Some(ret.clone()),
                             _ => trailing
                                 .first()
                                 .filter(|item| self.looks_like_type(item))
@@ -1712,11 +1718,7 @@ impl<'s> Lowerer<'s> {
     /// Default expressions of a function header's keyword parameters
     /// (`[#:kw Type default]`), aligned with the positional parameters.
     fn keyword_defaults(&self, target: &Ast) -> Vec<Option<Ast>> {
-        let header = match &target.elem {
-            Elem::List(items) => Some(items.clone()),
-            Elem::Bracket(items) => items.first().and_then(|item| item.as_list()).map(|h| h.to_vec()),
-            _ => None,
-        };
+        let header = fn_header(target).map(|(header, _)| header.to_vec());
         let Some(header) = header else { return Vec::new() };
         let mut defaults = Vec::with_capacity(header.len().saturating_sub(1));
         for param in header.iter().skip(1) {
@@ -1742,7 +1744,7 @@ impl<'s> Lowerer<'s> {
         for param in list {
             match &param.elem {
                 Elem::Ident(symbol) => params.push(*symbol),
-                Elem::Bracket(parts) => {
+                Elem::List(parts) => {
                     params.extend(parts.first().and_then(|part| part.as_ident()))
                 }
                 _ => {}
@@ -1802,7 +1804,7 @@ impl<'s> Lowerer<'s> {
                         for param in list {
                             match &param.elem {
                                 Elem::Ident(symbol) => tparams.push(*symbol),
-                                Elem::Bracket(parts) => {
+                                Elem::List(parts) => {
                                     if let Some(symbol) = parts.first().and_then(|p| p.as_ident()) {
                                         tparams.push(symbol);
                                     }
@@ -1828,7 +1830,7 @@ impl<'s> Lowerer<'s> {
         let (type_name, mut variants): (Symbol, Vec<(Symbol, Vec<(Symbol, Ast)>)>) =
             match &spec.elem {
                 Elem::Ident(symbol) => (*symbol, Vec::new()),
-                Elem::List(parts) | Elem::Bracket(parts) => {
+                Elem::List(parts) => {
                     let Some(head) = parts.first().and_then(|part| part.as_ident()) else {
                         return Err(LowerError::at(&spec, "define-type needs a type name"));
                     };
@@ -1938,7 +1940,7 @@ impl<'s> Lowerer<'s> {
         for item in items {
             match &item.elem {
                 Elem::Ident(symbol) => fields.push((*symbol, self.mk_ident(item.span, "RawPtr"))),
-                Elem::Bracket(parts) | Elem::List(parts) => match parts.len() {
+                Elem::List(parts) => match parts.len() {
                     0 => return Err(LowerError::at(item, "empty field declaration")),
                     1 => {
                         let name = self.fresh_symbol("#:field");
@@ -1995,14 +1997,12 @@ impl<'s> Lowerer<'s> {
         Ok((index + 1, target, &items[(index + 1).min(items.len())..]))
     }
 
+    /// A value define target: `(define (#:pub ...)? name (#:of Type)? expr)`.
+    /// Function targets are handled by `parse_fn_header`, which recognizes them
+    /// structurally (their first child is a list).
     fn value_target(&mut self, target: &Ast) -> Option<(Symbol, Ty)> {
         match &target.elem {
             Elem::Ident(symbol) => Some((*symbol, Ty::Unknown)),
-            Elem::Bracket(parts) => {
-                let symbol = parts.first().and_then(|part| part.as_ident())?;
-                let ty = parts.get(1).map(|item| self.ty_from_ast(item)).unwrap_or(Ty::Unknown);
-                Some((symbol, ty))
-            }
             _ => None,
         }
     }
@@ -2013,33 +2013,23 @@ impl<'s> Lowerer<'s> {
         target: &Ast,
         trailing: &[Ast],
     ) -> Option<(Symbol, Vec<(Symbol, Ty)>, Ty)> {
-        let (header, inline_ret): (&[Ast], Option<Ty>) = match &target.elem {
-            Elem::Ident(_) => return None,
-            Elem::List(items) => {
-                if items.first().map(|item| item.is_list()).unwrap_or(false) {
-                    return None;
-                }
-                (items, None)
-            }
-            Elem::Bracket(items) => {
-                let header = items.first()?.as_list()?;
-                (header, items.get(1).map(|item| self.ty_from_ast(item)))
-            }
-            _ => return None,
-        };
+        let (header, inline_ret) = fn_header(target)?;
         let name = header.first().and_then(|item| item.as_ident())?;
         let mut params = Vec::new();
         for param in &header[1..] {
             params.push(self.param(param)?);
         }
-        let ret = inline_ret.unwrap_or_else(|| self.trailing_ret(trailing).unwrap_or(Ty::Unknown));
+        let ret = match inline_ret {
+            Some(item) => self.ty_from_ast(item),
+            None => self.trailing_ret(trailing).unwrap_or(Ty::Unknown),
+        };
         Some((name, params, ret))
     }
 
     fn param(&mut self, param: &Ast) -> Option<(Symbol, Ty)> {
         match &param.elem {
             Elem::Ident(symbol) => Some((*symbol, Ty::Unknown)),
-            Elem::Bracket(parts) => {
+            Elem::List(parts) => {
                 let symbol = parts.first().and_then(|part| part.as_ident())?;
                 // `[#:kw Type default]`: the value binds under the tag's name.
                 if let Some(tag) = self.name(symbol).strip_prefix("#:").map(|s| s.to_string()) {
@@ -2054,13 +2044,17 @@ impl<'s> Lowerer<'s> {
         }
     }
 
-    /// A declared value type and the initializer of `(define [x T] e)`.
+    /// The declared type and initializer of a value define:
+    /// `(define name (#:of Type)? expr)`.
     fn value_parts<'a>(&mut self, trailing: &'a [Ast]) -> (Ty, Option<&'a Ast>) {
-        if trailing.len() >= 2 && self.looks_like_type(&trailing[0]) {
-            (self.ty_from_ast(&trailing[0]), trailing.get(1))
-        } else {
-            (Ty::Unknown, trailing.first())
+        if trailing.first().map(|item| self.is_kw(item, "#:of")).unwrap_or(false) {
+            let Some(ty_ast) = trailing.get(1) else {
+                return (Ty::Unknown, None);
+            };
+            let ty = self.ty_from_ast(ty_ast);
+            return (ty, trailing.get(2));
         }
+        (Ty::Unknown, trailing.first())
     }
 
     /// A return type written between the header and the body.
@@ -2073,9 +2067,14 @@ impl<'s> Lowerer<'s> {
     }
 
     fn body_after_ret<'a>(&mut self, target: &Ast, trailing: &'a [Ast]) -> &'a [Ast] {
-        // A bracketed header `[(f params...) Ret]` carries its return type
-        // inline, so every following form is body.
-        if matches!(target.elem, Elem::Bracket(_)) {
+        // A `[(f params...) Ret]` header (in either delimiter style) carries
+        // its return type inline, so every following form is body.
+        let inline_header = target
+            .as_list()
+            .and_then(|items| items.first())
+            .map(|first| first.is_list())
+            .unwrap_or(false);
+        if inline_header {
             return trailing;
         }
         if self.trailing_ret(trailing).is_some() { &trailing[1..] } else { trailing }
@@ -2718,7 +2717,7 @@ impl<'s> Lowerer<'s> {
             }
             Elem::Lit(lit) => self.lower_literal(ast, lit),
             Elem::Ident(symbol) => self.lower_ident(ast, *symbol),
-            Elem::List(_) | Elem::Bracket(_) => self.lower_list(ast, expected),
+            Elem::List(_) => self.lower_list(ast, expected),
         }
     }
 
@@ -3100,22 +3099,16 @@ impl<'s> Lowerer<'s> {
             };
             // `[(f params...) Ret] body...` carries the return type inline;
             // the bare `(f params...) Ret? body...` header may spell it as the
-            // first form after the header.
-            let (header, inline_ret, body_start) = match parts.first() {
-                Some(Ast { elem: Elem::Bracket(bracket), .. }) => {
-                    let Some(header) = bracket.first().and_then(|item| item.as_list()) else {
-                        return Err(LowerError::at(decl, "malformed letrec header"));
-                    };
-                    (header, bracket.get(1).map(|item| self.ty_from_ast(item)), 1)
-                }
-                Some(target) => {
-                    let Some(header) = target.as_list() else {
-                        return Err(LowerError::at(decl, "malformed letrec header"));
-                    };
-                    (header, None, 1)
-                }
-                None => return Err(LowerError::at(decl, "malformed letrec header")),
+            // first form after the header.  Which one it is depends only on
+            // whether the header's first child is itself a list.
+            let Some(target) = parts.first() else {
+                return Err(LowerError::at(decl, "malformed letrec header"));
             };
+            let Some((header, inline)) = fn_header(target) else {
+                return Err(LowerError::at(decl, "malformed letrec header"));
+            };
+            let inline_ret = inline.map(|item| self.ty_from_ast(item));
+            let body_start = 1usize;
             let Some(name) = header.first().and_then(|item| item.as_ident()) else {
                 return Err(LowerError::at(decl, "malformed letrec header"));
             };
@@ -3193,32 +3186,49 @@ impl<'s> Lowerer<'s> {
             if parts.len() < 2 {
                 return Err(LowerError::at(binding, "malformed let binding"));
             }
+            // `(pat (#:of Type)? expr)`: the optional `#:of Type` annotation
+            // follows the binding pattern.
+            let annotated = parts.len() >= 3
+                && parts[1].as_ident().map(|symbol| self.name(symbol)).as_deref()
+                    == Some("#:of");
+            if annotated && parts.len() != 4 {
+                return Err(LowerError::at(binding, "malformed `#:of` binding"));
+            }
+            let (pattern, declared, expr): (&Ast, Option<Ty>, &Ast) = if annotated {
+                let ty = self.ty_from_ast(&parts[2]);
+                (&parts[0], Some(ty), &parts[3])
+            } else if parts.len() == 2 {
+                (&parts[0], None, &parts[1])
+            } else {
+                return Err(LowerError::at(binding, "malformed let binding"));
+            };
+            let expected = declared.filter(|ty| !ty.is_unknown());
             // A destructuring pattern: `((Point x y) expr)`.
-            if let Elem::List(pattern) = &parts[0].elem {
-                let Some(head) = pattern.first().and_then(|item| item.as_ident()) else {
+            if let Elem::List(pat) = &pattern.elem {
+                let Some(head) = pat.first().and_then(|item| item.as_ident()) else {
                     return Err(LowerError::at(
-                        &parts[0],
+                        pattern,
                         "destructuring and lease bindings are not lowered yet",
                     ));
                 };
                 let name = self.name(head);
                 if name == "lease" {
                     return Err(LowerError::at(
-                        &parts[0],
+                        pattern,
                         "lease bindings are not lowered yet",
                     ));
                 }
-                let value = self.require_value(&parts[1], None)?;
+                let value = self.require_value(expr, expected.as_ref())?;
                 // Park the whole value, then project and bind each pattern name
                 // at once, so later initializers and the body can see it.
                 let whole = self.park(value);
                 let base = self.reload(whole)?;
-                for (offset, binding) in pattern.iter().skip(1).enumerate() {
+                for (offset, binding) in pat.iter().skip(1).enumerate() {
                     let Some(binding) = binding.as_ident() else {
                         return Err(LowerError::at(binding, "unsupported destructuring pattern"));
                     };
                     let Ty::Nominal(path) = base.ty.clone() else {
-                        return Err(LowerError::at(&parts[0], "destructuring needs a product"));
+                        return Err(LowerError::at(pattern, "destructuring needs a product"));
                     };
                     let Some(fields) = self
                         .types
@@ -3226,11 +3236,11 @@ impl<'s> Lowerer<'s> {
                         .find(|info| info.path == path)
                         .and_then(|info| info.fields.clone())
                     else {
-                        return Err(LowerError::at(&parts[0], "destructuring needs a product"));
+                        return Err(LowerError::at(pattern, "destructuring needs a product"));
                     };
                     let Some((field_name, ty)) = fields.get(offset).cloned() else {
                         return Err(LowerError::at(
-                            &parts[0],
+                            pattern,
                             "destructuring pattern has too many names",
                         ));
                     };
@@ -3246,32 +3256,18 @@ impl<'s> Lowerer<'s> {
                 }
                 continue;
             }
-            let (name, declared) = match &parts[0].elem {
-                Elem::Ident(symbol) => (*symbol, Ty::Unknown),
-                Elem::Bracket(annotated) => {
-                    let Some(symbol) = annotated.first().and_then(|part| part.as_ident()) else {
-                        return Err(LowerError::at(&parts[0], "malformed let binding"));
-                    };
-                    let ty = annotated
-                        .get(1)
-                        .map(|item| self.ty_from_ast(item))
-                        .unwrap_or(Ty::Unknown);
-                    (symbol, ty)
-                }
-                Elem::List(_) => {
-                    return Err(LowerError::at(
-                        &parts[0],
-                        "destructuring and lease bindings are not lowered yet",
-                    ));
-                }
-                _ => return Err(LowerError::at(&parts[0], "malformed let binding")),
+            let Elem::Ident(symbol) = &pattern.elem else {
+                return Err(LowerError::at(pattern, "malformed let binding"));
             };
-            let expected = (!declared.is_unknown()).then(|| declared.clone());
-            let mut val = self.require_value(&parts[1], expected.as_ref())?;
+            let name = *symbol;
+            let mut val = self.require_value(expr, expected.as_ref())?;
             if let Some(expected) = &expected {
-                val = self.adjust(&parts[1], val, &expected.clone())?;
+                val = self.adjust(expr, val, expected)?;
             }
-            let ty = if declared.is_unknown() { val.ty } else { declared };
+            let ty = match &expected {
+                Some(ty) => ty.clone(),
+                None => val.ty,
+            };
             let var = self.park(Val { id: val.id, ty });
             self.bind(name, Binding::Var(var));
             decls.push((name, var));
@@ -4323,7 +4319,7 @@ impl<'s> Lowerer<'s> {
                 let mut current = items[1].clone();
                 for step in &items[2..] {
                     let mut step_items = match &step.elem {
-                        Elem::List(parts) | Elem::Bracket(parts) => parts.clone(),
+                        Elem::List(parts) => parts.clone(),
                         Elem::Ident(_) => vec![step.clone()],
                         _ => return Err(LowerError::at(step, "unsupported -> step")),
                     };
@@ -4341,7 +4337,7 @@ impl<'s> Lowerer<'s> {
                 let mut forms = Vec::with_capacity(items.len());
                 for step in &items[2..] {
                     let mut step_items = match &step.elem {
-                        Elem::List(parts) | Elem::Bracket(parts) => parts.clone(),
+                        Elem::List(parts) => parts.clone(),
                         Elem::Ident(_) => vec![step.clone()],
                         _ => return Err(LowerError::at(step, "unsupported doto step")),
                     };
@@ -4615,7 +4611,7 @@ impl<'s> Lowerer<'s> {
                     }
                     params.push((*symbol, Ty::Unknown));
                 }
-                Elem::Bracket(parts) => {
+                Elem::List(parts) => {
                     let Some(name) = parts.first().and_then(|part| part.as_ident()) else {
                         return Err(LowerError::at(item, "malformed parameter"));
                     };
@@ -4636,7 +4632,7 @@ impl<'s> Lowerer<'s> {
             return Err(LowerError::at(form, "an algebra needs a signature head"));
         };
         let sig = match &head.elem {
-            Elem::List(parts) | Elem::Bracket(parts) => parts
+            Elem::List(parts) => parts
                 .first()
                 .and_then(|item| item.as_ident())
                 .ok_or_else(|| LowerError::at(head, "malformed signature head"))?,
@@ -4724,21 +4720,16 @@ impl<'s> Lowerer<'s> {
                     // the bare `(m params...) Ret?` header may spell it as the
                     // next form.  The `define-sig` already fixes the method's
                     // type, so the return annotation is only documentation here.
-                    let (header, inline_ret, mut body_start) = match parts.get(inner) {
-                        Some(Ast { elem: Elem::Bracket(bracket), .. }) => {
-                            let Some(header) = bracket.first().and_then(|item| item.as_list()) else {
-                                return Err(LowerError::at(item, "malformed algebra item"));
-                            };
-                            (header, bracket.get(1).is_some(), inner + 1)
-                        }
-                        Some(target) => {
-                            let Some(header) = target.as_list() else {
-                                return Err(LowerError::at(item, "malformed algebra item"));
-                            };
-                            (header, false, inner + 1)
-                        }
-                        None => return Err(LowerError::at(item, "malformed algebra item")),
+                    // Which header it is depends only on whether the first
+                    // child is itself a list.
+                    let Some(target) = parts.get(inner) else {
+                        return Err(LowerError::at(item, "malformed algebra item"));
                     };
+                    let Some((header, inline)) = fn_header(target) else {
+                        return Err(LowerError::at(item, "malformed algebra item"));
+                    };
+                    let inline_ret = inline.is_some();
+                    let mut body_start = inner + 1;
                     let Some(name) = header.first().and_then(|item| item.as_ident()) else {
                         return Err(LowerError::at(item, "malformed algebra item"));
                     };
@@ -5171,7 +5162,7 @@ impl<'s> Lowerer<'s> {
                 }
                 out.entry(*symbol).or_insert_with(|| actual.clone());
             }
-            Elem::List(items) | Elem::Bracket(items) => {
+            Elem::List(items) => {
                 let Some(head) = items.first().and_then(|item| item.as_ident()) else { return };
                 match self.name(head).as_str() {
                     "Ref" => {
@@ -6424,7 +6415,7 @@ impl<'s> Lowerer<'s> {
                     out.push(*symbol);
                 }
             }
-            Elem::List(_) | Elem::Bracket(_) => self.collect_free_list(ast, bound, out),
+            Elem::List(_) => self.collect_free_list(ast, bound, out),
         }
     }
 
@@ -6438,19 +6429,33 @@ impl<'s> Lowerer<'s> {
                     names.push(name);
                     let start = bound.len();
                     bound.extend(names);
-                    let body_start =
-                        if items.len() >= 3 && self.looks_like_type(&items[2]) { 3 } else { 2 };
+                    // A `[(f ...) Ret]` header carries the return type inside
+                    // the target, so its body starts right after it.
+                    let inline_header = target
+                        .as_list()
+                        .and_then(|items| items.first())
+                        .map(|first| first.is_list())
+                        .unwrap_or(false);
+                    let body_start = if inline_header {
+                        2
+                    } else if items.len() >= 3 && self.looks_like_type(&items[2]) {
+                        3
+                    } else {
+                        2
+                    };
                     for item in items.iter().skip(body_start) {
                         self.collect_free(item, bound, out);
                     }
                     bound.truncate(start);
                     return;
                 }
-                let name = target.as_ident().or_else(|| match &target.elem {
-                    Elem::Bracket(parts) => parts.first().and_then(|part| part.as_ident()),
-                    _ => None,
-                });
-                for item in items.iter().skip(2) {
+                let name = target.as_ident();
+                // Skip the `#:of Type` annotation of a value define.
+                let mut rest = &items[2..];
+                if rest.first().map(|item| self.is_kw(item, "#:of")).unwrap_or(false) {
+                    rest = rest.get(2..).unwrap_or(&[]);
+                }
+                for item in rest {
                     self.collect_free(item, bound, out);
                 }
                 if let Some(name) = name {
@@ -6483,16 +6488,18 @@ impl<'s> Lowerer<'s> {
                 let bindings = items.get(index).and_then(|item| item.as_list()).unwrap_or(&[]);
                 for binding in bindings {
                     let parts = binding.as_list().unwrap_or(&[]);
-                    if let Some(pattern) = parts.first() {
-                        match &pattern.elem {
-                            Elem::Ident(symbol) => names.push(*symbol),
-                            Elem::Bracket(annotated) => {
-                                names.extend(annotated.first().and_then(|part| part.as_ident()))
-                            }
-                            _ => {}
-                        }
+                    if let Some(Elem::Ident(symbol)) = parts.first().map(|pattern| &pattern.elem) {
+                        names.push(*symbol);
                     }
-                    for expr in parts.iter().skip(1) {
+                    // Skip the `#:of Type` annotation of an annotated binding.
+                    let mut exprs = &parts[1..];
+                    if parts.len() >= 4
+                        && parts[1].as_ident().map(|symbol| self.name(symbol)).as_deref()
+                            == Some("#:of")
+                    {
+                        exprs = &parts[3..];
+                    }
+                    for expr in exprs {
                         self.collect_free(expr, bound, out);
                     }
                 }
@@ -6564,21 +6571,14 @@ impl<'s> Lowerer<'s> {
     fn param_name(&self, param: &Ast) -> Option<Symbol> {
         match &param.elem {
             Elem::Ident(symbol) => Some(*symbol),
-            Elem::Bracket(parts) => parts.first().and_then(|part| part.as_ident()),
+            Elem::List(parts) => parts.first().and_then(|part| part.as_ident()),
             _ => None,
         }
     }
 
     fn header_of(&self, target: &Ast) -> Option<(Symbol, Vec<Ast>)> {
-        match &target.elem {
-            Elem::Ident(_) => None,
-            Elem::List(items) => Some((items.first()?.as_ident()?, items[1..].to_vec())),
-            Elem::Bracket(items) => {
-                let header = items.first()?.as_list()?;
-                Some((header.first()?.as_ident()?, header[1..].to_vec()))
-            }
-            _ => None,
-        }
+        let (header, _) = fn_header(target)?;
+        Some((header.first()?.as_ident()?, header[1..].to_vec()))
     }
 }
 
@@ -6619,7 +6619,7 @@ fn terminator_name(term: &Terminator) -> String {
 fn type_mentions(ast: &Ast, tparams: &[Symbol]) -> bool {
     match &ast.elem {
         Elem::Ident(symbol) => tparams.contains(symbol),
-        Elem::List(items) | Elem::Bracket(items) => {
+        Elem::List(items) => {
             items.iter().any(|item| type_mentions(item, tparams))
         }
         _ => false,
@@ -6645,15 +6645,6 @@ fn strip_comments(ast: &Ast) -> Ast {
             span: ast.span,
             quoted: ast.quoted,
             elem: Elem::List(
-                items.iter().filter(|item| !matches!(item.elem, Elem::Comment(..)))
-                    .map(strip_comments)
-                    .collect(),
-            ),
-        },
-        Elem::Bracket(items) => Ast {
-            span: ast.span,
-            quoted: ast.quoted,
-            elem: Elem::Bracket(
                 items.iter().filter(|item| !matches!(item.elem, Elem::Comment(..)))
                     .map(strip_comments)
                     .collect(),

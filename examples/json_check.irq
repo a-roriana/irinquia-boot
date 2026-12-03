@@ -41,9 +41,9 @@
 ;;; --- statistics board (std/vec) ----------------------------------------
 
 (define [(stats-new) IntVec]
-  (let (([st IntVec] (intvec-new)))
+  (let ((st #:of IntVec (intvec-new)))
     (begin
-      (let loop (([i Int] 0))
+      (let loop ((i #:of Int 0))
         (if (>= i STAT-COUNT)
             0
             (begin (intvec-push! st 0) (loop (+ i 1)))))
@@ -53,14 +53,14 @@
   (opt-unwrap-or (intvec-get st i) 0))
 
 (define [(stat-bump! [st IntVec] [i Int]) Unit]
-  (let (([n Int] (stat-get st i)))
-    (let (([updated Bool] (intvec-lease-set! st i (+ n 1))))
+  (let ((n #:of Int (stat-get st i)))
+    (let ((updated #:of Bool (intvec-lease-set! st i (+ n 1))))
       (Unit))))
 
 (define [(stat-max! [st IntVec] [depth Int]) Unit]
-  (let (([n Int] (stat-get st STAT-DEPTH)))
+  (let ((n #:of Int (stat-get st STAT-DEPTH)))
     (if (> depth n)
-        (let (([updated Bool] (intvec-lease-set! st STAT-DEPTH depth)))
+        (let ((updated #:of Bool (intvec-lease-set! st STAT-DEPTH depth)))
           (Unit))
         (Unit))))
 
@@ -82,7 +82,7 @@
 
 ;;; The sorted table of JSON `\uXXXX` digits, searched with `ord-bsearch`.
 (define [(hex-digit? [c Int]) Bool]
-  (let (([digits (Vec Int)] (vec-new)))
+  (let ((digits #:of (Vec Int) (vec-new)))
     (begin
       (vec-push! digits 48) (vec-push! digits 49) (vec-push! digits 50)
       (vec-push! digits 51) (vec-push! digits 52) (vec-push! digits 53)
@@ -98,7 +98,7 @@
 
 ;;; `parse-escape` is called with `j` on the backslash.
 (define [(parse-unicode-escape [s String] [e Int]) (Result Int JsonError)]
-  (let loop (([k Int] 1) ([at Int] (+ e 1)))
+  (let loop ((k #:of Int 1) (at #:of Int (+ e 1)))
     (if (> k 4)
         (Ok (+ e 5))
         (if (>= at (str-len s))
@@ -108,10 +108,10 @@
                 (jfail at "invalid \\u digit"))))))
 
 (define [(parse-escape [s String] [j Int]) (Result Int JsonError)]
-  (let (([e Int] (+ j 1)))
+  (let ((e #:of Int (+ j 1)))
     (if (>= e (str-len s))
         (jfail j "unterminated escape")
-        (let (([c Int] (str-at s e)))
+        (let ((c #:of Int (str-at s e)))
           (cond
             ((= c 117) (parse-unicode-escape s e))
             ((or (= c 34) (= c 92) (= c 47) (= c 98) (= c 102)
@@ -122,10 +122,10 @@
 ;;; `i` is the offset of the opening quote; the result is the offset just past
 ;;; the closing quote.
 (define [(parse-string-end [s String] [i Int]) (Result Int JsonError)]
-  (let loop (([j Int] (+ i 1)))
+  (let loop ((j #:of Int (+ i 1)))
     (if (>= j (str-len s))
         (jfail i "unterminated string")
-        (let (([c Int] (str-at s j)))
+        (let ((c #:of Int (str-at s j)))
           (cond
             ((= c 34) (Ok (+ j 1)))
             ((= c 92)
@@ -148,7 +148,7 @@
 ;;; (`0` alone, no leading `+`, a digit on both sides of `.`/`e`).
 
 (define [(scan-number [s String] [j Int] [state Int]) (Result Int JsonError)]
-  (let (([end Int] (bs-scan-digits s j)))
+  (let ((end #:of Int (bs-scan-digits s j)))
     (cond
       ((= state 0)
         (if (= end j)
@@ -168,7 +168,7 @@
 (define [(scan-exp [s String] [k Int]) (Result Int JsonError)]
   (if (>= k (str-len s))
       (jfail k "expected exponent digits")
-      (let (([c Int] (str-at s k)))
+      (let ((c #:of Int (str-at s k)))
         (if (or (= c 43) (= c 45))
             (scan-number s (+ k 1) 3)
             (scan-number s k 3)))))
@@ -176,7 +176,7 @@
 (define [(scan-after-frac [s String] [end Int]) (Result Int JsonError)]
   (if (>= end (str-len s))
       (Ok end)
-      (let (([c Int] (str-at s end)))
+      (let ((c #:of Int (str-at s end)))
         (if (or (= c 101) (= c 69))
             (scan-exp s (+ end 1))
             (Ok end)))))
@@ -184,14 +184,14 @@
 (define [(scan-after-int [s String] [end Int]) (Result Int JsonError)]
   (if (>= end (str-len s))
       (Ok end)
-      (let (([c Int] (str-at s end)))
+      (let ((c #:of Int (str-at s end)))
         (cond
           ((= c 46) (scan-number s (+ end 1) 2))
           ((or (= c 101) (= c 69)) (scan-exp s (+ end 1)))
           (else (Ok end))))))
 
 (define [(parse-number [s String] [i Int] [st IntVec]) (Result Int JsonError)]
-  (let (([j0 Int] (if (and (< i (str-len s)) (= (str-at s i) 45)) (+ i 1) i)))
+  (let ((j0 #:of Int (if (and (< i (str-len s)) (= (str-at s i) 45)) (+ i 1) i)))
     (elim (scan-number s j0 0)
       ((Ok end) (begin (stat-bump! st STAT-NUM) (Ok end)))
       ((Err err) (Err err)))))
@@ -215,9 +215,9 @@
         ((Ok after-key)
           (begin
             (stat-bump! st STAT-KEY)
-            (let (([k Int] (bs-skip-ws s after-key)))
+            (let ((k #:of Int (bs-skip-ws s after-key)))
               (if (and (< k (str-len s)) (= (str-at s k) 58))
-                  (let (([v Int] (bs-skip-ws s (+ k 1))))
+                  (let ((v #:of Int (bs-skip-ws s (+ k 1))))
                     (elim (parse-value s v depth st)
                       ((Ok end) (parse-object-tail s end depth st))
                       ((Err err) (Err err))))
@@ -227,10 +227,10 @@
 
 (define [(parse-object-tail [s String] [e Int] [depth Int]
                            [st IntVec]) (Result Int JsonError)]
-  (let (([k Int] (bs-skip-ws s e)))
+  (let ((k #:of Int (bs-skip-ws s e)))
     (if (>= k (str-len s))
         (jfail k "unterminated object")
-        (let (([c Int] (str-at s k)))
+        (let ((c #:of Int (str-at s k)))
           (cond
             ((= c 125) (Ok (+ k 1)))
             ((= c 44)
@@ -242,21 +242,21 @@
   (begin
     (stat-bump! st STAT-OBJ)
     (stat-max! st (+ depth 1))
-    (let (([j Int] (bs-skip-ws s (+ i 1))))
+    (let ((j #:of Int (bs-skip-ws s (+ i 1))))
       (if (and (< j (str-len s)) (= (str-at s j) 125))
           (Ok (+ j 1))
           (parse-object-member s j (+ depth 1) st)))))
 
 (define [(parse-array-tail [s String] [e Int] [depth Int]
                           [st IntVec]) (Result Int JsonError)]
-  (let (([k Int] (bs-skip-ws s e)))
+  (let ((k #:of Int (bs-skip-ws s e)))
     (if (>= k (str-len s))
         (jfail k "unterminated array")
-        (let (([c Int] (str-at s k)))
+        (let ((c #:of Int (str-at s k)))
           (cond
             ((= c 93) (Ok (+ k 1)))
             ((= c 44)
-              (let (([v Int] (bs-skip-ws s (+ k 1))))
+              (let ((v #:of Int (bs-skip-ws s (+ k 1))))
                 (elim (parse-value s v depth st)
                   ((Ok end) (parse-array-tail s end depth st))
                   ((Err err) (Err err)))))
@@ -267,7 +267,7 @@
   (begin
     (stat-bump! st STAT-ARR)
     (stat-max! st (+ depth 1))
-    (let (([j Int] (bs-skip-ws s (+ i 1))))
+    (let ((j #:of Int (bs-skip-ws s (+ i 1))))
       (if (and (< j (str-len s)) (= (str-at s j) 93))
           (Ok (+ j 1))
           (elim (parse-value s j (+ depth 1) st)
@@ -276,12 +276,12 @@
 
 (define [(parse-value [s String] [i Int] [depth Int] [st IntVec])
     (Result Int JsonError)]
-  (let (([j Int] (bs-skip-ws s i)))
+  (let ((j #:of Int (bs-skip-ws s i)))
     (if (> depth 64)
         (jfail j "nesting too deep")
         (if (>= j (str-len s))
             (jfail j "unexpected end of input")
-            (let (([c Int] (str-at s j)))
+            (let ((c #:of Int (str-at s j)))
               (begin
                 (stat-bump! st STAT-VAL)
                 (cond
@@ -298,7 +298,7 @@
 (define [(parse-document [doc String] [st IntVec]) (Result Int JsonError)]
   (elim (parse-value doc 0 0 st)
     ((Ok end)
-      (let (([k Int] (bs-skip-ws doc end)))
+      (let ((k #:of Int (bs-skip-ws doc end)))
         (if (>= k (str-len doc))
             (Ok end)
             (jfail k "trailing characters after JSON value"))))
@@ -342,17 +342,17 @@
 ;;; is NUL-terminated) and parses the owned copy.  The `#:mod rel` binding is
 ;;; transferred to the silent `intbox-drop` algebra at scope exit.
 (define [(check-doc [doc String]) Int]
-  (let (([st IntVec] (stats-new)))
-    (let (([words Int] (+ (/ (str-len doc) 8) 2)))
+  (let ((st #:of IntVec (stats-new)))
+    (let ((words #:of Int (+ (/ (str-len doc) 8) 2)))
       (with-alg (intbox-drop)
         (let ((#:mod rel owned (intbox-new (* words 8))))
           (begin
             (intbox-copy-from-string! owned doc (str-len doc))
-            (let (([owned-doc String] (intbox-ptr owned)))
+            (let ((owned-doc #:of String (intbox-ptr owned)))
               (report st (parse-document owned-doc st)))))))))
 
 (define [(check-file [path String]) Int]
-  (let (([doc String] (read-file path)))
+  (let ((doc #:of String (read-file path)))
     (if (= 0 (str-len doc))
         (begin
           (println (str-concat "error: cannot read " path))

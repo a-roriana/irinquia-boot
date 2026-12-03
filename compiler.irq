@@ -1,0 +1,29 @@
+;;; compiler.irq — the **assembled** compiler: the `selfhost` driver linked
+;;; with the `std/elab` surface-sugar modules.
+;;;
+;;;   bare      `irq selfhost/main.irq -o bare`   -> no stdlib sugars at all
+;;;   assembled `irq compiler.irq -o irq`         -> `when`/`cond`/`and`/`or`/
+;;;                                                  `->`/`doto`/`unless`,
+;;;                                                  `lease`/`transit!`,
+;;;                                                  `(project ...)` all live
+;;;
+;;; `selfhost/` never imports `std/elab`; the only thing that differs between
+;;; the two binaries is which `Elab` algebra the entry point installs with
+;;; `with-alg` — see `selfhost/elab_hook.irq`, `selfhost/main.irq` and
+;;; `std/elab.irq`.
+
+(import std:elab:base)
+(import std:elab)
+(import selfhost/elab_hook)
+(import selfhost/driver)
+
+;;; The assembled entry's algebra: the rule sets of every imported `std/elab/*`
+;;; module behind the one `Elab` signature the driver performs against.
+(define-alg (Elab) #:as elab-entry
+  (define #:effect (elab-claim [head String] #:cont k)
+    (continue k (elab-all-claim head)))
+  (define #:effect (elab-rewrite [head String] [form String] #:cont k)
+    (continue k (elab-all-rewrite head form))))
+
+(define [(main) Int]
+  (with-alg (elab-entry) (selfhost-main)))

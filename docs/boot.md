@@ -27,6 +27,31 @@ Instead, **hardcode** every surface feature directly in Rust in the simplest, mo
 
 ---
 
+## 1b. Intentional divergence: Stage 0 hardcodes, Stage 2 reads `std/elab`
+
+**Stage 0 (`src/`) is unchanged by the stdlib-elaboration decoupling and stays
+exactly as specified above.** The self-hosted side was split in two instead:
+
+| | Bare `selfhost/main.irq` | Assembled `compiler.irq` |
+| :-- | :-- | :-- |
+| `Elab` algebra | `elab-none` (`selfhost/main.irq`) | `elab-entry` (`compiler.irq`) |
+| stdlib sugars | **none** — `when`/`cond`/`and`/`or`/`->`/`doto`/`unless`/`lease`/`transit!`/`(project …)` are rejected as unknown heads | all of them, via the `std/elab/{sugar,ref,build}` rules installed with `with-alg` |
+| build | `irq selfhost/main.irq -o bare` | `irq compiler.irq -o irq` (what `build.irq`, `flake.nix` and `tests/` build) |
+
+Consequences for the bootstrap:
+
+* **Stage 0 must keep desugaring every surface form itself.** `src/lower.rs`
+  (`desugar`, `expand_projects`) is therefore *not* ported to `std/elab`; it is
+  the only compiler that understands `->`, `doto`, `unless`, `(project …)` and
+  friends natively, and it is what compiles `compiler.irq` into stage 1.
+* Stage 1 (assembled) and stage 2 must agree with Stage 0 on every program,
+  which is what `tests/selfhost_tests.rs` compares.
+* The two entries differ only in which `Elab` algebra is installed with
+  `with-alg`; `selfhost/` never imports `std/elab` (`selfhost/elab_hook.irq`
+  owns the signature, `selfhost/main.irq` the no-op algebra).
+
+---
+
 ## 2. What `irinquia-boot` Actually Needs to Do Well
 
 1. **[`src/parse.rs`](../src/parse.rs)**: Accurately parse the surface syntax in [`syntax.md`](./syntax.md) (S-expressions, literals, `#:keywords`, comments, spans).

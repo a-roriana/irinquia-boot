@@ -46,11 +46,11 @@
   (str= a b))
 
 (define #:pub [(str-compare [a String] [b String]) Ordering]
-  (let loop (([i Int] 0))
-    (let (([la Int] (str-len a))
-          ([lb Int] (str-len b))
-          ([ca Int] (str-at a i))
-          ([cb Int] (str-at b i)))
+  (let loop ((i #:of Int 0))
+    (let ((la #:of Int (str-len a))
+          (lb #:of Int (str-len b))
+          (ca #:of Int (str-at a i))
+          (cb #:of Int (str-at b i)))
       (cond
         ((and (>= i la) (>= i lb)) (Equal))
         ((>= i la) (Less))
@@ -73,11 +73,11 @@
 ;;; The `Ord` capability of `String` (lexicographic by byte).
 (define-alg #:pub (Ord String) #:as str-ord
   (define [(compare [a String] [b String]) Ordering]
-    (let loop (([i Int] 0))
-      (let (([la Int] (str-len a))
-            ([lb Int] (str-len b))
-            ([ca Int] (str-at a i))
-            ([cb Int] (str-at b i)))
+    (let loop ((i #:of Int 0))
+      (let ((la #:of Int (str-len a))
+            (lb #:of Int (str-len b))
+            (ca #:of Int (str-at a i))
+            (cb #:of Int (str-at b i)))
         (cond
           ((and (>= i la) (>= i lb)) (Equal))
           ((>= i la) (Less))
@@ -99,11 +99,11 @@
 
 (define #:pub #:forall (T) #:row ((Ord T))
     [(ord-bsearch [xs (Vec T)] [key T]) Int]
-  (let loop (([lo Int] 0) ([hi Int] (- (vec-len xs) 1)))
+  (let loop ((lo #:of Int 0) (hi #:of Int (- (vec-len xs) 1)))
     (if (> lo hi)
         (- 0 1)
-        (let (([mid Int] (/ (+ lo hi) 2)))
-          (let (([x T] (vec-at xs mid)))
+        (let ((mid #:of Int (/ (+ lo hi) 2)))
+          (let ((x #:of T (vec-at xs mid)))
             (elim (compare x key)
               ((Less) (loop (+ mid 1) hi))
               ((Equal) mid)
@@ -115,7 +115,7 @@
     [(ord-shift-right [xs (Vec T)] [j Int] [v T]) Int]
   (if (< j 0)
       0
-      (let (([x T] (vec-at xs j)))
+      (let ((x #:of T (vec-at xs j)))
         (if (ord-greater? (compare x v))
             (begin
               (vec-set! xs (+ j 1) x)
@@ -124,11 +124,11 @@
 
 (define #:pub #:forall (T) #:row ((Ord T))
     [(ord-insertion-sort [xs (Vec T)]) Unit]
-  (let loop (([i Int] 1))
+  (let loop ((i #:of Int 1))
     (if (>= i (vec-len xs))
         (Unit)
-        (let (([v T] (vec-at xs i)))
+        (let ((v #:of T (vec-at xs i)))
           (begin
-            (let (([slot Int] (ord-shift-right xs (- i 1) v)))
+            (let ((slot #:of Int (ord-shift-right xs (- i 1) v)))
               (vec-set! xs slot v))
             (loop (+ i 1)))))))

@@ -17,6 +17,21 @@ use irinquia_boot::{
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Recursively copy `src` into `dst` (directories included).
+fn copy_tree(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap_or_else(|err| panic!("create {}: {err}", dst.display()));
+    for entry in fs::read_dir(src).unwrap_or_else(|err| panic!("read {}: {err}", src.display())) {
+        let entry = entry.expect("dir entry");
+        let to = dst.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_tree(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), &to)
+                .unwrap_or_else(|err| panic!("copy {}: {err}", entry.path().display()));
+        }
+    }
+}
+
 /// The bootstrap tests that build a whole selfhost tree (`stage2`, and `stage3`
 /// for the self-hosting one) are the memory peaks of this file.  They take this
 /// lock so they never run at the same time; one more concurrent bootstrap
@@ -41,13 +56,13 @@ fn selfhost_roundtrip_and_llvm_c_codegen_match_stage0() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
 
-    // 1. Compile `selfhost/main.irq` with Stage 0 (`irq` + LLVM-C shim).
-    let selfhost_entry = repo_root().join("selfhost/main.irq");
+    // 1. Compile `compiler.irq` with Stage 0 (`irq` + LLVM-C shim).
+    let selfhost_entry = repo_root().join("compiler.irq");
     let selfhost_bin = dir.join("selfhost");
     compile_file(&selfhost_entry, &selfhost_bin, Options::default())
-        .unwrap_or_else(|err| panic!("failed to compile selfhost/main.irq: {err}"));
+        .unwrap_or_else(|err| panic!("failed to compile compiler.irq: {err}"));
 
-    // 2. Verify `--roundtrip` on `selfhost/main.irq`.
+    // 2. Verify `--roundtrip` on `compiler.irq`.
     let rt = Command::new(&selfhost_bin)
         .arg(&selfhost_entry)
         .arg("--roundtrip")
@@ -129,11 +144,11 @@ fn selfhost_roundtrip_and_llvm_c_codegen_match_stage0() {
   (if (<= n 1) 1 (* n (fac-rec (- n 1)))))
 
 (define [(fib-loop [n Int]) Int]
-  (let loop (([i Int] 0) ([a Int] 0) ([b Int] 1))
+  (let loop ((i #:of Int 0) (a #:of Int 0) (b #:of Int 1))
     (if (= i n) a (loop (+ i 1) b (+ a b)))))
 
 (define [(fac-loop [n Int]) Int]
-  (let loop (([i Int] n) ([acc Int] 1))
+  (let loop ((i #:of Int n) (acc #:of Int 1))
     (if (<= i 1) acc (loop (- i 1) (* acc i)))))
 
 (define [(main) Int]
@@ -189,7 +204,7 @@ fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     // Link inputs for anything the self-hosted compiler produces: the C
     // runtime, the LLVM-C shim and LLVM's own link flags.
@@ -232,10 +247,10 @@ fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
             .arg(&entry)
             .arg("--check")
             .output()
-            .expect("run selfhost --check on selfhost/main.irq");
+            .expect("run selfhost --check on compiler.irq");
         assert!(
             check.status.success(),
-            "{} --check selfhost/main.irq failed: {}",
+            "{} --check compiler.irq failed: {}",
             compiler.display(),
             String::from_utf8_lossy(&check.stderr)
         );
@@ -345,7 +360,7 @@ const STAGE2A_PROGRAM: &str = r#"
   (str-concat (str-concat (. c name) ":") (int->str (vec-len (. c nums)))))
 
 (define [(has-seven? [c Cell]) Bool]
-  (let loop (([i Int] 0))
+  (let loop ((i #:of Int 0))
     (if (and (< i (vec-len (. c nums))) (= (vec-at (. c nums) i) 7))
         #t
         (if (< i (vec-len (. c nums))) (loop (+ i 1)) #f))))
@@ -356,7 +371,7 @@ const STAGE2A_PROGRAM: &str = r#"
       (< (vec-at (. c nums) 99) 0)))
 
 (define [(sum-nums [c Cell]) Int]
-  (let loop (([i Int] 0) ([acc Int] 0))
+  (let loop ((i #:of Int 0) (acc #:of Int 0))
     (if (>= i (vec-len (. c nums)))
         acc
         (loop (+ i 1) (+ acc (vec-at (. c nums) i))))))
@@ -412,10 +427,10 @@ fn stage2a_structs_builtins_and_short_circuit_match_stage0() {
     assert_eq!(String::from_utf8_lossy(&out0.stdout), STAGE2A_EXPECTED);
 
     // --- Stage 1 (`selfhost`) ---------------------------------------------
-    let selfhost_entry = repo_root().join("selfhost/main.irq");
+    let selfhost_entry = repo_root().join("compiler.irq");
     let selfhost_bin = dir.join("selfhost");
     compile_file(&selfhost_entry, &selfhost_bin, Options::default())
-        .unwrap_or_else(|err| panic!("failed to compile selfhost/main.irq: {err}"));
+        .unwrap_or_else(|err| panic!("failed to compile compiler.irq: {err}"));
 
     // `--emit-llvm` runs LLVMVerifyModule: exit 0 proves the module (with
     // records, coercions and n-ary boolean control flow) verifies.
@@ -506,10 +521,10 @@ fn selfhost_check_rejects_ill_typed_program() {
     )
     .expect("write ill-typed source");
 
-    let selfhost_entry = repo_root().join("selfhost/main.irq");
+    let selfhost_entry = repo_root().join("compiler.irq");
     let selfhost_bin = dir.join("selfhost");
     compile_file(&selfhost_entry, &selfhost_bin, Options::default())
-        .unwrap_or_else(|err| panic!("failed to compile selfhost/main.irq: {err}"));
+        .unwrap_or_else(|err| panic!("failed to compile compiler.irq: {err}"));
 
     let check = Command::new(&selfhost_bin)
         .current_dir(&dir)
@@ -551,10 +566,10 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
 
-    let selfhost_entry = repo_root().join("selfhost/main.irq");
+    let selfhost_entry = repo_root().join("compiler.irq");
     let selfhost_bin = dir.join("selfhost");
     compile_file(&selfhost_entry, &selfhost_bin, Options::default())
-        .unwrap_or_else(|err| panic!("failed to compile selfhost/main.irq: {err}"));
+        .unwrap_or_else(|err| panic!("failed to compile compiler.irq: {err}"));
 
     // (case, source, expected fragment of the diagnostic)
     let cases: [(&str, &str, &str); 7] = [
@@ -693,10 +708,10 @@ fn selfhost_check_accepts_global_function_as_value() {
     )
     .expect("write fn-as-value source");
 
-    let selfhost_entry = repo_root().join("selfhost/main.irq");
+    let selfhost_entry = repo_root().join("compiler.irq");
     let selfhost_bin = dir.join("selfhost");
     compile_file(&selfhost_entry, &selfhost_bin, Options::default())
-        .unwrap_or_else(|err| panic!("failed to compile selfhost/main.irq: {err}"));
+        .unwrap_or_else(|err| panic!("failed to compile compiler.irq: {err}"));
 
     let check = Command::new(&selfhost_bin)
         .current_dir(&dir)
@@ -740,7 +755,7 @@ fn selfhost_substructural_passes_reject_violations() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -848,7 +863,7 @@ fn selfhost_substructural_passes_reject_violations() {
             "ref-escape",
             r#"
 (define [(make) (Ref Int)]
-  (let (([p (Ref Int)] (.&! 41)))
+  (let ((p #:of (Ref Int) (.&! 41)))
     p))
 
 (define [(main) Int]
@@ -860,7 +875,7 @@ fn selfhost_substructural_passes_reject_violations() {
             "end-reg-use",
             r#"
 (define [(main) Int]
-  (let (([p (Ref Int)] (.&! 41)))
+  (let ((p #:of (Ref Int) (.&! 41)))
     (end-reg (min-reg)
       (get p))))
 "#,
@@ -946,7 +961,7 @@ fn selfhost_substructural_passes_reject_violations() {
     fs::write(
         &drop_src,
         r#"
-(define-sig #:pub #:forall (T) std:Drop
+(define-sig #:pub #:forall (T) #:lang drop std:Drop
   [(drop [val T]) Unit])
 
 (define-alg (std:Drop Int) #:as int-drop
@@ -1027,7 +1042,7 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -1192,7 +1207,7 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
             r#"
 ;; SH-8: `std:Drop` is a passive signature, so the instance of the binding's
 ;; own type is resolved statically at the cleanup site (no handler is installed)
-(define-sig #:pub #:forall (T) std:Drop
+(define-sig #:pub #:forall (T) #:lang drop std:Drop
   [(drop [val T]) Unit])
 
 (define-alg (std:Drop Int) #:as int-drop
@@ -1381,7 +1396,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -1431,7 +1446,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
   (with-alg (flat-alg)
     (call/alg (Pair) #:start (ready n)
       (node (ready [m Int])
-        (let (([x Int] (call/alg (step m) ((v) v))))
+        (let ((x #:of Int (call/alg (step m) ((v) v))))
           (if (> x 100)
               (method k #:fin (- x 100))
               (continue k #:fin x)))))))
@@ -1485,11 +1500,11 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
 
 (define [(main) Int]
   (begin
-    (let (([a (opaque (Oracle) #:reg (global-reg))] (make-alg 2)))
-      (let (([ra (Ref aff (dyn Oracle))] (ref:dyn (.&! a))))
+    (let ((a #:of (opaque (Oracle) #:reg (global-reg)) (make-alg 2)))
+      (let ((ra #:of (Ref aff (dyn Oracle)) (ref:dyn (.&! a))))
         (println (int->str (use-oracle ra 21)))))
-    (let (([b (opaque (Oracle) #:reg (global-reg))] (make-alg 3)))
-      (let (([rb (Ref aff (dyn Oracle))] (ref:dyn (.&! b))))
+    (let ((b #:of (opaque (Oracle) #:reg (global-reg)) (make-alg 3)))
+      (let ((rb #:of (Ref aff (dyn Oracle)) (ref:dyn (.&! b))))
         (println (int->str (use-oracle rb 21)))))
     (exit 0)))
 "#;
@@ -1653,7 +1668,7 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -1973,7 +1988,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -2042,7 +2057,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 
 (define [(main) Int]
   (begin
-    (let (([p Point] (geo:point-new 20 22 5)))
+    (let ((p #:of Point (geo:point-new 20 22 5)))
       (begin
         (println (int->str (geo:point-x p)))
         (println (int->str (raw:point-absx p)))
@@ -2063,10 +2078,10 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 
 (define (main) Int
   (begin
-    (let (([value Int] 10))
-      (let (([staged Int] 0))
-        (let (([target (Ref (global-reg) aff Int)] (.&! value)))
-          (let (([slot (Ref (global-reg) aff Int)] (.&! staged)))
+    (let ((value #:of Int 10))
+      (let ((staged #:of Int 0))
+        (let ((target #:of (Ref (global-reg) aff Int) (.&! value)))
+          (let ((slot #:of (Ref (global-reg) aff Int) (.&! staged)))
             (let (((lease r) (alg (std:ref:TransitPlace Int)
                                (node init
                                  ((mk-lease #:cont k) (continue k slot))
@@ -2095,7 +2110,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
   (Heap [ptr String] [len Int]))
 
 ;; SH-8: the destructor of `Heap` is its own `(std:Drop Heap)` instance
-(define-sig #:pub #:forall (T) std:Drop
+(define-sig #:pub #:forall (T) #:lang drop std:Drop
   [(drop [val T]) Unit])
 
 (define [(heap-ptr [h Heap]) String] (. h ptr))
@@ -2108,9 +2123,9 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 (define [(c-free-mp [p String]) Unit] (manual-proof (c-free p)))
 
 (define [(heap-new [s String]) Heap]
-  (let (([n Int] (+ (c-strlen-mp s) 1)))
-    (let (([p String] (c-malloc-mp n)))
-      (let (([u String] (c-memcpy-mp p s n)))
+  (let ((n #:of Int (+ (c-strlen-mp s) 1)))
+    (let ((p #:of String (c-malloc-mp n)))
+      (let ((u #:of String (c-memcpy-mp p s n)))
         (Heap p n)))))
 
 (define [(heap-release [h Heap]) Unit]
@@ -2197,7 +2212,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 
 (define [(main) Int]
   (begin
-    (let (([p Point] (Point 1 2 3)))
+    (let ((p #:of Point (Point 1 2 3)))
       (println (int->str (point-x p))))
     (exit 0)))
 "#,
@@ -2212,7 +2227,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 
 (define [(main) Int]
   (begin
-    (let (([p Point] (point-new 1 2 3)))
+    (let ((p #:of Point (point-new 1 2 3)))
       (println (int->str (. p secret))))
     (exit 0)))
 "#,
@@ -2276,7 +2291,7 @@ fn selfhost_std_library_and_json_check_example() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -2467,7 +2482,7 @@ fn selfhost_define_sig_alg_example_and_bare_unit_rejection() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -2569,7 +2584,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -2603,15 +2618,11 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
     let stage2 = dir.join("stage2");
     build(&stage1, &entry, &stage2);
 
-    // A private copy of `std/`, so the cases below import it relatively.
-    let std_src = root.join("std");
-    let std_dst = dir.join("std");
-    fs::create_dir_all(&std_dst).expect("create std copy");
-    for entry in fs::read_dir(&std_src).expect("read std/") {
-        let entry = entry.expect("std entry");
-        let name = entry.file_name();
-        fs::copy(entry.path(), std_dst.join(name)).expect("copy std module");
-    }
+// A private copy of `std/`, so the cases below import it relatively. `std/
+// now has a sub-directory (`std/elab/`), so the copy has to recurse.
+let std_src = root.join("std");
+let std_dst = dir.join("std");
+copy_tree(&std_src, &std_dst);
 
     let check = |source: &Path| -> (bool, String) {
         let out = Command::new(&stage2)
@@ -2675,18 +2686,18 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
         (set! idx (* idx 10))
         (println (int->str idx))))
     ;; PLACE-PATH: a product field
-    (let (([c Counter] (Counter 1 2)))
+    (let ((c #:of Counter (Counter 1 2)))
       (begin
         (set! (. c n) 40)
         (println (int->str (+ (. c n) (. c m))))))
     ;; PLACE-PATH / PLACE-DEREF: through a reference, then the cell itself
-    (let (([c Counter] (Counter 1 2)))
+    (let ((c #:of Counter (Counter 1 2)))
       (let ((r (.&! c)))
         (begin
           (set! (. r * n) 50)
           (println (int->str (+ (. c n) (. c m))))
           (set! (&* r) (Counter 7 8))
-          (let (([v Counter] (get r)))
+          (let ((v #:of Counter (get r)))
             (println (int->str (+ (. v n) (. v m))))))))
     (exit 0)))
 "#,
@@ -2760,7 +2771,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
   (begin
     (println (if (smaller? 1 2) "1" "0"))
     (println (if (smaller? "b" "a") "1" "0"))
-    (let (([xs (Vec Int)] (vec-new)))
+    (let ((xs #:of (Vec Int) (vec-new)))
       (begin
         (vec-push! xs 5)
         (vec-push! xs 1)
@@ -2785,7 +2796,7 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
   (Widget [n Int]))
 
 (define [(main) Int]
-  (let (([xs (Vec Widget)] (vec-new)))
+  (let ((xs #:of (Vec Widget) (vec-new)))
     (begin
       (vec-push! xs (Widget 1))
       (println (int->str (ord-bsearch xs (Widget 1))))
@@ -2841,7 +2852,7 @@ fn selfhost_letrec_mutual_recursion() {
     fs::create_dir_all(&dir).expect("create scratch dir");
 
     // Stage 0 builds the self-hosted compiler (Stage 1).
-    let entry = repo_root().join("selfhost/main.irq");
+    let entry = repo_root().join("compiler.irq");
     let stage1 = dir.join("stage1");
     compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
 
@@ -3045,7 +3056,7 @@ fn selfhost_project_manifest_plans_and_executes() {
     fs::create_dir_all(&dir).expect("create scratch dir");
     let root = repo_root();
     let std_dir = root.join("std");
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
@@ -3274,7 +3285,7 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
 
     // Stage 0 (`irq`) -> stage 1 -> stage 2, the way `packages.stage2` is
     // built: `IRQ_RUNTIME_DIR` below is `<dir>`, which holds `irq_runtime.o`.
-    let entry = root.join("selfhost/main.irq");
+    let entry = root.join("compiler.irq");
     let stage1 = dir.join("stage1");
     compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
     let stage2 = dir.join("stage2");
@@ -3299,7 +3310,7 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
 (c-obj "runtime" "runtime/irq_runtime.c" "" "target/obj/runtime.o")
 (c-obj "llvm-shim" "runtime/irq_llvm.c" "$(llvm-config --cflags)" "target/obj/llvm-shim.o")
 (lib "std" "std" "std" "")
-(exe "selfhost" "selfhost/main.irq" "" "" "target/obj/llvm-shim.o" "$(llvm-config --ldflags --libs --system-libs)")
+(exe "selfhost" "compiler.irq" "" "" "target/obj/llvm-shim.o" "$(llvm-config --ldflags --libs --system-libs)")
 (step "plan")
 (step "default")
 "#;
@@ -3520,4 +3531,240 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+
+/// The decoupling contract (`selfhost/elab_hook.irq`, `std/elab/*`):
+///
+/// * the **bare** entry `selfhost/main.irq` installs `elab-none`, so every
+///   stdlib surface sugar is rejected as an unknown head;
+/// * the **assembled** entry `compiler.irq` installs `elab-entry` over the
+///   `std/elab` rule sets, so the same program elaborates.
+#[test]
+fn bare_selfhost_rejects_stdlib_sugars_assembled_compiler_accepts() {
+    let dir = scratch("elab-optin");
+    let root = repo_root();
+
+    let bare = dir.join("bare-selfhost");
+    compile_file(&root.join("selfhost/main.irq"), &bare, Options::default())
+        .unwrap_or_else(|err| panic!("failed to build the bare selfhost: {err}"));
+    let assembled = dir.join("assembled-selfhost");
+    compile_file(&root.join("compiler.irq"), &assembled, Options::default())
+        .unwrap_or_else(|err| panic!("failed to build the assembled selfhost: {err}"));
+
+    // A program that only the stdlib elaboration rules can accept.
+    let sugary = dir.join("sugary.irq");
+    fs::write(
+        &sugary,
+        r#"(define [(main) Int]
+  (begin
+    (when (= 1 1) (println "when-ok"))
+    (println (if (and #t #f) "and-ok" "or-not"))
+    (println (cond ((= 1 2) "a") (else "cond-ok")))
+    (exit 0)))
+"#,
+    )
+    .expect("write sugary.irq");
+
+    // A core-only program both must accept.
+    let core = dir.join("core.irq");
+    fs::write(
+        &core,
+        r#"(define [(main) Int]
+  (begin (println (if (= 1 1) "core-ok" "no")) (exit 0)))
+"#,
+    )
+    .expect("write core.irq");
+
+    let check = |bin: &Path, src: &Path| -> (bool, String) {
+        let out = Command::new(bin)
+            .arg(src)
+            .arg("--check")
+            .output()
+            .expect("run selfhost --check");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+
+    // The bare compiler accepts core syntax…
+    let (ok, text) = check(&bare, &core);
+    assert!(ok, "bare selfhost rejected core syntax: {text}");
+
+    // …and rejects every stdlib sugar as an unknown head.
+    let (ok, text) = check(&bare, &sugary);
+    assert!(
+        !ok && text.contains("unknown function when"),
+        "bare selfhost must reject `when`: {text}"
+    );
+    let (ok, text) = check(&bare, &sugary);
+    assert!(!ok, "bare selfhost accepted a stdlib program: {text}");
+
+    // The assembled compiler accepts the same program.
+    let (ok, text) = check(&assembled, &core);
+    assert!(ok, "assembled selfhost rejected core syntax: {text}");
+    let (ok, text) = check(&assembled, &sugary);
+    assert!(
+        ok,
+        "assembled selfhost must accept the stdlib sugars: {text}"
+    );
+}
+
+
+/// `#:elab (...)` — the build system links *only* the requested `std/elab/*`
+/// rule sets into a generated compiler entry.
+///
+/// * `bare` (root `selfhost/main.irq`, no `#:elab`) rejects every stdlib sugar;
+/// * `sweet` (`#:elab (sugar)`) accepts `when`/`or` but still rejects `lease`
+///   (the `ref` rule set was not requested) and never rewrites `(project …)`.
+#[test]
+fn build_system_partial_elab_opt_in() {
+    let dir = scratch("elab-optin-build");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+
+    // The manifest runs with this directory as its cwd, so `selfhost/` and
+    // `std/` must be reachable relative to it (`-M selfhost=… -M std=…`).
+    for sub in ["selfhost", "std", "runtime"] {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join(sub), dir.join(sub))
+            .unwrap_or_else(|err| panic!("symlink {sub}: {err}"));
+    }
+
+    // `#:elab` is a self-hosted extension: Stage 0's `(project …)` desugarer
+    // does not know the keyword, so the manifest is compiled by the assembled
+    // compiler (`compiler.irq`), not by Stage 0.
+    let full = dir.join("full-selfhost");
+    compile_file(&root.join("compiler.irq"), &full, Options::default())
+        .unwrap_or_else(|err| panic!("failed to build the assembled selfhost: {err}"));
+
+    fs::write(
+        dir.join("build.irq"),
+        r#"(import std/build)
+(project "elab-partial" #:version "0.1.0"
+  (c-obj llvm-shim #:src "runtime/irq_llvm.c" #:cflags "$(llvm-config --cflags)")
+  (exe bare #:root "selfhost/main.irq"
+        #:objects (llvm-shim)
+        #:link-flags "$(llvm-config --ldflags --libs --system-libs)")
+  (exe sweet #:root "selfhost/main.irq"
+        #:elab (sugar)
+        #:objects (llvm-shim)
+        #:link-flags "$(llvm-config --ldflags --libs --system-libs)")
+  (step "plan" (println "elab-partial ok")))
+"#,
+    )
+    .expect("write manifest");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    // The plan must be byte-identical to a manifest without `#:elab` — the
+    // `exe` lines describe the *declared* root, never the generated entry.
+    let plan = Command::new(&full)
+        .current_dir(&dir)
+        .arg("build.irq")
+        .arg("--build")
+        .arg("-o")
+        .arg(dir.join("manifest"))
+        .env("IRQ_STD_DIR", root.join("std"))
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .output()
+        .expect("compile manifest");
+    assert!(
+        plan.status.success(),
+        "manifest compile failed: {}{}",
+        String::from_utf8_lossy(&plan.stdout),
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan_out = Command::new(dir.join("manifest"))
+        .current_dir(&dir)
+        .arg("--plan")
+        .output()
+        .expect("run manifest --plan");
+    let plan_text = String::from_utf8_lossy(&plan_out.stdout).to_string();
+    assert!(
+        plan_text.contains(r#"(exe "sweet" "selfhost/main.irq""#),
+        "plan must describe the declared root, not the entry:\n{plan_text}"
+    );
+    assert!(
+        !plan_text.contains("sweet-entry"),
+        "plan must not mention the generated entry:\n{plan_text}"
+    );
+
+    // Real build: `bare` from `selfhost/main.irq`, `sweet` from the generated
+    // `target/sweet-entry.irq` (only `std/elab/sugar` linked in).
+    let built = Command::new(dir.join("manifest"))
+        .current_dir(&dir)
+        .env("IRQ_STD_DIR", root.join("std"))
+        .env("IRQ", &full)
+        .env("IRQ_RUNTIME_O", &runtime_obj)
+        .output()
+        .expect("run manifest");
+    assert!(
+        built.status.success(),
+        "manifest build failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let entry = fs::read_to_string(dir.join("target/sweet-entry.irq"))
+        .expect("the generated entry must exist");
+    assert!(
+        entry.contains("(import std:elab:sugar)") && !entry.contains("std:elab:ref"),
+        "entry must link only the requested rule sets:\n{entry}"
+    );
+
+    let bare = dir.join("target/bin/bare");
+    let sweet = dir.join("target/bin/sweet");
+    for bin in [&bare, &sweet] {
+        assert!(bin.exists(), "{} was not built", bin.display());
+    }
+
+    let when = dir.join("when.irq");
+    fs::write(
+        &when,
+        r#"(define [(main) Int]
+  (begin (when (= 1 1) (println "w")) (println (if (or #f #f) "o" "n")) (exit 0)))
+"#,
+    )
+    .expect("write when.irq");
+    let lease = dir.join("lease.irq");
+    fs::write(
+        &lease,
+        r#"(define [(main) Int]
+  (begin (let (((lease r) 0)) (exit 0))))
+"#,
+    )
+    .expect("write lease.irq");
+
+    let check = |bin: &Path, src: &Path| -> (bool, String) {
+        let out = Command::new(bin)
+            .current_dir(&dir)
+            .arg(src)
+            .arg("--check")
+            .output()
+            .expect("run selfhost --check");
+        (
+            out.status.success(),
+            format!("status={:?} stdout={} stderr={}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+
+    // `sugar` only: `when`/`or` accepted, `lease` rejected.
+    let (ok, text) = check(&sweet, &when);
+    assert!(ok, "`#:elab (sugar)` must accept `when`/`or` (status ok={ok}): {text}");
+    let (ok, text) = check(&sweet, &lease);
+    assert!(!ok && text.contains("lease"), "`#:elab (sugar)` must reject `lease`: {text}");
+
+    // No `#:elab` at all: everything rejected.
+    let (ok, text) = check(&bare, &when);
+    assert!(!ok && text.contains("unknown function when"), "bare must reject `when`: {text}");
+    let (ok, text) = check(&bare, &lease);
+    assert!(!ok, "bare must reject `lease`: {text}");
 }

@@ -79,8 +79,8 @@
 ;;; Stack slots always live in the function's entry block, so a slot is valid
 ;;; no matter which block performs the store.
 (define [(lc-alloca [lc Lc] [repr Int]) Int]
-  (let (([cg Cg] (. lc lc-cg)))
-    (let (([entry Int] (vec-at (. cg cg-fn-blk) (. lc lc-fn))))
+  (let ((cg #:of Cg (. lc lc-cg)))
+    (let ((entry #:of Int (vec-at (. cg cg-fn-blk) (. lc lc-fn))))
       (cg-emit cg entry 15 -1 -1 -1 (if (= repr 3) 0 repr)))))
 
 (define [(lc-const [lc Lc] [n Int]) Int] (lc-emit lc 0 n -1 -1 0))
@@ -110,7 +110,7 @@
 
 (define [(lc-var-set [lc Lc] [v Int] [val Int]) Int]
   (begin
-    (let loop (([i Int] (vec-len (. lc lc-vars))))
+    (let loop ((i #:of Int (vec-len (. lc lc-vars))))
       (if (> i v)
         0
         (begin (vec-push! (. lc lc-vars) -1) (loop (+ i 1)))))
@@ -126,7 +126,7 @@
 (define [(lc-var [lc Lc] [v Int]) Int]
   (if (or (< v 0) (>= v (vec-len (. lc lc-vars))))
     (lc-const lc 0)
-    (let (([val Int] (vec-at (. lc lc-vars) v)))
+    (let ((val #:of Int (vec-at (. lc lc-vars) v)))
       (if (< val 0) (lc-const lc 0) val))))
 
 ;; ---------------------------------------------------------------------------
@@ -134,8 +134,8 @@
 ;; ---------------------------------------------------------------------------
 
 (define [(lc-call [lc Lc] [name String] [vals (Vec Int)] [rr Int]) Int]
-  (let (([start Int] (cg-args-begin (. lc lc-cg) vals))
-      ([cid Int] (cg-callee (. lc lc-cg) name)))
+  (let ((start #:of Int (cg-args-begin (. lc lc-cg) vals))
+      (cid #:of Int (cg-callee (. lc lc-cg) name)))
     (lc-emit lc 18 cid start (vec-len vals) rr)))
 
 (define [(lc-rt [lc Lc] [name String] [vals (Vec Int)] [rr Int]) Int]
@@ -225,17 +225,17 @@
 ;; ---------------------------------------------------------------------------
 
 (define [(lc-ctor-count [lc Lc] [ad Int]) Int]
-  (let (([g Globals] (lc-globals lc)))
-    (let loop (([cur Int] (vec-at (. g ad-ctors) ad)) ([n Int] 0))
+  (let ((g #:of Globals (lc-globals lc)))
+    (let loop ((cur #:of Int (vec-at (. g ad-ctors) ad)) (n #:of Int 0))
       (if (< cur 0) n (loop (vec-at (. g ct-next) cur) (+ n 1))))))
 
 (define [(lc-adt-of [lc Lc] [ty Int]) Int]
-  (let (([tt Types] (lc-types lc)))
-    (let (([t Int] (ty-solved tt ty)))
+  (let ((tt #:of Types (lc-types lc)))
+    (let ((t #:of Int (ty-solved tt ty)))
       (if (and (= (ty-is-instance t) 1) (= 0 (ty-kind tt t))) (ty-head tt t) -1))))
 
 (define [(lc-is-sum [lc Lc] [ty Int]) Int]
-  (let (([ad Int] (lc-adt-of lc ty)))
+  (let ((ad #:of Int (lc-adt-of lc ty)))
     (if (< ad 0) 0 (if (> (lc-ctor-count lc ad) 1) 1 0))))
 
 (define [(lc-slot [lc Lc] [ty Int] [k Int]) Int]
@@ -251,11 +251,11 @@
   (lc-rt lc "irq_record_set" (v3 h (lc-const lc slot) v) 3))
 
 (define [(v0) (Vec Int)] (vec-new))
-(define [(v1 [a Int]) (Vec Int)] (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) v)))
+(define [(v1 [a Int]) (Vec Int)] (let ((v #:of (Vec Int) (vec-new))) (begin (vec-push! v a) v)))
 (define [(v2 [a Int] [b Int]) (Vec Int)]
-  (let (([v (Vec Int)] (vec-new))) (begin (vec-push! v a) (vec-push! v b) v)))
+  (let ((v #:of (Vec Int) (vec-new))) (begin (vec-push! v a) (vec-push! v b) v)))
 (define [(v3 [a Int] [b Int] [c Int]) (Vec Int)]
-  (let (([v (Vec Int)] (vec-new)))
+  (let ((v #:of (Vec Int) (vec-new)))
     (begin (vec-push! v a) (vec-push! v b) (vec-push! v c) v)))
 
 ;; ---------------------------------------------------------------------------
@@ -263,11 +263,11 @@
 ;; ---------------------------------------------------------------------------
 
 (define [(lc-fn-tags [lc Lc] [fty Int]) (Vec Int)]
-  (let (([tt Types] (lc-types lc)))
-    (let (([n Int] (- (ty-arity tt fty) 1))
-        ([out (Vec Int)] (vec-new)))
+  (let ((tt #:of Types (lc-types lc)))
+    (let ((n #:of Int (- (ty-arity tt fty) 1))
+        (out #:of (Vec Int) (vec-new)))
       (begin
-        (let loop (([k Int] 0))
+        (let loop ((k #:of Int 0))
           (if (>= k n)
             0
             (begin
@@ -276,21 +276,21 @@
         out))))
 
 (define [(lc-fn-ret-ty [lc Lc] [fty Int]) Int]
-  (let (([tt Types] (lc-types lc)))
+  (let ((tt #:of Types (lc-types lc)))
     (ty-arg tt fty (- (ty-arity tt fty) 1))))
 
 ;;; Evaluate an expression spine, converting each value to `tags`.
 (define [(lc-args [lc Lc] [spine Int] [tags (Vec Int)]) (Vec Int)]
-  (let (([c Core] (lc-core lc))
-      ([out (Vec Int)] (vec-new)))
+  (let ((c #:of Core (lc-core lc))
+      (out #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([cur Int] spine) ([k Int] 0))
+      (let loop ((cur #:of Int spine) (k #:of Int 0))
         (if (< cur 0)
           0
-          (let (([vn Int] (p-a c cur)))
+          (let ((vn #:of Int (p-a c cur)))
             (if (>= k (vec-len tags))
               (loop (p-b c cur) (+ k 1))
-              (let (([v Int] (lc-val lc vn)))
+              (let ((v #:of Int (lc-val lc vn)))
                 (begin
                   (vec-push! out
                     (lc-conv lc v (lc-repr lc (lc-ty lc vn)) (vec-at tags k)))
@@ -301,44 +301,44 @@
 ;;; load the code pointer out of slot 0 and pass the closure itself as the
 ;;; environment (`{ fn, capture... }`).
 (define [(lc-clo-app [lc Lc] [node Int] [callee Int]) Int]
-  (let (([c Core] (lc-core lc))
-      ([tt Types] (lc-types lc)))
-    (let (([fty Int] (ty-solved tt (p-ty c callee))))
+  (let ((c #:of Core (lc-core lc))
+      (tt #:of Types (lc-types lc)))
+    (let ((fty #:of Int (ty-solved tt (p-ty c callee))))
       (if (not (= (ty-is-instance fty) 1))
         (lc-const lc 0)
-        (let (([h Int] (lc-val lc callee)))
-          (let (([fnv Int] (lc-record-get lc (lc-conv lc h 4 0) 0))
-              ([tags (Vec Int)] (lc-clo-tags lc fty)))
-          (let (([vals (Vec Int)] (vec-new)))
+        (let ((h #:of Int (lc-val lc callee)))
+          (let ((fnv #:of Int (lc-record-get lc (lc-conv lc h 4 0) 0))
+              (tags #:of (Vec Int) (lc-clo-tags lc fty)))
+          (let ((vals #:of (Vec Int) (vec-new)))
             (begin
               (vec-push! vals h)
-              (let loop (([a Int] (p-b c node)) ([k Int] 1))
+              (let loop ((a #:of Int (p-b c node)) (k #:of Int 1))
                 (if (< a 0)
                   0
                   (if (>= k (vec-len tags))
                     0
-                    (let (([vn Int] (p-a c a)))
+                    (let ((vn #:of Int (p-a c a)))
                       (begin
                         (vec-push! vals
                           (lc-conv lc (lc-val lc vn) (lc-repr lc (lc-ty lc vn))
                                    (vec-at tags k)))
                         (loop (p-b c a) (+ k 1)))))))
-              (let (([rr Int] (lc-repr lc (lc-fn-ret-ty lc fty))))
+              (let ((rr #:of Int (lc-repr lc (lc-fn-ret-ty lc fty))))
                 (lc-conv lc
                   (lc-icall lc fnv vals rr)
                   rr (lc-repr lc (lc-ty lc node))))))))))))
 
 (define [(lc-app [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([callee Int] (p-a c node)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((callee #:of Int (p-a c node)))
       (if (or (< callee 0) (not (= (p-op c callee) 5)))
         (lc-clo-app lc node callee)
-        (let (([gid Int] (p-a c callee))
-            ([g Globals] (lc-globals lc)))
-          (let (([fty Int] (vec-at (. g gl-fty) gid)))
+        (let ((gid #:of Int (p-a c callee))
+            (g #:of Globals (lc-globals lc)))
+          (let ((fty #:of Int (vec-at (. g gl-fty) gid)))
             (if (< fty 0)
               (lc-const lc 0)
-              (let (([tags (Vec Int)] (lc-fn-tags lc fty)))
+              (let ((tags #:of (Vec Int) (lc-fn-tags lc fty)))
                 (lc-call lc (lc-global-name lc gid) (lc-args lc (p-b c node) tags)
                   (lc-repr lc (lc-fn-ret-ty lc fty)))))))))))
 
@@ -357,19 +357,19 @@
 ;;;     `define` also has one instance, but it keeps the plain name so the
 ;;;     emitted C symbols stay the source names.
 (define [(lc-global-name [lc Lc] [gid Int]) String]
-  (let (([g Globals] (lc-globals lc))
-      ([a Arena] (lc-arena lc)))
-    (let (([link Int] (vec-at (. g gl-links) gid)))
+  (let ((g #:of Globals (lc-globals lc))
+      (a #:of Arena (lc-arena lc)))
+    (let ((link #:of Int (vec-at (. g gl-links) gid)))
       (if (>= link 0)
         (node-text a link)
-        (let (([t String] (node-text a (vec-at (. g gl-names) gid))))
+        (let ((t #:of String (node-text a (vec-at (. g gl-names) gid))))
           (if (str= t "main")
             "irq_root_entry"
             ;; a foreign declaration names a real C symbol: never mangle it
             (if (= (vec-at (. g gl-kinds) gid) GL-EXTERN)
               t
-              (let (([u Int] (vec-at (. g gl-units) gid)))
-                (let (([base String] (if (<= u 0)
+              (let ((u #:of Int (vec-at (. g gl-units) gid)))
+                (let ((base #:of String (if (<= u 0)
                                        t
                                        (str-concat t (str-concat "." (int->str u))))))
                   (if (and (= (vec-at (. g gl-kinds) gid) GL-INSTANCE)
@@ -382,9 +382,9 @@
 ;; ---------------------------------------------------------------------------
 
 (define [(lc-prim [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([pid Int] (p-a c node))
-        ([spine Int] (p-b c node)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((pid #:of Int (p-a c node))
+        (spine #:of Int (p-b c node)))
       (cond
         ((= pid 13) (lc-emit lc 10 (lc-val lc (lc-head lc spine)) -1 -1 1))
         ((and (>= pid 5) (<= pid 10)) (lc-prim-cmp lc pid spine))
@@ -396,7 +396,7 @@
 
 ;;; `exit`/`abort-process` never return: emit the call, then `unreachable`.
 (define [(lc-prim-halt [lc Lc] [node Int] [pid Int] [spine Int]) Int]
-  (let (([v Int] (lc-prim-call lc node pid spine)))
+  (let ((v #:of Int (lc-prim-call lc node pid spine)))
     (begin
       (cg-term (. lc lc-cg) (. lc lc-blk) 5 -1 -1 -1)
       v)))
@@ -405,8 +405,8 @@
 (define [(lc-next [lc Lc] [spine Int]) Int] (p-b (lc-core lc) spine))
 
 (define [(lc-prim-arith [lc Lc] [pid Int] [spine Int]) Int]
-  (let (([l Int] (lc-val lc (lc-head lc spine)))
-      ([r Int] (lc-val lc (lc-head lc (lc-next lc spine)))))
+  (let ((l #:of Int (lc-val lc (lc-head lc spine)))
+      (r #:of Int (lc-val lc (lc-head lc (lc-next lc spine)))))
     (cond
       ((= pid 0) (lc-emit lc 3 l r -1 0))
       ((= pid 1) (lc-emit lc 4 l r -1 0))
@@ -415,46 +415,46 @@
       (else (lc-emit lc 7 l r -1 0)))))
 
 (define [(lc-prim-cmp [lc Lc] [pid Int] [spine Int]) Int]
-  (let (([l Int] (lc-val lc (lc-head lc spine)))
-      ([r Int] (lc-val lc (lc-head lc (lc-next lc spine)))))
+  (let ((l #:of Int (lc-val lc (lc-head lc spine)))
+      (r #:of Int (lc-val lc (lc-head lc (lc-next lc spine)))))
     (lc-emit lc 11 l r (- pid 5) 1)))
 
 (define [(lc-prim-logic [lc Lc] [pid Int] [spine Int]) Int]
-  (let (([l Int] (lc-val lc (lc-head lc spine)))
-      ([r Int] (lc-val lc (lc-head lc (lc-next lc spine)))))
+  (let ((l #:of Int (lc-val lc (lc-head lc spine)))
+      (r #:of Int (lc-val lc (lc-head lc (lc-next lc spine)))))
     (if (= pid 11) (lc-emit lc 8 l r -1 1) (lc-emit lc 9 l r -1 1))))
 
 (define [(lc-prim-call [lc Lc] [node Int] [pid Int] [spine Int]) Int]
-  (let (([c Core] (lc-core lc))
-      ([vals (Vec Int)] (vec-new)))
+  (let ((c #:of Core (lc-core lc))
+      (vals #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([a Int] spine) ([k Int] 0))
+      (let loop ((a #:of Int spine) (k #:of Int 0))
         (if (< a 0)
           0
-          (let (([vn Int] (p-a c a)))
-            (let (([v Int] (lc-val lc vn)))
+          (let ((vn #:of Int (p-a c a)))
+            (let ((v #:of Int (lc-val lc vn)))
               (begin
                 (vec-push! vals (lc-conv lc v (lc-repr lc (lc-ty lc vn))
                                         (lc-prim-arg pid k)))
                 (loop (p-b c a) (+ k 1)))))))
-      (let (([raw Int] (lc-rt lc (lc-prim-name pid) vals (lc-prim-ret pid)))
-          ([rr Int] (lc-prim-ret pid)))
+      (let ((raw #:of Int (lc-rt lc (lc-prim-name pid) vals (lc-prim-ret pid)))
+          (rr #:of Int (lc-prim-ret pid)))
         (lc-conv lc raw rr (lc-repr lc (lc-ty lc node)))))))
 
 ;; ---------------------------------------------------------------------------
 ;;; A closure value: one record holding the lifted function and its captures.
 (define [(lc-closure [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([gid Int] (p-a c node))
-        ([caps Int] (p-b c node)))
-      (let (([n Int] (list-length c caps)))
-        (let (([h Int] (lc-record-new lc (+ 1 n))))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((gid #:of Int (p-a c node))
+        (caps #:of Int (p-b c node)))
+      (let ((n #:of Int (list-length c caps)))
+        (let ((h #:of Int (lc-record-new lc (+ 1 n))))
         (begin
           (lc-record-set lc h 0 (lc-fnref lc gid))
-          (let loop (([a Int] caps) ([k Int] 1))
+          (let loop ((a #:of Int caps) (k #:of Int 1))
             (if (< a 0)
               0
-              (let (([vn Int] (p-a c a)))
+              (let ((vn #:of Int (p-a c a)))
                 (begin
                   (lc-slot-store lc h k (lc-val lc vn) (lc-repr lc (lc-ty lc vn)))
                   (loop (p-b c a) (+ k 1))))))
@@ -462,33 +462,33 @@
 
 ;;; A captured variable: the environment record is the closure itself.
 (define [(lc-envget [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
+  (let ((c #:of Core (lc-core lc)))
     (lc-record-slot lc (lc-val lc (p-a c node)) (p-b c node) (p-ty c node))))
 
 ;;; Read slot `slot` of a record and convert it to `ty`'s representation.
 (define [(lc-record-slot [lc Lc] [h Int] [slot Int] [ty Int]) Int]
-  (let (([raw Int] (lc-record-get lc (lc-conv lc h 4 0) slot)))
+  (let ((raw #:of Int (lc-record-get lc (lc-conv lc h 4 0) slot)))
     (lc-conv lc raw 0 (lc-repr lc ty))))
 
 ;;; Box a value into a one-slot record that survives a `longjmp`.
 (define [(lc-box [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([vn Int] (p-a c node))
-        ([h Int] (lc-record-new lc 1)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((vn #:of Int (p-a c node))
+        (h #:of Int (lc-record-new lc 1)))
       (begin
         (lc-slot-store lc h 0 (lc-val lc vn) (lc-repr lc (lc-ty lc vn)))
         h))))
 
 (define [(lc-unbox [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([raw Int] (lc-record-get lc (lc-conv lc (lc-val lc (p-a c node)) 4 0) 0)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((raw #:of Int (lc-record-get lc (lc-conv lc (lc-val lc (p-a c node)) 4 0) 0)))
       (lc-conv lc raw 0 (lc-repr lc (lc-ty lc node))))))
 
 ;;; A protocol resume cell: `{ state, boxed payload }`.
 (define [(lc-cell [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([vn Int] (p-b c node))
-        ([h Int] (lc-record-new lc 2)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((vn #:of Int (p-b c node))
+        (h #:of Int (lc-record-new lc 2)))
       (begin
         (lc-record-set lc h 0 (lc-const lc (p-a c node)))
         (lc-slot-store lc h 1 (lc-val lc vn) (lc-repr lc (lc-ty lc vn)))
@@ -496,13 +496,13 @@
 
 ;;; The boxed value the runtime wrote into a continuation context.
 (define [(lc-ctx-result [lc Lc] [ctxv Int]) Int]
-  (let (([addr Int] (lc-emit lc 21 (lc-conv lc ctxv 4 2) 240 -1 2)))
-    (let (([boxed Int] (lc-emit lc 16 addr -1 -1 2)))
+  (let ((addr #:of Int (lc-emit lc 21 (lc-conv lc ctxv 4 2) 240 -1 2)))
+    (let ((boxed #:of Int (lc-emit lc 16 addr -1 -1 2)))
       (lc-conv lc boxed 2 4))))
 
 ;;; A runtime call that never returns (`irq_resume`, `irq_escape`).
 (define [(lc-control-call [lc Lc] [pid Int] [vals (Vec Int)]) Int]
-  (let (([v Int] (lc-rt lc (lc-prim-name pid) vals (lc-prim-ret pid))))
+  (let ((v #:of Int (lc-rt lc (lc-prim-name pid) vals (lc-prim-ret pid))))
     (begin
       (cg-term (. lc lc-cg) (. lc lc-blk) 5 -1 -1 -1)
       v)))
@@ -517,16 +517,16 @@
 ;;; The address of a program function as an `i64`, so a closure record can hold
 ;;; it next to its environment (which is the closure record itself).
 (define [(lc-fnref [lc Lc] [gid Int]) Int]
-  (let (([cg Cg] (. lc lc-cg)))
-    (let (([cid Int] (cg-callee cg (lc-global-name lc gid))))
+  (let ((cg #:of Cg (. lc lc-cg)))
+    (let ((cid #:of Int (cg-callee cg (lc-global-name lc gid))))
       (lc-emit lc 22 cid -1 -1 0))))
 
 ;;; A first-class value for a top-level function: `{ fn }` with no captures.
 (define [(lc-fn-value [lc Lc] [gid Int]) Int]
-  (let (([g Globals] (lc-globals lc)))
-    (let (([kind Int] (vec-at (. g gl-kinds) gid)))
+  (let ((g #:of Globals (lc-globals lc)))
+    (let ((kind #:of Int (vec-at (. g gl-kinds) gid)))
       (if (or (= kind 1) (= kind 2))
-        (let (([h Int] (lc-record-new lc 1)))
+        (let ((h #:of Int (lc-record-new lc 1)))
           (begin (lc-record-set lc h 0 (lc-fnref lc gid)) h))
         (lc-const lc 0)))))
 
@@ -539,11 +539,11 @@
 ;;; How a callee's arguments cross the closure ABI: the environment first, then
 ;;; the declared parameters.
 (define [(lc-clo-tags [lc Lc] [fty Int]) (Vec Int)]
-  (let (([tags (Vec Int)] (lc-fn-tags lc fty)))
-    (let (([out (Vec Int)] (vec-new)))
+  (let ((tags #:of (Vec Int) (lc-fn-tags lc fty)))
+    (let ((out #:of (Vec Int) (vec-new)))
       (begin
         (vec-push! out 4)
-        (let loop (([k Int] 0))
+        (let loop ((k #:of Int 0))
           (if (>= k (vec-len tags))
             0
             (begin (vec-push! out (vec-at tags k)) (loop (+ k 1)))))
@@ -552,24 +552,24 @@
 ;;; An indirect call through a raw code pointer: the arguments cross the ABI
 ;;; described by the callee's function type (`p-d`).
 (define [(lc-icall-node [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([fty Int] (p-d c node)))
-      (let (([fnv Int] (lc-conv lc (lc-val lc (p-a c node)) 4 0)))
-        (let (([tags (Vec Int)] (lc-fn-tags lc fty)))
-          (let (([vals (Vec Int)] (lc-args lc (p-b c node) tags)))
-            (let (([rr Int] (lc-repr lc (lc-fn-ret-ty lc fty))))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((fty #:of Int (p-d c node)))
+      (let ((fnv #:of Int (lc-conv lc (lc-val lc (p-a c node)) 4 0)))
+        (let ((tags #:of (Vec Int) (lc-fn-tags lc fty)))
+          (let ((vals #:of (Vec Int) (lc-args lc (p-b c node) tags)))
+            (let ((rr #:of Int (lc-repr lc (lc-fn-ret-ty lc fty))))
               (lc-conv lc
                 (lc-icall lc fnv vals rr)
                 rr (lc-repr lc (lc-ty lc node))))))))))
 
 ;;; Call `fnv` with `vals` (already converted to the callee's ABI).
 (define [(lc-icall [lc Lc] [fnv Int] [vals (Vec Int)] [rr Int]) Int]
-  (let (([start Int] (cg-args-begin (. lc lc-cg) vals)))
+  (let ((start #:of Int (cg-args-begin (. lc lc-cg) vals)))
     (lc-emit lc 23 fnv start (vec-len vals) rr)))
 
 (define [(lc-val [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([op Int] (if (< node 0) 3 (p-op c node))))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((op #:of Int (if (< node 0) 3 (p-op c node))))
     (cond
       ((= op 0) (lc-const lc (p-a c node)))
       ((= op 1) (lc-bool lc (p-a c node)))
@@ -586,7 +586,7 @@
       ((= op 15) (lc-field lc node))
       ((= op 16) (lc-setfield lc node))
       ((= op 17)
-        (let (([v Int] (lc-val lc (p-a c node))))
+        (let ((v #:of Int (lc-val lc (p-a c node))))
           (lc-conv lc v (lc-repr lc (lc-ty lc (p-a c node)))
             (lc-repr lc (p-b c node)))))
       ;; closures: `{ fn, capture... }`, the record doubling as the environment
@@ -619,47 +619,47 @@
 
 ;;; Evaluate every item of a `begin` spine, keeping the last value.
 (define [(lc-seq [lc Lc] [spine Int]) Int]
-  (let (([c Core] (lc-core lc)))
+  (let ((c #:of Core (lc-core lc)))
     (if (< spine 0)
       (lc-const lc 0)
-      (let (([v Int] (lc-val lc (p-a c spine)))
-          ([rest Int] (p-b c spine)))
+      (let ((v #:of Int (lc-val lc (p-a c spine)))
+          (rest #:of Int (p-b c spine)))
         (if (< rest 0) v (lc-seq lc rest))))))
 
 (define [(lc-let [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([spine Int] (p-a c node)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((spine #:of Int (p-a c node)))
       (begin
-        (let loop (([a Int] spine))
+        (let loop ((a #:of Int spine))
           (if (< a 0)
             0
-            (let (([bnode Int] (p-a c a)))
-              (let (([v Int] (lc-val lc (p-b c bnode))))
+            (let ((bnode #:of Int (p-a c a)))
+              (let ((v #:of Int (lc-val lc (p-b c bnode))))
                 (begin
                   (lc-var-set lc (p-a c bnode) v)
                   (loop (p-b c a)))))))
         (lc-val lc (p-b c node))))))
 
 (define [(lc-ctor [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc))
-      ([g Globals] (lc-globals lc)))
-    (let (([cid Int] (p-a c node))
-        ([ty Int] (lc-ty lc node)))
-      (let (([n Int] (vec-at (. g ct-nfields) cid))
-          ([sum Int] (lc-is-sum lc ty)))
-        (let (([h Int] (lc-record-new lc (if (= sum 1) (+ 1 n) n))))
+  (let ((c #:of Core (lc-core lc))
+      (g #:of Globals (lc-globals lc)))
+    (let ((cid #:of Int (p-a c node))
+        (ty #:of Int (lc-ty lc node)))
+      (let ((n #:of Int (vec-at (. g ct-nfields) cid))
+          (sum #:of Int (lc-is-sum lc ty)))
+        (let ((h #:of Int (lc-record-new lc (if (= sum 1) (+ 1 n) n))))
           (begin
             (if (= sum 1)
               (lc-record-set lc h 0
                 (lc-const lc (vec-at (. g ct-ord) cid)))
               0)
-            (let loop (([a Int] (p-b c node)) ([k Int] 0))
+            (let loop ((a #:of Int (p-b c node)) (k #:of Int 0))
               (if (< a 0)
                 0
                 (if (>= k n)
                   0
-                  (let (([vn Int] (lc-head lc a)))
-                    (let (([v Int] (lc-val lc vn)))
+                  (let ((vn #:of Int (lc-head lc a)))
+                    (let ((v #:of Int (lc-val lc vn)))
                       (begin
                         (lc-record-set lc h (lc-slot lc ty k)
                           (lc-conv lc v (lc-repr lc (lc-ty lc vn)) 0))
@@ -667,20 +667,20 @@
             h))))))
 
 (define [(lc-field [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([recv Int] (p-a c node))
-        ([k Int] (p-b c node)))
-      (let (([h Int] (lc-val lc recv)))
-        (let (([raw Int] (lc-record-get lc h (lc-slot lc (lc-ty lc recv) k))))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((recv #:of Int (p-a c node))
+        (k #:of Int (p-b c node)))
+      (let ((h #:of Int (lc-val lc recv)))
+        (let ((raw #:of Int (lc-record-get lc h (lc-slot lc (lc-ty lc recv) k))))
           (lc-conv lc raw 0 (lc-repr lc (lc-ty lc node))))))))
 
 (define [(lc-setfield [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([recv Int] (p-a c node))
-        ([k Int] (p-b c node))
-        ([vn Int] (p-c c node)))
-      (let (([h Int] (lc-val lc recv))
-          ([v Int] (lc-val lc vn)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((recv #:of Int (p-a c node))
+        (k #:of Int (p-b c node))
+        (vn #:of Int (p-c c node)))
+      (let ((h #:of Int (lc-val lc recv))
+          (v #:of Int (lc-val lc vn)))
         (begin
           (lc-record-set lc h (lc-slot lc (lc-ty lc recv) k)
             (lc-conv lc v (lc-repr lc (lc-ty lc vn)) 0))
@@ -692,14 +692,14 @@
 
 ;;; Register a join target: its block plus one `alloca` per parameter.
 (define [(lc-join-add [lc Lc] [target Int] [params Int] [label String]) Int]
-  (let (([cg Cg] (. lc lc-cg)))
-    (let (([blk Int] (cg-blk-add cg (. lc lc-fn) label))
-        ([start Int] (vec-len (. lc lc-jslot))))
+  (let ((cg #:of Cg (. lc lc-cg)))
+    (let ((blk #:of Int (cg-blk-add cg (. lc lc-fn) label))
+        (start #:of Int (vec-len (. lc lc-jslot))))
     (begin
-      (let loop (([ps Int] params))
+      (let loop ((ps #:of Int params))
         (if (< ps 0)
           0
-          (let (([v Int] (p-a (lc-core lc) ps)))
+          (let ((v #:of Int (p-a (lc-core lc) ps)))
             (begin
               (vec-push! (. lc lc-jslot)
                 (lc-alloca lc (lc-repr lc (var-ty (. lc lc-p) v))))
@@ -711,7 +711,7 @@
       blk))))
 
 (define [(lc-join-find [lc Lc] [target Int]) Int]
-  (let loop (([i Int] (- (vec-len (. lc lc-joins)) 4)))
+  (let loop ((i #:of Int (- (vec-len (. lc lc-joins)) 4)))
     (if (< i 0)
       -1
       (if (= (vec-at (. lc lc-joins) i) target) i (loop (- i 4))))))
@@ -722,25 +722,25 @@
 
 ;;; `(jump j args...)`: store the arguments into `j`'s slots and branch.
 (define [(lc-jump [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([target Int] (p-a c node)))
-      (let (([i Int] (lc-join-find lc target)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((target #:of Int (p-a c node)))
+      (let ((i #:of Int (lc-join-find lc target)))
       (if (< i 0)
         (lc-emit lc 0 0 -1 -1 0)
-        (let (([starts Int] (lc-join-start lc i))
-            ([count Int] (lc-join-count lc i))
-            ([params Int] (p-a c target)))
+        (let ((starts #:of Int (lc-join-start lc i))
+            (count #:of Int (lc-join-count lc i))
+            (params #:of Int (p-a c target)))
           (begin
-            (let loop (([a Int] (p-b c node)) ([ps Int] params) ([k Int] 0))
+            (let loop ((a #:of Int (p-b c node)) (ps #:of Int params) (k #:of Int 0))
               (if (or (< a 0) (>= k count) (= (lc-terminated lc) 1))
                 0
-                (let (([vn Int] (p-a c a))
-                    ([slot Int] (vec-at (. lc lc-jslot) (+ starts k)))
-                    ([want Int] (lc-repr lc (var-ty (. lc lc-p) (p-a c ps)))))
+                (let ((vn #:of Int (p-a c a))
+                    (slot #:of Int (vec-at (. lc lc-jslot) (+ starts k)))
+                    (want #:of Int (lc-repr lc (var-ty (. lc lc-p) (p-a c ps)))))
                   (begin
                     ;; evaluate the argument for its effects; a `Unit` (or an
                     ;; already-unreachable) value has nothing to store
-                    (let (([v Int] (lc-val lc vn)))
+                    (let ((v #:of Int (lc-val lc vn)))
                       (if (or (= want 3)
                               (= (lc-repr lc (lc-ty lc vn)) 3)
                               (= (lc-terminated lc) 1))
@@ -755,10 +755,10 @@
 
 ;;; Reload a join parameter at the entry of its block.
 (define [(lc-join-param [lc Lc] [i Int] [k Int] [v Int]) Int]
-  (let (([r Int] (lc-repr lc (var-ty (. lc lc-p) v))))
+  (let ((r #:of Int (lc-repr lc (var-ty (. lc lc-p) v))))
     (if (= r 3)
       (lc-var-set lc v (lc-const lc 0))
-      (let (([slot Int] (vec-at (. lc lc-jslot) (+ (lc-join-start lc i) k))))
+      (let ((slot #:of Int (vec-at (. lc lc-jslot) (+ (lc-join-start lc i) k))))
         (lc-var-set lc v (lc-emit lc 16 slot -1 -1 r))))))
 
 ;; ---------------------------------------------------------------------------
@@ -766,22 +766,22 @@
 ;; ---------------------------------------------------------------------------
 
 (define [(lc-ret [lc Lc] [v Int] [repr Int]) Int]
-  (let (([cg Cg] (. lc lc-cg))
-      ([blk Int] (. lc lc-blk)))
+  (let ((cg #:of Cg (. lc lc-cg))
+      (blk #:of Int (. lc lc-blk)))
     (if (= (. lc lc-ret-r) 3)
       (cg-term cg blk 4 -1 -1 -1)
       (cg-term cg blk 3 (lc-conv lc v repr (. lc lc-ret-r)) -1 -1))))
 
 ;;; Finish a tail expression: return its value if the block is still open.
 (define [(lc-finish [lc Lc] [node Int]) Int]
-  (let (([v Int] (lc-val lc node)))
+  (let ((v #:of Int (lc-val lc node)))
     (if (= (lc-terminated lc) 1)
       0
       (lc-ret lc v (lc-repr lc (lc-ty lc node))))))
 
 (define [(lc-tail [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([op Int] (if (< node 0) 3 (p-op c node))))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((op #:of Int (if (< node 0) 3 (p-op c node))))
     (cond
       ((= op 8) (lc-if lc node))
       ((= op 14) (lc-elim lc node))
@@ -790,7 +790,7 @@
       ((= op 28) (lc-jump lc node))
       ((= op 9) (lc-seq-tail lc node))
       ((or (= op 46) (= op 47))
-        (let (([v Int] (lc-val lc node)))
+        (let ((v #:of Int (lc-val lc node)))
           (if (= (lc-terminated lc) 1) 0 (lc-ret lc v 0))))
       ((= op 10) (lc-let-tail lc node))
       ((= op 52) (lc-tail lc (p-b c node)))
@@ -798,35 +798,35 @@
       ;; never produces a value, so it is lowered as the tail it is; anything
       ;; else is an ordinary value conversion.
       ((= op 17)
-        (let (([kid Int] (p-a c node)))
+        (let ((kid #:of Int (p-a c node)))
           (if (= (p-ty c kid) 5) (lc-tail lc kid) (lc-finish lc node))))
       (else (lc-finish lc node))))))
 
 (define [(lc-seq-tail [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
+  (let ((c #:of Core (lc-core lc)))
     (lc-spine-tail lc (p-a c node))))
 
 (define [(lc-let-tail [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([spine Int] (p-a c node)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((spine #:of Int (p-a c node)))
       (begin
-        (let loop (([a Int] spine))
+        (let loop ((a #:of Int spine))
           (if (< a 0)
             0
-            (let (([bnode Int] (p-a c a)))
-              (let (([v Int] (lc-val lc (p-b c bnode))))
+            (let ((bnode #:of Int (p-a c a)))
+              (let ((v #:of Int (lc-val lc (p-b c bnode))))
                 (begin
                   (lc-var-set lc (p-a c bnode) v)
                   (loop (p-b c a)))))))
         (lc-tail lc (p-b c node))))))
 
 (define [(lc-if [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([cg Cg] (. lc lc-cg))
-        ([cond-v Int] (lc-val lc (p-a c node)))
-        ([fn Int] (. lc lc-fn)))
-    (let (([then-bb Int] (cg-blk-add cg fn "if.then")))
-      (let (([else-bb Int] (cg-blk-add cg fn "if.else")))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((cg #:of Cg (. lc lc-cg))
+        (cond-v #:of Int (lc-val lc (p-a c node)))
+        (fn #:of Int (. lc lc-fn)))
+    (let ((then-bb #:of Int (cg-blk-add cg fn "if.then")))
+      (let ((else-bb #:of Int (cg-blk-add cg fn "if.else")))
         (begin
           (cg-term cg (. lc lc-blk) 2 cond-v then-bb else-bb)
           (lc-in-block (lc-set-blk lc then-bb) (p-b c node))
@@ -841,16 +841,16 @@
       (lc-ret lc (lc-const lc 0) 0))))
 
 (define [(lc-bind-fields [lc Lc] [h Int] [clause Int] [base Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([cid Int] (p-a c clause)))
-    (let (([n Int] (vec-at (. (lc-globals lc) ct-nfields) cid)))
-      (let loop (([vs Int] (p-b c clause)) ([k Int] 0))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((cid #:of Int (p-a c clause)))
+    (let ((n #:of Int (vec-at (. (lc-globals lc) ct-nfields) cid)))
+      (let loop ((vs #:of Int (p-b c clause)) (k #:of Int 0))
         (if (< vs 0)
           0
           (if (>= k n)
             0
-            (let (([v Int] (p-a c vs))
-                ([raw Int] (lc-record-get lc h (+ base k))))
+            (let ((v #:of Int (p-a c vs))
+                (raw #:of Int (lc-record-get lc h (+ base k))))
               (begin
                 (lc-var-set lc v
                   (lc-conv lc raw 0 (lc-repr lc (var-ty (. lc lc-p) v))))
@@ -858,11 +858,11 @@
 
 ;;; A clause body is one Core expression, evaluated in tail position.
 (define [(lc-clause-tail [lc Lc] [clause Int]) Int]
-  (let (([c Core] (lc-core lc)))
+  (let ((c #:of Core (lc-core lc)))
     (lc-tail lc (p-c c clause))))
 
 (define [(lc-spine-tail [lc Lc] [spine Int]) Int]
-  (let (([c Core] (lc-core lc)))
+  (let ((c #:of Core (lc-core lc)))
     (if (< spine 0)
       (lc-ret lc (lc-const lc 0) 0)
       (if (< (p-b c spine) 0)
@@ -872,37 +872,37 @@
           (lc-spine-tail lc (p-b c spine)))))))
 
 (define [(lc-elim [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([scrut Int] (p-a c node))
-        ([clauses Int] (p-b c node)))
-    (let (([h Int] (lc-val lc scrut))
-        ([sty Int] (lc-ty lc scrut)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((scrut #:of Int (p-a c node))
+        (clauses #:of Int (p-b c node)))
+    (let ((h #:of Int (lc-val lc scrut))
+        (sty #:of Int (lc-ty lc scrut)))
     (if (= (lc-is-sum lc sty) 1)
       (lc-elim-chain lc clauses (lc-record-get lc h 0) h 1)
       (lc-elim-one lc clauses h 0))))))
 
 (define [(lc-elim-one [lc Lc] [clauses Int] [h Int] [base Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([clause Int] (p-a c clauses)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((clause #:of Int (p-a c clauses)))
       (begin
         (lc-bind-fields lc h clause base)
         (lc-clause-tail lc clause)))))
 
 (define [(lc-elim-chain [lc Lc] [clauses Int] [tag Int] [h Int] [base Int]) Int]
-  (let (([c Core] (lc-core lc))
-      ([cg Cg] (. lc lc-cg)))
+  (let ((c #:of Core (lc-core lc))
+      (cg #:of Cg (. lc lc-cg)))
     (if (< clauses 0)
       (lc-ret lc (lc-const lc 0) 0)
-      (let (([clause Int] (p-a c clauses))
-          ([rest Int] (p-b c clauses)))
-        (let (([cid Int] (p-a c clause)))
+      (let ((clause #:of Int (p-a c clauses))
+          (rest #:of Int (p-b c clauses)))
+        (let ((cid #:of Int (p-a c clause)))
         (if (< rest 0)
           (begin
             (lc-bind-fields lc h clause base)
             (lc-clause-tail lc clause))
-          (let (([then-bb Int] (cg-blk-add cg (. lc lc-fn) "elim.then")))
-            (let (([else-bb Int] (cg-blk-add cg (. lc lc-fn) "elim.else")))
-              (let (([test Int] (lc-emit lc 11 tag
+          (let ((then-bb #:of Int (cg-blk-add cg (. lc lc-fn) "elim.then")))
+            (let ((else-bb #:of Int (cg-blk-add cg (. lc lc-fn) "elim.else")))
+              (let ((test #:of Int (lc-emit lc 11 tag
                                     (lc-const lc (vec-at (. (lc-globals lc) ct-ord) cid))
                                     0 1)))
                 (begin
@@ -917,48 +917,48 @@
 ;;; `(join j (x ...) body cont)`: `cont` runs in the current continuation, the
 ;;; body becomes a block reached only by jumps to `j`.
 (define [(lc-join [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([params Int] (p-a c node))
-        ([body Int] (p-b c node))
-        ([cont Int] (p-c c node)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((params #:of Int (p-a c node))
+        (body #:of Int (p-b c node))
+        (cont #:of Int (p-c c node)))
     (begin
       (lc-join-add lc node params "join")
       (lc-tail lc cont)
       (lc-at-join lc node body)))))
 
 (define [(lc-joinrec [lc Lc] [node Int]) Int]
-  (let (([c Core] (lc-core lc)))
-    (let (([clauses Int] (p-a c node))
-        ([cont Int] (p-b c node)))
+  (let ((c #:of Core (lc-core lc)))
+    (let ((clauses #:of Int (p-a c node))
+        (cont #:of Int (p-b c node)))
       (begin
-        (let loop (([cl Int] clauses))
+        (let loop ((cl #:of Int clauses))
           (if (< cl 0)
             0
-            (let (([clause Int] (p-a c cl)))
+            (let ((clause #:of Int (p-a c cl)))
               (begin
                 (lc-join-add lc clause (p-a c clause) "joinrec")
                 (loop (p-b c cl))))))
         (lc-tail lc cont)
-        (let loop (([cl Int] clauses))
+        (let loop ((cl #:of Int clauses))
           (if (< cl 0)
             0
-            (let (([clause Int] (p-a c cl)))
+            (let ((clause #:of Int (p-a c cl)))
               (begin
                 (lc-at-join lc clause (p-b c clause))
                 (loop (p-b c cl))))))))))
 
 ;;; Position at a join point's block, bind its parameters, lower its body.
 (define [(lc-at-join [lc Lc] [target Int] [body Int]) Int]
-  (let (([cg Cg] (. lc lc-cg))
-      ([i Int] (lc-join-find lc target)))
+  (let ((cg #:of Cg (. lc lc-cg))
+      (i #:of Int (lc-join-find lc target)))
     (if (< i 0)
       0
-      (let (([jlc Lc] (lc-set-blk lc (lc-join-blk lc i))))
+      (let ((jlc #:of Lc (lc-set-blk lc (lc-join-blk lc i))))
         (begin
-          (let loop (([ps Int] (p-a (lc-core lc) target)) ([k Int] 0))
+          (let loop ((ps #:of Int (p-a (lc-core lc) target)) (k #:of Int 0))
             (if (< ps 0)
               0
-              (let (([v Int] (p-a (lc-core lc) ps)))
+              (let ((v #:of Int (p-a (lc-core lc) ps)))
                 (begin
                   (lc-join-param jlc i k v)
                   (loop (p-b (lc-core lc) ps) (+ k 1))))))
@@ -972,34 +972,34 @@
 ;; ---------------------------------------------------------------------------
 
 (define [(lc-fn [lc0 Lc] [gid Int]) Int]
-  (let (([g Globals] (lc-globals lc0)))
-    (let (([cg Cg] (. lc0 lc-cg))
-        ([fty Int] (vec-at (. g gl-fty) gid)))
+  (let ((g #:of Globals (lc-globals lc0)))
+    (let ((cg #:of Cg (. lc0 lc-cg))
+        (fty #:of Int (vec-at (. g gl-fty) gid)))
     (if (< fty 0)
       0
-      (let (([rty Int] (lc-fn-ret-ty lc0 fty))
-          ([params Int] (vec-at (. g gl-pvars) gid))
-          ([n Int] (- (ty-arity (lc-types lc0) fty) 1)))
-        (let (([fn Int] (cg-fn-add cg (lc-name lc0 (lc-global-name lc0 gid))
+      (let ((rty #:of Int (lc-fn-ret-ty lc0 fty))
+          (params #:of Int (vec-at (. g gl-pvars) gid))
+          (n #:of Int (- (ty-arity (lc-types lc0) fty) 1)))
+        (let ((fn #:of Int (cg-fn-add cg (lc-name lc0 (lc-global-name lc0 gid))
                             (lc-repr lc0 rty) n 0)))
-          (let (([blk Int] (cg-blk-add cg fn "entry")))
-            (let (([lc1 Lc] (lc-set-blk lc0 blk)))
-            (let (([lc2 Lc] (lc-set-fn lc1 fn)))
-            (let (([lc Lc] (lc-set-ret lc2 (lc-repr lc2 rty))))
+          (let ((blk #:of Int (cg-blk-add cg fn "entry")))
+            (let ((lc1 #:of Lc (lc-set-blk lc0 blk)))
+            (let ((lc2 #:of Lc (lc-set-fn lc1 fn)))
+            (let ((lc #:of Lc (lc-set-ret lc2 (lc-repr lc2 rty))))
             (begin
               ;; the ABI shapes of the parameters
-              (let pt (([vs Int] params))
+              (let pt ((vs #:of Int params))
                 (if (< vs 0)
                   0
-                  (let (([v Int] (p-a (lc-core lc) vs)))
+                  (let ((v #:of Int (p-a (lc-core lc) vs)))
                     (begin
                       (cg-param-add cg (lc-repr lc (var-ty (. lc lc-p) v)))
                       (pt (p-b (lc-core lc) vs))))))
               ;; bind the parameters
-              (let loop (([vs Int] params) ([k Int] 0))
+              (let loop ((vs #:of Int params) (k #:of Int 0))
                 (if (< vs 0)
                   0
-                  (let (([v Int] (p-a (lc-core lc) vs)))
+                  (let ((v #:of Int (p-a (lc-core lc) vs)))
                     (begin
                       (lc-var-set lc v (lc-emit lc 19 k -1 -1 (lc-repr lc (var-ty (. lc lc-p) v))))
                       (loop (p-b (lc-core lc) vs) (+ k 1))))))
@@ -1013,29 +1013,29 @@
 
 ;;; An `extern` declaration: a CG function with a signature but no body.
 (define [(lc-declare-extern [lc Lc] [gid Int]) Int]
-  (let (([g Globals] (lc-globals lc)))
-    (let (([cg Cg] (. lc lc-cg))
-        ([fty Int] (vec-at (. g gl-fty) gid)))
+  (let ((g #:of Globals (lc-globals lc)))
+    (let ((cg #:of Cg (. lc lc-cg))
+        (fty #:of Int (vec-at (. g gl-fty) gid)))
     (if (< fty 0)
       0
-      (let (([rty Int] (lc-fn-ret-ty lc fty))
-          ([tags (Vec Int)] (lc-fn-tags lc fty))
-          ([n Int] (ty-arity (lc-types lc) fty)))
+      (let ((rty #:of Int (lc-fn-ret-ty lc fty))
+          (tags #:of (Vec Int) (lc-fn-tags lc fty))
+          (n #:of Int (ty-arity (lc-types lc) fty)))
         (begin
           (cg-fn-add cg (lc-name lc (lc-global-name lc gid))
             (lc-repr lc rty) (- n 1) 1)
-          (let loop (([k Int] 0))
+          (let loop ((k #:of Int 0))
             (if (>= k (vec-len tags))
               0
               (begin (cg-param-add cg (vec-at tags k)) (loop (+ k 1)))))
           0))))))
 
 (define [(lower-program [p Prog]) Cg]
-  (let (([g Globals] (. p globals))
-      ([cg Cg] (cg-new (. p arena))))
-    (let (([lc Lc] (lc-new p cg)))
+  (let ((g #:of Globals (. p globals))
+      (cg #:of Cg (cg-new (. p arena))))
+    (let ((lc #:of Lc (lc-new p cg)))
       (begin
-        (let loop (([i Int] 0))
+        (let loop ((i #:of Int 0))
           (if (>= i (vec-len (. g gl-bodies)))
             0
             (begin

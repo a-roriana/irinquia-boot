@@ -15,7 +15,7 @@ The language design adheres to three core tenets:
 
 ### Delimiters and Equivalence
 
-The paired delimiters `(` `)` and `[` `]` are interchangeable:
+The paired delimiters `(` `)` and `[` `]` are strictly equivalent and interchangeable everywhere (the parser never uses bracket vs. paren shape to disambiguate forms; value and `let` binding type annotations use `#:of Type`):
 ```scheme
 (define [fib [n Int]] Int
   (if [= n 0] 0 [fib (- n 1)]))
@@ -42,7 +42,7 @@ Identifiers are sequences of Unicode alphanumeric characters and punctuation sym
 
 ### Keywords and Tags
 
-Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:manual-proof`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 6 modality names (`zero`, `aff`, `any`, `dep`, `lin`, `rel`) use lowercase.
+Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`, `#:of`, `#:alg`, `#:mod`, `#:reg`, `#:abi`, `#:link-name`, `#:pub`, `#:opaque`, `#:priv`, `#:escape`, `#:cont`, `#:drop`, `#:no-drop`, `#:resume`, `#:ret`, `#:return`, `#:fin`, `#:as`, `#:as-ty`, `#:as-type`, `#:ambient`, `#:erasable`, `#:id`, `#:fn`, `#:from`, `#:partial`, `#:effect`, `#:manual-proof`, `#:mode`, `#:hybrid`, `#:flat`, `#:stacklet`, `#:passive`, `#:alloc`, `#:start`, `#:qualified`, `#:using`, `#:excluding`, `#:renaming`, `#:shadow`, `#:shadowable`, `#:no-prelude`, are reserved built-in syntactic tags; other `#:`-prefixed identifiers are parsed as user-defined keyword tags (`KwTag`, disallowed from repeating the same `KwTag` in a single call). The 6 modality names (`zero`, `aff`, `any`, `dep`, `lin`, `rel`) use lowercase.
 
 ### Literals
 
@@ -59,12 +59,12 @@ Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`,
 ### Value and Global Bindings (`define`)
 
 ```scheme
-;; Compile-time / static global constants (type inferred or explicitly annotated)
+;; Compile-time / static global constants (type inferred or explicitly annotated via #:of)
 (define x 42)
-(define [pi Float64] 3.141592653589793)
+(define pi #:of Float64 3.141592653589793)
 ```
 
-Top-level `(define [name Type] expr)` value bindings in the native backend evaluate as pure compile-time constants in `(global-reg)` with empty `#:row`; effectful or dynamically initialized state belongs in `main`, `with-alg`, or `define-alg`.
+Top-level `(define name (#:of Type)? expr)` value bindings in the native backend evaluate as pure compile-time constants in `(global-reg)` with empty `#:row`; effectful or dynamically initialized state belongs in `main`, `with-alg`, or `define-alg`.
 
 ### Function Definitions (`define`)
 
@@ -84,7 +84,7 @@ Function definitions allow optional rank-1 universal quantifications (`#:forall`
 (define #:forall (T) #:row ((Ord T) (Num T) (Logger))
     [(gcd-logged [a T] [b T]) T]
   (log "Computing gcd...")
-  (let loop (([a T] (max a b)) ([b T] (min a b)))
+  (let loop ([a #:of T (max a b)] [b #:of T (min a b)])
     (if (= b 0) a (loop b (rem a b)))))
 
 ;; 4. Keyword arguments: Row-backed & optional value defaults
@@ -355,8 +355,8 @@ Conditions evaluate to `Bool` (`#t` or `#f`). Non-`Bot` branches must produce un
 
 ```scheme
 ;; 1. Sequential let (let* semantics: left-to-right, monomorphic, body required)
-(let (([x Int] 10)
-      (y (+ x 20)))
+(let ([x #:of Int 10]
+      [y (+ x 20)])
   (+ x y))
 
 ;; 2. Named let (tail-recursive multi-exit loop -> with-alg_0 + fix)
@@ -399,7 +399,7 @@ Any expression may carry an inline type annotation `(: expr Type)`:
 ```scheme
 ;; Unique concrete closure type (explicitly converted to (fn (Int) Int) via (fn:ptr inc))
 (define inc (lambda ([x Int]) (+ x 1)))
-(define [inc-ptr (fn (Int) Int)] (fn:ptr inc))
+(define inc-ptr #:of (fn (Int) Int) (fn:ptr inc))
 
 ;; Escaping capturing closure returns an opaque concrete Fn algebra
 (define [(make-adder [x Int]) (opaque (Fn (Int) Int) #:reg (global-reg))]
@@ -744,8 +744,7 @@ RenamePair      ::= "(" SymbolName SymbolName ")"
 ExportDecl      ::= "(" "export" ImportItem+ ")"
 
 ;; Bindings & Functions
-DefVal          ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? BindingTarget Expr ")"
-BindingTarget   ::= BindingId | "[" BindingId TypeExpr "]"
+DefVal          ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? BindingId ("#:of" TypeExpr)? Expr ")"
 
 DefFn           ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? ("#:manual-proof")? ("#:erasable")? ("#:abi" AbiTag)? ("#:return" ReturnId)? Quantifiers? ("#:row" RowExpr)? FnHeader BlockBody ")"
 ExternDecl      ::= "(" "extern" "#:abi" AbiTag ExternFn+ ")"
@@ -847,7 +846,7 @@ ProtoTarget     ::= StateId | "#:fin" | "#:ret" TypeExpr
 ;; Expressions & Blocks
 BlockBody       ::= BlockItem* Expr
 BlockItem       ::= InternalDef | Expr
-InternalDef     ::= "(" "define" BindingPattern Expr ")"
+InternalDef     ::= "(" "define" BindingPattern ("#:of" TypeExpr)? Expr ")"
                   | "(" "define" ("#:manual-proof")? ("#:return" ReturnId)? Quantifiers? ("#:row" RowExpr)? FnHeader BlockBody ")"
 
 Expr            ::= Literal
@@ -890,9 +889,8 @@ EndRegExpr      ::= "(" "end-reg" RegionExpr BlockBody ")"
 ManualProofExpr ::= "(" "manual-proof" StringLit? BlockBody ")"
 SetExpr         ::= "(" "set!" Expr Expr ")"
 AbortExpr       ::= "(" "abort-process" Expr ")"
-BindingDecl     ::= "(" BindingPattern Expr ")"
+BindingDecl     ::= "(" BindingPattern ("#:of" TypeExpr)? Expr ")"
 BindingPattern  ::= BindingId
-                  | "[" BindingId TypeExpr "]"
                   | "(" "lease" RefId ")"
                   | "(" VariantName PatternArg* ")"
 PatternArg      ::= BindingId

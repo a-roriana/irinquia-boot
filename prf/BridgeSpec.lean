@@ -90,7 +90,6 @@ def noRef {s : TermSort} {tv d n : Nat} : Term s tv d n → Bool
   | .absurd _ v            => noRef v
   | .borrowLocal _ _ _     => false
   | .borrowOuter _ _ _ _   => false
-  | .endReg _ body         => noRef body
   | .refNew _ _            => false
   | .get _                 => false
   | .replace _ _           => false
@@ -381,9 +380,6 @@ inductive BridgeFrag : {tv : Nat} → {d n : Nat} → Ctx tv d n → {s : TermSo
   | absurd {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
       (hg : TyGood a = true) :
       BridgeFrag Γ v .bot → BridgeFrag Γ (.absurd a v) a
-  | endReg {tv : Nat} {d n : Nat} {Γ : Ctx tv d n} {k : Fin d} {e : Expr tv d n}
-      {b : Ty tv d} (hg : TyGood b = true) :
-      BridgeFrag (Ctx.cut k Γ) e b → BridgeFrag Γ (.endReg k e) b
   /-- Mutable-reference allocation.  The payload is stored behind `.ref 0 ·` in the single
       runtime region, which requires `r = .topReg`, `a.wfAt r = true`, `noPromptB a = true`, and
       a *plain* payload: `rRefNew` asks for a payload well formed at the interior bound `1`, and
@@ -584,10 +580,6 @@ inductive SupportedFrag : {tv : Nat} → TyEnv tv → {d n : Nat} → Ctx tv d n
       ((tyMod Δ a2).lower = .l1 → Upper.le (tyMod Δ a2).upper .u1 = true) →
       SupportedFrag Δ (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ)) e b →
       SupportedFrag Δ Γ (.split v e) b
-  | endReg {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
-      {k : Fin d} {e : Expr tv d n} {b : Ty tv d} :
-      SupportedFrag Δ (Ctx.cut k Γ) e b →
-      SupportedFrag Δ Γ (.endReg k e) b
   | new {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
       {r : Reg d} {v : Val tv d n} {a : Ty tv d} :
       r = .topReg → noPromptB a = true → SupportedTy Δ a = true →

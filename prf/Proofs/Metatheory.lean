@@ -7,9 +7,6 @@ import Proofs.Usage
 
 namespace Irinquia.Proofs
 
-theorem erasure_endReg {tv d n : Nat} (k : Fin d) (e : Expr tv d n) :
-    erase (.endReg k e) = erase e := rfl
-
 theorem erasure_reborrow {tv d n : Nat} (r : Reg d) (m : Modality) (v : Val tv d n) :
     erase (.reborrow r m v) = .val (erase v) := rfl
 
@@ -92,7 +89,6 @@ theorem typing_erase_not_stale {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : 
   | vInl => simp [erase, staleAccess, isLoc]
   | vInr => simp [erase, staleAccess, isLoc]
   | vLam => simp [erase, staleAccess, isLoc]
-  | tEndReg _ _ ih => simpa [erase] using ih
   | tSub _ _ ih => exact ih
   | tGet _ _ _ hv =>
       simp only [erase, staleAccess]
@@ -109,8 +105,7 @@ set_option linter.unusedSimpArgs false in
 /-- An erased term at region depth `0` can only name region `0` when it is a `refNew`
     allocation: `Reg 0` contains only `topReg` (the `local` constructor would need an
     impossible `Fin 0` index) and `erase` renders `topReg` as `0`.  Proved by structural
-    recursion on the source term, which inverts `erase` constructor by constructor; only
-    `endReg` erases transparently, and it is discharged by the induction hypothesis. -/
+    recursion on the source term, which inverts `erase` constructor by constructor. -/
 theorem erase_refNew_regZero {tv d n : Nat} {s : TermSort} {t : Term s tv d n} :
     d = 0 → ∀ {r : Nat}, refNewRegOf (erase t) = some r → r = 0 := by
   induction t with
@@ -118,7 +113,6 @@ theorem erase_refNew_regZero {tv d n : Nat} {s : TermSort} {t : Term s tv d n} :
       rintro hd r he; subst hd
       simp only [erase, refNewRegOf] at he
       cases r' <;> simp at he <;> omega
-  | endReg k body ih => rintro hd r he; exact ih hd (r := r) he
   | _ => rintro hd r he; simp [erase, refNewRegOf] at he
 
 theorem no_dangled_on_well_typed {e : Expr 0 0 0} {a : Ty 0 0} {Γ_out : Ctx 0 0 0} :

@@ -61,7 +61,7 @@ inductive ETerm : TermSort → Nat → Type where
 abbrev EVal  (n : Nat) := ETerm .val n
 abbrev EExpr (n : Nat) := ETerm .expr n
 
-/-- Unified type, modality, region, reborrow, `to-dyn` & `end-reg` erasure `|t| : Term s tv d n → ETerm s n`. -/
+/-- Unified type, modality, region, reborrow & `to-dyn` erasure `|t| : Term s tv d n → ETerm s n`. -/
 def erase {s : TermSort} {tv d n : Nat} : Term s tv d n → ETerm s n
   | .var x                 => .var x
   | .unit                  => .unit
@@ -83,7 +83,6 @@ def erase {s : TermSort} {tv d n : Nat} : Term s tv d n → ETerm s n
   | .absurd _ v            => .absurd (erase v)
   | .borrowLocal _ x e     => .borReg x (erase e)
   | .borrowOuter _ _ x e   => .borReg x (erase e)
-  | .endReg _ e            => erase e
   | .refNew r v            => .refNew (match r with | .topReg => 0 | .local i => i.val + 1) (erase v)
   | .get v                 => .get (erase v)
   | .replace v1 v2         => .replace (erase v1) (erase v2)

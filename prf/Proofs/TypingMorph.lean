@@ -103,7 +103,7 @@ theorem typing_out_ty {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       rw [extend_ty] at hb
       exact hb.trans (ih1 z)
   | tFix _ ih => intro z; exact ih z
-  | tAbsurd _ hs _ ih => intro z; exact (hs z).1.trans (ih z)
+  | tAbsurd _ hs _ ih => intro z; exact (hs z).trans (ih z)
   | tBorrowLocal hcan hb hdis hls hstr ih =>
       intro z
       rw [ctx_popLocal_get, entryPop_ty]
@@ -119,11 +119,6 @@ theorem typing_out_ty {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       rw [extend_ty] at hbody
       rw [addLoan_ty] at hbody
       exact hbody
-  | tEndReg hsurv hb ih =>
-      intro z
-      have h := ih z
-      rw [ctx_cut_get, entryCut_ty] at h
-      exact h
   | tNew _ _ _ _ ih => intro z; exact ih z
   | tGet _ _ _ _ ih => intro z; exact ih z
   | tReplace _ _ _ ih1 ih2 => intro z; exact (ih2 z).trans (ih1 z)
@@ -202,8 +197,8 @@ theorem use_upper_le {m m' : Modality} (h : Modality.use m = some m') :
   · rw [Option.some.injEq] at h; subst h; rfl
 
 /-- **Value typings never raise an entry's permission bound.**  (Expression rules are excluded:
-    `tAbsurd` resets leftover modalities through `CtxSameShape`, so the statement is genuinely
-    value-restricted.) -/
+    `tAbsurd` resets leftover modalities without raising upper bounds, so the statement is
+    genuinely value-restricted.) -/
 theorem typing_val_upper_mono {tv : Nat} {Δ : TyEnv tv} :
     ∀ {s : TermSort} {d n : Nat} {Γ Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d},
       s = .val → Typing Δ Γ t a Γ_out →
@@ -358,9 +353,6 @@ theorem subTerm_congr : ∀ {s : TermSort} {tv d n m : Nat} (t : Term s tv d n)
         (liftSubTerm_congr hagree)
       simp only [subTerm]
       rw [hagree y hne, ih]
-  | _, _, _, _, _, .endReg _ e, j, σ, τ, h0, hagree => by
-      simp only [subTerm, hasFreeVar] at h0 ⊢
-      rw [subTerm_congr e j σ τ h0 hagree]
   | _, _, _, _, _, .refNew _ v, j, σ, τ, h0, hagree => by
       simp only [subTerm, hasFreeVar] at h0 ⊢
       rw [subTerm_congr v j σ τ h0 hagree]
@@ -425,8 +417,8 @@ The natural companion statement
 is **not** derivable on this rule set.  The induction needs the erased entry to stay erased along
 the chain of leftover contexts, i.e. the upper-bound monotonicity of `typing_val_upper_mono` at
 every step.  Every rule preserves it except `tAbsurd`, whose leftover context is only related to
-the intermediate one by `CtxSameShape` — and `CtxSameShape` fixes entry *types* and *loans* only,
-leaving every `mod` unconstrained.  Hence in `let (absurd v) e₂` the leftover context may carry
+the intermediate one by entry type equality and upper-bound monotonicity (`Upper.le`),
+leaving `lower` and `loans` unconstrained.  Hence in `let (absurd v) e₂` the leftover context may carry
 e.g. `⟨.l1, .uomega⟩` at position `j` although the input carried `⟨.l0, .u0⟩` there, and `e₂` is
 free to use that variable; `hasFreeVar j t` is then `true`.
 
@@ -599,16 +591,15 @@ theorem typing_val_mod_step {tv : Nat} {Δ : TyEnv tv} :
 
 `modStep` (S-5b) records the forward modality action of a value typing.  Transporting a *whole*
 typing along a context morphism needs a relation stable under every context operation the rules
-perform (`Ctx.extend`, `Ctx.shiftR`, `Ctx.cut`, `Ctx.popLocal`, `Ctx.addLoan`), so it must
+perform (`Ctx.extend`, `Ctx.shiftR`, `Ctx.popLocal`, `Ctx.addLoan`), so it must
 
-* leave dead entries (`upper = u0`) unconstrained — `Ctx.cut` rewrites their obligation away and
-  nothing in a derivation can observe them;
+* leave dead entries (`upper = u0`) unconstrained — nothing in a derivation can observe them;
 * otherwise demand that the source modality is literally the same, or an earlier `modStep` state
   that is still alive.
 
 `modWk` is that relation; `CtxWkMod` lifts it entrywise. -/
 
-/-- Killed-entry modality (the `Ctx.cut` action on non-surviving entries). -/
+/-- Killed-entry modality (zero permission bound, preserving lower obligation). -/
 def killMod (m : Modality) : Modality := ⟨m.lower, .u0⟩
 
 /-- Modality morphism for same-index context transport.
@@ -616,7 +607,7 @@ def killMod (m : Modality) : Modality := ⟨m.lower, .u0⟩
 `m₁` is an *earlier* state of `m`:
 * if `m` is erased (`upper = u0`) there is no constraint on `m₁`, except that a discharged (`l0`)
   leftover stays discharged — the `borrow`/`let` rules require their leftover head entry to be
-  discharged, and `Ctx.cut` only ever kills obligations;
+  discharged;
 * otherwise `m₁` is literally `m`, or an earlier live `modStep` state. -/
 def modWk (m₁ m : Modality) : Bool :=
   (!m.discharged || m₁.discharged) &&
@@ -661,16 +652,6 @@ theorem mod_wk_step {m₁ m : Modality} (h : modWk m₁ m = true) :
     | (exfalso; revert h; decide)
     | (exact Or.inl (by revert h; decide))
     | (exact Or.inr rfl))
-
-/-- Killing an entry preserves the modality morphism (`Ctx.cut`). -/
-theorem mod_wk_kill {m₁ m : Modality} (h : modWk m₁ m = true) :
-    modWk (killMod m₁) (killMod m) = true := by
-  obtain ⟨l₁, u₁⟩ := m₁
-  obtain ⟨l, u⟩ := m
-  revert h
-  cases l₁ <;> cases u₁ <;> cases l <;> cases u <;> (intro h; first
-    | (exfalso; revert h; decide)
-    | (revert h; decide))
 
 /-- `modWk` is transitive (needed for a *composable* output invariant: chained rules such as
     `tApp`/`tReplace`/`tResume` feed one transport's output into the next). -/
@@ -746,22 +727,6 @@ theorem CtxWkMod.shiftR {tv d n : Nat} {Γ₁ Γ : Ctx tv d n} (h : CtxWkMod Γ�
   · intro z; rw [ctx_shiftR_get, ctx_shiftR_get, entryShiftR, entryShiftR, h.ty z]
   · intro z; rw [ctx_shiftR_get, ctx_shiftR_get, entryShiftR, entryShiftR, h.loans z]
   · intro z; rw [ctx_shiftR_get, ctx_shiftR_get]; exact h.mod z
-
-/-- `CtxWkMod` is stable under `end-reg_k` cutting. -/
-theorem CtxWkMod.cut {tv d n : Nat} {Γ₁ Γ : Ctx tv d n} (h : CtxWkMod Γ₁ Γ) (k : Fin d) :
-    CtxWkMod (Ctx.cut k Γ₁) (Ctx.cut k Γ) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro z; rw [ctx_cut_get, ctx_cut_get, entryCut_ty, entryCut_ty, h.ty z]
-  · intro z
-    rw [ctx_cut_get, ctx_cut_get, entryCut, entryCut, h.ty z]
-    by_cases hs : (Γ.get z).ty.survivesCut k = true
-    · simp only [hs, ↓reduceIte, h.loans z]
-    · simp only [hs, Bool.false_eq_true, ↓reduceIte]
-  · intro z
-    rw [ctx_cut_get, ctx_cut_get, entryCut, entryCut, h.ty z]
-    by_cases hs : (Γ.get z).ty.survivesCut k = true
-    · simp only [hs, ↓reduceIte]; exact h.mod z
-    · simp only [hs, Bool.false_eq_true, ↓reduceIte]; exact mod_wk_kill (h.mod z)
 
 /-- `CtxWkMod` is stable under region-`0` exit (`popLocal`). -/
 theorem CtxWkMod.popLocal {tv d n : Nat} {Γ₁ Γ : Ctx tv (d+1) n} (h : CtxWkMod Γ₁ Γ) :
@@ -1028,13 +993,12 @@ theorem closureEntry_exists {tv d : Nat} {r : Reg d} {mC : Modality}
 
 The `tCase`-family obstruction documented below is resolved by carrying, next to
 `CtxWkMod Γ₂ Γ_out`, the invariant `outInv`: the transported output entry must be the image of the
-*same modality action* (untouched / `use` / `Ctx.cut` / freshly added) that produced the source
+*same modality action* (untouched / `use` / `killMod` / freshly added) that produced the source
 output entry. -/
 
 /-- Entrywise output invariant of the modality morphism: the transported output entry is the image
-    of the *same modality action* (untouched / `use` / `Ctx.cut` / freshly added) that produced the
-    source output entry.  The `Ctx.cut` disjunct is stated through `killMod` equality so that
-    `tEndReg`'s un-kill direction holds. -/
+    of the *same modality action* (untouched / `use` / `killMod` / freshly added) that produced the
+    source output entry. -/
 def outInv (m₁ mIn mOut m₂ : Modality) : Bool :=
   (m₂ == m₁ && mOut == mIn) ||
   (m₂ == killMod m₁ && mOut == killMod mIn) ||
@@ -1089,17 +1053,6 @@ theorem outInvLe_untouched {m₁ mIn : Modality} : outInvLe m₁ mIn mIn m₁ = 
   obtain ⟨l₁, u₁⟩ := m₁
   obtain ⟨lI, uI⟩ := mIn
   cases l₁ <;> cases u₁ <;> cases lI <;> cases uI <;> decide
-
-/-- `Ctx.cut` un-kill: the invariant of the `cut` pair transfers back (`tEndReg`). -/
-theorem outInvLe_unkill {m₁ mIn mOut m₂ : Modality} (h : modWk m₁ mIn = true)
-    (hi : outInvLe (killMod m₁) (killMod mIn) mOut m₂ = true) : outInvLe m₁ mIn mOut m₂ = true := by
-  obtain ⟨l₁, u₁⟩ := m₁
-  obtain ⟨lI, uI⟩ := mIn
-  obtain ⟨lO, uO⟩ := mOut
-  obtain ⟨l₂, u₂⟩ := m₂
-  revert h hi
-  cases l₁ <;> cases u₁ <;> cases lI <;> cases uI <;> cases lO <;> cases uO <;>
-    cases l₂ <;> cases u₂ <;> decide
 
 /-- Candidate search used by the `tCase`-family join of two transported branches. -/
 def joinPick (m₁ mIn mOut a b : Modality) : Modality :=
@@ -1372,16 +1325,8 @@ theorem modWk_dich {m1 mIn : Modality} (h : modWk m1 mIn = true) :
   revert h
   cases la <;> cases ua <;> cases lI <;> cases uI <;> decide
 
-/-- `P` is stable under `Ctx.cut` (so the flag survives `tEndReg`). -/
-theorem P_kill {m1 mIn : Modality} (h : P mIn m1 = true) :
-    P (killMod mIn) (killMod m1) = true := by
-  obtain ⟨la, ua⟩ := m1
-  obtain ⟨lI, uI⟩ := mIn
-  revert h
-  cases la <;> cases ua <;> cases lI <;> cases uI <;> decide
 
-
-/-! ### The eight pointwise lemmas for `invD`
+/-! ### The pointwise lemmas for `invD`
 
 Each lemma is stated for both channels at once; the `P`-channel side condition arrives as the
 hypothesis `hP : flag = false → P mIn m1` (supplied by `CtxInvD.chan` at the context level). -/
@@ -1415,18 +1360,6 @@ theorem invD_untouched {d : Bool} {m1 mIn : Modality} (hE : d = true → m1 = mI
   obtain ⟨la, ua⟩ := m1; obtain ⟨lb, ub⟩ := mIn
   revert hE hP h
   cases d <;> cases la <;> cases ua <;> cases lb <;> cases ub <;> decide
-
-set_option maxHeartbeats 4000000 in
-/-- `tEndReg` un-kill. -/
-theorem invD_unkill {d : Bool} {m1 mIn mOut m2 : Modality} (hE : d = true → m1 = mIn) (hP : d = false → P mIn m1 = true)
-    (h : modWk m1 mIn = true)
-    (hi : invD (d) (killMod m1) (killMod mIn) mOut m2 = true) :
-    invD d m1 mIn mOut m2 = true := by
-  obtain ⟨la, ua⟩ := m1; obtain ⟨lb, ub⟩ := mIn
-  obtain ⟨lc, uc⟩ := mOut; obtain ⟨ld, ud⟩ := m2
-  revert hE hE hP h hi
-  cases d <;> cases la <;> cases ua <;> cases lb <;> cases ub <;> cases lc <;> cases uc <;>
-    cases ld <;> cases ud <;> decide
 
 set_option maxHeartbeats 4000000 in
 /-- Chained rules.  The `d = true` channel is the diagonal (`m₁ = mIn`, `m₂ = mOut`); the
@@ -1486,23 +1419,6 @@ theorem invD_false_P {m1 mIn mOut m2 : Modality} (h : invD false m1 mIn mOut m2 
   revert h
   cases la <;> cases ua <;> cases l2 <;> cases u2 <;> cases l3 <;> cases u3 <;>
     cases l4 <;> cases u4 <;> decide
-
-set_option maxHeartbeats 4000000 in
-/-- `Ctx.cut` kills an entry's modalities, and `invD` survives that kill *when the two outputs die
-    in lockstep with the inputs* (`ho`, `h2`).  The hypotheses are necessary: the reachability
-    table has no `le`-step out of `⟨_, u0⟩`, so a killed input pair only ever reaches itself. -/
-theorem invD_killed {d : Bool} {m1 mIn mOut m2 : Modality}
-    (h : invD d m1 mIn mOut m2 = true) (ho : mOut = killMod mIn) (h2 : m2 = killMod m1) :
-    invD d (killMod m1) (killMod mIn) (killMod mOut) (killMod m2) = true := by
-  rw [ho, h2]
-  cases d with
-  | true =>
-    have h1 : m1 = mIn := (invD_true_eq h).1
-    rw [h1]
-    exact invD_diag (killMod mIn)
-  | false =>
-    obtain ⟨la, ua⟩ := m1; obtain ⟨l2, u2⟩ := mIn
-    cases la <;> cases ua <;> cases l2 <;> cases u2 <;> decide
 
 private theorem invD_tSub_false_all :
     mods6.all (fun m1 => mods6.all (fun mIn => mods6.all (fun mMid =>
@@ -1604,7 +1520,7 @@ been weakened by the calling rule.  The entrywise data it needs is
 `fl z` is the per-entry channel flag (`true` = diagonal, `false` = `P`-channel table).
 
 The lifts below are the context-level counterparts of the pointwise `invD_*` lemmas: they mirror
-`CtxWkMod.{refl,cons,shiftR,cut,popLocal,addLoan,tail,setMod}` one for one, and add the three
+`CtxWkMod.{refl,cons,shiftR,popLocal,addLoan,tail,setMod}` one for one, and add the three
 combinators (`comp`, `join`, `tSub_step`) that the chained rules, the `tCase` family and `tSub`
 consume.  Every witness is a closed form (`joinWit`, `if fl z then mOut else m₂`), so nothing here
 needs `Classical.choice`.
@@ -1617,12 +1533,11 @@ loans mirror:
 * `tBorrowOuter` re-runs its body in `Ctx.addLoan Γ_in x ⟨.local r, bk⟩` and returns the body's
   leftover `Γ_out`, so `(Γ_out.get x).loans = ⟨.local r, bk⟩ :: (Γ_in.get x).loans`
   (`ctx_addLoan_get_self`) — the loan list *grows* at the borrow host;
-* `tEndReg` cuts with `Ctx.cut k`, whose non-surviving branch sets `loans := []` and whose
-  surviving branch filters by `Loan.survivesCut` (`entryCut_loans_nil`) — the loan list *shrinks*.
+* `tAbsurd` relaxes `loans` when returning `bot`.
 
 What the transport needs is the *parallel* equation (source context vs. transported context, at the
 same stage), which is exactly `loans`/`loansOut` above: every rule either records the same loan on
-both sides (`addLoan`) or edits both sides identically (`cut`, `popLocal`), so the lift lemmas below
+both sides (`addLoan`) or edits both sides identically (`popLocal`), so the lift lemmas below
 keep it.  The `popLocal` arithmetic that a per-rule loans argument needs is landed as
 `loan_strengthen_shiftR` / `filterMap_strengthen_map_shiftR` below. -/
 
@@ -1784,59 +1699,6 @@ theorem CtxInvD.shiftR {tv d n : Nat} {fl : Fin n → Bool} {Γ₁ Γ_in Γ_out 
   · intro z
     rw [ctx_shiftR_get, ctx_shiftR_get, ctx_shiftR_get, ctx_shiftR_get]
     exact h.inv z
-
-set_option maxHeartbeats 4000000 in
-/-- `end-reg` cutting preserves the invariant, *provided* the source input and the source output
-    entries die together (`hs`) and a dying entry's two outputs are already dead (`hk`).  Both are
-    necessary: the `P`-channel table has no `le`-step out of `⟨_, u0⟩`, so a killed input pair only
-    ever reaches itself — exactly the extra information the `tEndReg` case must supply. -/
-theorem CtxInvD.cut {tv d n : Nat} {fl : Fin n → Bool} {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n}
-    (h : CtxInvD fl Γ₁ Γ_in Γ_out Γ₂) (k : Fin d)
-    (hs : ∀ z : Fin n, (Γ_out.get z).ty.survivesCut k = (Γ₁.get z).ty.survivesCut k)
-    (hk : ∀ z : Fin n, (Γ₁.get z).ty.survivesCut k = false →
-      (Γ_out.get z).mod = killMod ((Γ_in.get z).mod) ∧
-        (Γ₂.get z).mod = killMod ((Γ₁.get z).mod)) :
-    CtxInvD fl (Ctx.cut k Γ₁) (Ctx.cut k Γ_in) (Ctx.cut k Γ_out) (Ctx.cut k Γ₂) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro z; rw [ctx_cut_get, ctx_cut_get, entryCut_ty, entryCut_ty, h.ty z]
-  · intro z
-    rw [ctx_cut_get, ctx_cut_get, entryCut, entryCut, h.ty z]
-    by_cases hc : (Γ_in.get z).ty.survivesCut k = true
-    · simp only [hc, ↓reduceIte, h.loans z]
-    · simp only [hc, Bool.false_eq_true, ↓reduceIte]
-  · intro z; rw [ctx_cut_get, ctx_cut_get, entryCut_ty, entryCut_ty, h.tyOut z]
-  · intro z
-    rw [ctx_cut_get, ctx_cut_get, entryCut, entryCut, h.tyOut z]
-    by_cases hc : (Γ₂.get z).ty.survivesCut k = true
-    · simp only [hc, ↓reduceIte, h.loansOut z]
-    · simp only [hc, Bool.false_eq_true, ↓reduceIte]
-  · intro z
-    rw [ctx_cut_get, ctx_cut_get, entryCut, entryCut, h.ty z]
-    by_cases hc : (Γ_in.get z).ty.survivesCut k = true
-    · simp only [hc, ↓reduceIte]; exact h.wk z
-    · simp only [hc, Bool.false_eq_true, ↓reduceIte]; exact mod_wk_kill (h.wk z)
-  · intro z
-    rw [ctx_cut_get, ctx_cut_get, ctx_cut_get, ctx_cut_get, entryCut, entryCut, entryCut, entryCut,
-      h.ty z, h.tyOut z]
-    have hsAB : (Γ₂.get z).ty.survivesCut k = (Γ_in.get z).ty.survivesCut k := by
-      rw [← h.ty z, ← h.tyOut z]
-      exact hs z
-    by_cases hc : (Γ_in.get z).ty.survivesCut k = true
-    · have hc2 : (Γ₂.get z).ty.survivesCut k = true := by rw [hsAB]; exact hc
-      rw [hc, hc2]
-      simp only [↓reduceIte]
-      exact h.inv z
-    · have hfin : (Γ_in.get z).ty.survivesCut k = false := by
-        cases hb : (Γ_in.get z).ty.survivesCut k with
-        | false => rfl
-        | true => exact absurd hb hc
-      have hf1 : (Γ₁.get z).ty.survivesCut k = false := by rw [h.ty z]; exact hfin
-      have hfo : (Γ_out.get z).ty.survivesCut k = false := by rw [hs z]; exact hf1
-      have hf2 : (Γ₂.get z).ty.survivesCut k = false := by rw [hsAB]; exact hfin
-      obtain ⟨ho, h2⟩ := hk z hf1
-      rw [hfin, hf2]
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      exact invD_killed (h.inv z) ho h2
 
 /-- Region-`0` exit preserves the invariant (it leaves modalities alone, like `shiftR`). -/
 theorem CtxInvD.popLocal {tv d n : Nat} {fl : Fin n → Bool}

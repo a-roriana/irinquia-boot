@@ -16,42 +16,42 @@
 ;;; cell, except on a value that already is a reference (then it is the
 ;;; identity, so a reborrow never copies).
 (define [(elab-borrow [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([arg Int] (child p node 1)))
+  (let ((arg #:of Int (child p node 1)))
     (if (< arg 0)
       (begin
         (diag p node "borrow expects an expression")
         (coerce-to p node (c-unit p) expected))
-      (let (([v Int] (elab-expr p arg -1 tenv ret))) (let (([vty Int] (ty-solved (. p types) (p-ty (. p core) v)))) 
+      (let ((v #:of Int (elab-expr p arg -1 tenv ret))) (let ((vty #:of Int (ty-solved (. p types) (p-ty (. p core) v)))) 
         (if (and (= (ty-is-instance vty) 1) (= (ty-kind (. p types) vty) TYKIND-REF))
           (coerce-to p node v expected)
           ;; the allocation belongs to the innermost enclosing `let` frame
-          (let (([n Int] (c-refnew p v (ty-ref p vty))))
+          (let ((n #:of Int (c-refnew p v (ty-ref p vty))))
             (begin
               (p-set-d (. p core) n (reg-cur p))
               (coerce-to p node n expected)))))))))
 
 ;;; `(ref:proj r f)`: project a field through a reference.
 (define [(elab-ref-proj [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([cell-n Int] (child p node 1))
-      ([field-n Int] (child p node 2)))
+  (let ((cell-n #:of Int (child p node 1))
+      (field-n #:of Int (child p node 2)))
     (if (or (< cell-n 0) (< field-n 0))
       (begin
         (diag p node "ref:proj expects a reference and a field")
         (coerce-to p node (c-unit p) expected))
-      (let (([cell Int] (elab-expr p cell-n -1 tenv ret))) (let (([cty Int] (ty-solved (. p types) (p-ty (. p core) cell)))) 
+      (let ((cell #:of Int (elab-expr p cell-n -1 tenv ret))) (let ((cty #:of Int (ty-solved (. p types) (p-ty (. p core) cell)))) 
         (if (not (= (ty-is-instance cty) 1))
           (begin
             (diag p node (str-concat "ref:proj needs a Ref, found " (ty-show p cty)))
             (coerce-to p node (c-unit p) expected))
-          (let (([elem Int] (ty-arg (. p types) cty 0))) (let (([ety Int] (ty-solved (. p types) elem))) 
+          (let ((elem #:of Int (ty-arg (. p types) cty 0))) (let ((ety #:of Int (ty-solved (. p types) elem))) 
             (if (not (= (ty-is-instance ety) 1))
               (begin (diag p node "ref:proj needs a Ref of a product") (coerce-to p node (c-unit p) expected))
-              (let (([ct Int] (ctor-at p (ty-head (. p types) ety) 0))) (let (([k Int] (field-find p ct (name-of p field-n)))) 
+              (let ((ct #:of Int (ctor-at p (ty-head (. p types) ety) 0))) (let ((k #:of Int (field-find p ct (name-of p field-n)))) 
                 (if (< k 0)
                   (begin (diag p field-n "unknown field") (coerce-to p node (c-unit p) expected))
-                  (let (([fd Int] (ctor-field p ct k)))
-                    (let (([u Int] (field-access-gate p field-n ety fd)))
-                      (let (([fty Int] (field-ty p fd ety)))
+                  (let ((fd #:of Int (ctor-field p ct k)))
+                    (let ((u #:of Int (field-access-gate p field-n ety fd)))
+                      (let ((fty #:of Int (field-ty p fd ety)))
                         (coerce-to p node
                           (c-field p (c-refget p cell ety) k fty)
                           expected))))))))))))))))
@@ -61,27 +61,27 @@
 ;;; region and the region it is performed in, which is what `pass-borrow-cut`
 ;;; turns into the "no use of a cut reference" check.
 (define [(elab-endreg [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([r-n Int] (child p node 1))
-      ([body-first Int] (child p node 2)))
+  (let ((r-n #:of Int (child p node 1))
+      (body-first #:of Int (child p node 2)))
     (if (< body-first 0)
       (begin
         (diag p node "end-reg expects a region and a body")
         (coerce-to p node (c-unit p) expected))
-      (let (([r Int] (elab-region p r-n))
-          ([at Int] (reg-cur p)))
-        (let (([body Int] (elab-body p body-first expected tenv ret)))
+      (let ((r #:of Int (elab-region p r-n))
+          (at #:of Int (reg-cur p)))
+        (let ((body #:of Int (elab-body p body-first expected tenv ret)))
           (coerce-to p node (c-endreg p r body at) expected))))))
 
 ;;; `(drop/auto val)`: mark the value for cleanup at scope exit.  The marker is
 ;;; rewritten by `pass-drop-insert`, which inserts a `std:Drop` transfer for an
 ;;; l1 value and folds an l0 value to `Unit`.
 (define [(elab-dropauto [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([arg Int] (child p node 1)))
+  (let ((arg #:of Int (child p node 1)))
     (if (< arg 0)
       (begin
         (diag p node "drop/auto expects a value")
         (coerce-to p node (c-unit p) expected))
-      (let (([v Int] (elab-expr p arg -1 tenv ret)))
+      (let ((v #:of Int (elab-expr p arg -1 tenv ret)))
         (coerce-to p node
           (elab-drop-marker p v (value-mod p v) (p-ty (. p core) v) node)
           expected)))))
@@ -119,8 +119,8 @@
 ;;; Close every capability entry pushed after `base` (they stay in the vector,
 ;;; exactly like `v-scopes` and `p-flat`).
 (define [(row-trunc [p Prog] [base Int]) Int]
-  (let (([v (Vec Int)] (. p p-row)))
-    (let loop (([i Int] base))
+  (let ((v #:of (Vec Int) (. p p-row)))
+    (let loop ((i #:of Int base))
       (if (>= i (- (vec-len v) 3))
         0
         (begin (vec-set! v i -2) (loop (+ i 4)))))))
@@ -131,9 +131,9 @@
 ;;; Structural equality of two solved types; an unsolved metavariable matches
 ;;; anything (a `#:row` entry whose parameter the instance left open).
 (define [(ty-match? [p Prog] [a Int] [b Int]) Int]
-  (let (([tt Types] (. p types)))
-    (let (([x Int] (ty-solved tt a))
-        ([y Int] (ty-solved tt b)))
+  (let ((tt #:of Types (. p types)))
+    (let ((x #:of Int (ty-solved tt a))
+        (y #:of Int (ty-solved tt b)))
     (cond
       ((or (= (ty-is-mvar x) 1) (= (ty-is-mvar y) 1)) 1)
       ((= x y) 1)
@@ -144,7 +144,7 @@
       (else (ty-match-args p x y 0))))))
 
 (define [(ty-match-args [p Prog] [x Int] [y Int] [k Int]) Int]
-  (let (([tt Types] (. p types)))
+  (let ((tt #:of Types (. p types)))
     (if (>= k (ty-arity tt x))
       1
       (if (= (ty-match? p (ty-arg tt x k) (ty-arg tt y k)) 1)
@@ -154,8 +154,8 @@
 ;;; Is `(sig, ty)` offered by the row (a requirement entry counts: the caller
 ;;; declared that it will be supplied)?
 (define [(row-has? [p Prog] [sig Int] [ty Int]) Int]
-  (let (([v (Vec Int)] (. p p-row)))
-    (let loop (([i Int] (- (vec-len v) 4)))
+  (let ((v #:of (Vec Int) (. p p-row)))
+    (let loop ((i #:of Int (- (vec-len v) 4)))
       (if (< i 0)
         0
         (if (and (= (vec-at v i) sig) (= (ty-match? p (vec-at v (+ i 1)) ty) 1))
@@ -165,8 +165,8 @@
 ;;; The implementation entry of `(sig, ty)`, `-1` when the row has none (a
 ;;; requirement without an instance, or no entry at all).
 (define [(cap-find [p Prog] [sig Int] [ty Int]) Int]
-  (let (([v (Vec Int)] (. p p-row)))
-    (let loop (([i Int] (- (vec-len v) 4)))
+  (let ((v #:of (Vec Int) (. p p-row)))
+    (let loop ((i #:of Int (- (vec-len v) 4)))
       (if (< i 0)
         -1
         (if (and (= (vec-at v i) sig)
@@ -177,20 +177,20 @@
 
 ;;; --- passive method implementations ----------------------------------------
 
-;;; The `(m [p T] ...)` header of a method clause, written either bare or inside
-;;; the unified `[(m [p T] ...) Ret]` brackets.
+;;; The `(m [p T] ...)` header of a method clause, written either bare or with
+;;; the return type inline in `[(m [p T] ...) Ret]` (either delimiter pair).
 (define [(method-header-node [p Prog] [clause Int]) Int]
-  (let (([target Int] (child p clause 1)))
-    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+  (let ((target #:of Int (child p clause 1)))
+    (if (= (inline-header? p target) 1)
       (head-of p target)
       target)))
 
 ;;; The return-type node of a method clause, or `-1` when omitted.
 (define [(method-ret-node [p Prog] [clause Int]) Int]
-  (let (([target Int] (child p clause 1)))
-    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+  (let ((target #:of Int (child p clause 1)))
+    (if (= (inline-header? p target) 1)
       (child p target 1)
-      (let (([cand Int] (child p clause 2)))
+      (let ((cand #:of Int (child p clause 2)))
         (if (and (>= cand 0)
                  (>= (next-of p cand) 0)
                  (= (type-node? p cand) 1))
@@ -199,33 +199,34 @@
 
 ;;; The first body form of a method clause.
 (define [(method-body-node [p Prog] [clause Int]) Int]
-  (let (([target Int] (child p clause 1)))
-    (if (and (>= target 0) (= (kind-of p target) KIND-BRACKET))
+  (let ((target #:of Int (child p clause 1)))
+    (if (= (inline-header? p target) 1)
       (next-of p target)
-      (let (([ret Int] (method-ret-node p clause)))
+      (let ((ret #:of Int (method-ret-node p clause)))
         (if (< ret 0) (child p clause 2) (next-of p ret))))))
 
 ;;; The dispatch type of a passive-method clause: the declared type of its first
 ;;; parameter, i.e. the `Sig`'s first `Type*` argument.
 (define [(method-clause-key [p Prog] [clause Int]) Int]
-  (let (([sig-n Int] (method-header-node p clause)))
+  (let ((sig-n #:of Int (method-header-node p clause)))
     (if (< sig-n 0)
       -1
-      (let (([ps Int] (next-of p (head-of p sig-n))))
+      (let ((ps #:of Int (next-of p (head-of p sig-n))))
         (if (< ps 0)
           -1
-          (let (([tyn Int] (decl-ty-node p ps)))
+          (let ((tyn #:of Int (decl-ty-node p ps)))
             (if (< tyn 0) -1 (elab-type p tyn (tenv-new)))))))))
 
-;;; The declared type node of one `[name Type]` / `[Type]` bracket.
+;;; The declared type node of one `[name Type]` / `[Type]` parameter (either
+;;; delimiter pair).
 (define [(decl-ty-node [p Prog] [q Int]) Int]
-  (if (not (= (kind-of p q) KIND-BRACKET))
+  (if (= (is-list? p q) 0)
     -1
     (if (>= (child-count p q) 2) (child p q 1) (child p q 0))))
 
 (define [(mimpl-find [p Prog] [clause Int]) Int]
-  (let (([v (Vec Int)] (. p p-mimpl)))
-    (let loop (([i Int] (- (vec-len v) 2)))
+  (let ((v #:of (Vec Int) (. p p-mimpl)))
+    (let loop ((i #:of Int (- (vec-len v) 2)))
       (if (< i 0)
         -1
         (if (= (vec-at v i) clause) (vec-at v (+ i 1)) (loop (- i 2)))))))
@@ -234,15 +235,15 @@
 ;;; clause's own name would collide between `(Ord Int)` and `(Ord String)`, so
 ;;; the function is materialised under an internal name.
 (define [(method-define [p Prog] [clause Int]) Int]
-  (let (([a Arena] (. p arena))
-      ([target Int] (child p clause 1))
-      ([hdr Int] (method-header-node p clause))
-      ([ret Int] (method-ret-node p clause))
-      ([body Int] (method-body-node p clause)))
-    (let (([name-n Int] (add-node a 0
+  (let ((a #:of Arena (. p arena))
+      (target #:of Int (child p clause 1))
+      (hdr #:of Int (method-header-node p clause))
+      (ret #:of Int (method-ret-node p clause))
+      (body #:of Int (method-body-node p clause)))
+    (let ((name-n #:of Int (add-node a 0
                          (str-concat "$m" (int->str clause)) 0))
-        ([hdr2 Int] (add-node a KIND-LIST "" 0))
-        ([form Int] (add-node a KIND-LIST "" 0)))
+        (hdr2 #:of Int (add-node a KIND-LIST "" 0))
+        (form #:of Int (add-node a KIND-LIST "" 0)))
       (begin
         (set-node-head a hdr2 name-n)
         ;; The parameters are already one chain: `(head-of hdr)` is the clause's
@@ -257,7 +258,7 @@
         ;; one the body follows the bracket, so it is appended separately.
         (if (>= ret 0) (append-child a form ret) 0)
         (if (and (>= body 0)
-                 (or (= (kind-of p target) KIND-BRACKET) (< ret 0)))
+                 (or (= (inline-header? p target) 1) (< ret 0)))
           (append-child a form body)
           0)
         form))))
@@ -266,13 +267,13 @@
 ;;; (monomorphic) template.  The body belongs to the algebra's unit, exactly
 ;;; like a handler body, so its private helpers stay reachable.
 (define [(method-impl [p Prog] [al Int] [clause Int]) Int]
-  (let (([done Int] (mimpl-find p clause)))
+  (let ((done #:of Int (mimpl-find p clause)))
     (if (>= done 0)
       done
-      (let (([saved Int] (cur-unit p)))
+      (let ((saved #:of Int (cur-unit p)))
         (begin
           (if (>= al 0) (cur-unit-set p (vec-at (. (. p globals) al-units) al)) 0)
-          (let (([tmpl Int] (register-define p (method-define p clause))))
+          (let ((tmpl #:of Int (register-define p (method-define p clause))))
             (begin
               (cur-unit-set p saved)
               (vec-push! (. p p-mimpl) clause)
@@ -282,21 +283,21 @@
 
 ;;; A passive method call: `(m args...)` where `m` is a `define-sig` method.
 (define [(elab-method-call [p Prog] [node Int] [md Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([k Int] (manual-proof-note-md p node md)))
-    (let (([v Int] (elab-method-call-do p node md expected tenv ret)))
+  (let ((k #:of Int (manual-proof-note-md p node md)))
+    (let ((v #:of Int (elab-method-call-do p node md expected tenv ret)))
       (begin (manual-proof-set-core p k v) v))))
 
 (define [(elab-method-call-do [p Prog] [node Int] [md Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([sg Int] (vec-at (. g md-sigs) md))
-        ([mform Int] (vec-at (. g md-params) md))
-        ([genv (Vec Int)] (tenv-new)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((sg #:of Int (vec-at (. g md-sigs) md))
+        (mform #:of Int (vec-at (. g md-params) md))
+        (genv #:of (Vec Int) (tenv-new)))
       (begin
         (sig-env-fresh p sg genv)
-        (let (([rty Int] (elab-type p (vec-at (. g md-ret) md) genv))
-            ([pty0 Int] (elab-type p (decl-ty-node p
+        (let ((rty #:of Int (elab-type p (vec-at (. g md-ret) md) genv))
+            (pty0 #:of Int (elab-type p (decl-ty-node p
                                    (next-of p (head-of p mform))) genv))
-            ([vals (Vec Int)] (vec-new)))
+            (vals #:of (Vec Int) (vec-new)))
           (begin
             (check-arity p node (- (child-count p mform) 1)
               (count-args p (next-of p (head-of p node))))
@@ -309,19 +310,19 @@
 (define [(elab-method-args [p Prog] [node Int] [ps Int] [args Int] [vals (Vec Int)] [genv (Vec Int)] [tenv (Vec Int)] [ret Int]) Int]
   (if (< ps 0)
     0
-    (let (([want Int] (elab-type p (decl-ty-node p ps) genv)))
+    (let ((want #:of Int (elab-type p (decl-ty-node p ps) genv)))
       (if (< args 0)
         0
-        (let (([v Int] (elab-expr p args want tenv ret)))
+        (let ((v #:of Int (elab-expr p args want tenv ret)))
           (begin
             (vec-push! vals (coerce p args v (p-ty (. p core) v) want))
             (elab-method-args p node (next-of p ps) (next-of p args) vals genv tenv ret)))))))
 
 ;;; Resolve `(Sig, T)` and call the monomorphic implementation directly.
 (define [(elab-method-dispatch [p Prog] [node Int] [sg Int] [pty0 Int] [rty Int] [vals (Vec Int)] [expected Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([t0 Int] (ty-solved (. p types) pty0)))
-    (let (([cap Int] (cap-find p sg t0)))
+  (let ((g #:of Globals (. p globals))
+      (t0 #:of Int (ty-solved (. p types) pty0)))
+    (let ((cap #:of Int (cap-find p sg t0)))
     (cond
       ((= (row-has? p sg t0) 0)
         (begin
@@ -345,12 +346,12 @@
 
 ;;; Call the materialised implementation of one method instance.
 (define [(elab-method-apply [p Prog] [node Int] [tmpl Int] [rty Int] [vals (Vec Int)] [expected Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([tt Types] (. p types))
-      ([inst Int] (if (< tmpl 0) -1 (inst-find p tmpl (vec-new)))))
+  (let ((g #:of Globals (. p globals))
+      (tt #:of Types (. p types))
+      (inst #:of Int (if (< tmpl 0) -1 (inst-find p tmpl (vec-new)))))
     (if (< inst 0)
       (begin (diag p node "method implementation is missing") (coerce-to p node (c-unit p) expected))
-      (let (([fty Int] (vec-at (. g gl-fty) inst)))
+      (let ((fty #:of Int (vec-at (. g gl-fty) inst)))
         (if (< fty 0)
           (begin (diag p node "method implementation is missing") (coerce-to p node (c-unit p) expected))
           (coerce-to p node
@@ -360,10 +361,10 @@
 
 ;;; A readable name for a type in a diagnostic (`Int`, `IntBox`, `List`, ...).
 (define [(ty-label [p Prog] [ty Int]) String]
-  (let (([tt Types] (. p types))
-      ([g Globals] (. p globals))
-      ([a Arena] (. p arena)))
-    (let (([t Int] (ty-solved tt ty)))
+  (let ((tt #:of Types (. p types))
+      (g #:of Globals (. p globals))
+      (a #:of Arena (. p arena)))
+    (let ((t #:of Int (ty-solved tt ty)))
     (cond
       ((= t TY-UNIT) "Unit")
       ((= t TY-BOOL) "Bool")
@@ -394,17 +395,39 @@
     (vec-push! (. p p-drop-facts) (ty-label-node p ty))
     0))
 
-;;; The `std:Drop` implementation template of `ty`: `-1` when the type has no
-;;; instance (recorded as a fact), `-2` when the type is not yet concrete (the
+;;; The signature declared `(define-sig #:lang drop ...)`: 1 when `name-n`'s
+;;; `#:lang` keyword carries the `drop` value.
+(define [(sig-lang-drop [p Prog] [first Int] [name-n Int]) Int]
+  (let ((kw #:of Int (flag-value p first name-n "#:lang")))
+    (if (and (>= kw 0) (str= (name-of p kw) "drop")) 1 0)))
+
+;;; The `#:lang drop` signature — the language's destructor hook — or -1 when
+;;; no module declared one.  The compiler never learns its *name*.
+(define [(sig-drop-find [p Prog]) Int]
+  (let ((g #:of Globals (. p globals)))
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len (. g sg-names)))
+        -1
+        (if (= (vec-at (. g sg-lang) i) 1) i (loop (+ i 1)))))))
+
+;;; Its source name for diagnostics, or a placeholder when none is declared.
+(define [(sig-drop-name [p Prog]) String]
+  (let ((sg #:of Int (sig-drop-find p)))
+    (if (< sg 0)
+      "#:lang drop"
+      (node-text (. p arena) (vec-at (. (. p globals) sg-names) sg)))))
+
+;;; The drop-signature implementation template of `ty`: `-1` when the type has
+;;; no instance (recorded as a fact), `-2` when the type is not yet concrete (the
 ;;; lookup is deferred to a later `drop/auto` of the same value).
 (define [(drop-impl [p Prog] [ty Int] [at Int]) Int]
-  (let (([sg Int] (sig-find-flat p "std:Drop"))
-      ([t Int] (ty-solved (. p types) ty)))
+  (let ((sg #:of Int (sig-drop-find p))
+      (t #:of Int (ty-solved (. p types) ty)))
     (if (= (ty-is-mvar t) 1)
       -2
       (if (< sg 0)
         (begin (drop-fact p at ty) -1)
-        (let (([cap Int] (cap-find p sg t)))
+        (let ((cap #:of Int (cap-find p sg t)))
           (if (< cap 0)
             (begin (drop-fact p at ty) -1)
             (method-impl p (row-al p cap) (row-clause p cap))))))))
@@ -421,7 +444,7 @@
 (define [(row-push-form [p Prog] [row Int] [tenv (Vec Int)]) Int]
   (if (< row 0)
     0
-    (let loop (([it Int] (if (= (kind-of p row) KIND-LIST) (head-of p row) -1)))
+    (let loop ((it #:of Int (if (= (is-list? p row) 1) (head-of p row) -1)))
       (if (< it 0)
         0
         (begin
@@ -429,22 +452,22 @@
           (loop (next-of p it)))))))
 
 (define [(row-push-item [p Prog] [it Int] [tenv (Vec Int)]) Int]
-  (if (not (= (kind-of p it) KIND-LIST))
+  (if (= (is-list? p it) 0)
     0
-    (let (([h Int] (head-of p it)))
+    (let ((h #:of Int (head-of p it)))
       (if (or (< h 0) (not (= (kind-of p h) KIND-SYM)) (= (is-kw (name-of p h)) 1))
         0
-        (let (([sg Int] (sig-find p (name-of p h))))
+        (let ((sg #:of Int (sig-find p (name-of p h))))
           (if (< sg 0)
             0
-            (let (([t0 Int] (if (< (next-of p h) 0) -1 (elab-type p (next-of p h) tenv))))
+            (let ((t0 #:of Int (if (< (next-of p h) 0) -1 (elab-type p (next-of p h) tenv))))
               (row-add p sg t0 -1 -1))))))))
 
 ;;; Bind every `#:forall` parameter of `sg` to a fresh metavariable in `env`.
 (define [(sig-env-fresh [p Prog] [sg Int] [env (Vec Int)]) Int]
-  (let (([g Globals] (. p globals))
-      ([c Core] (. p core)))
-    (let loop (([sp Int] (vec-at (. g sg-tpnames) sg)))
+  (let ((g #:of Globals (. p globals))
+      (c #:of Core (. p core)))
+    (let loop ((sp #:of Int (vec-at (. g sg-tpnames) sg)))
       (if (< sp 0)
         0
         (begin
@@ -455,22 +478,22 @@
 ;;; `[(m [p T] ...) Ret]` / `(m [p T] ...) Ret` — a `#:effect` clause has the
 ;;; `#:effect` marker in the head position of its operation form instead.
 (define [(is-method-clause [p Prog] [clause Int]) Int]
-  (if (or (< clause 0) (not (= (kind-of p clause) KIND-LIST)))
+  (if (or (< clause 0) (= (is-list? p clause) 0))
     0
-    (let (([h Int] (head-of p clause)))
+    (let ((h #:of Int (head-of p clause)))
       (if (or (< h 0) (not (= (kind-of p h) KIND-SYM)) (not (str= (name-of p h) "define")))
         0
-        (let (([sig-n Int] (method-header-node p clause)))
-          (if (or (< sig-n 0) (not (= (kind-of p sig-n) KIND-LIST)))
+        (let ((sig-n #:of Int (method-header-node p clause)))
+          (if (or (< sig-n 0) (= (is-list? p sig-n) 0))
             0
-            (let (([opn Int] (head-of p sig-n)))
+            (let ((opn #:of Int (head-of p sig-n)))
               (if (and (>= opn 0) (not (str= (name-of p opn) "#:effect"))) 1 0))))))))
 
 ;;; Register the passive methods of `define-alg (Sig Ty*)` in the root dictionary.
 (define [(alg-dict-add [p Prog] [sg Int] [al Int]) Int]
-  (let (([c Core] (. p core))
-      ([g Globals] (. p globals)))
-    (let loop (([sp Int] (vec-at (. g al-hands) al)))
+  (let ((c #:of Core (. p core))
+      (g #:of Globals (. p globals)))
+    (let loop ((sp #:of Int (vec-at (. g al-hands) al)))
       (if (< sp 0)
         0
         (begin
@@ -487,23 +510,23 @@
 ;;; top-level function and replaces it with a `{ fn, capture... }` closure, so
 ;;; `elab` never has to know how a closure is represented.
 (define [(elab-lambda [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([tt Types] (. p types)))
-    (let (([params-n Int] (skip-lambda-flags p (child p node 1))))
+  (let ((tt #:of Types (. p types)))
+    (let ((params-n #:of Int (skip-lambda-flags p (child p node 1))))
       (if (or (< params-n 0)
-              (not (= (kind-of p params-n) KIND-LIST))
+              (= (is-list? p params-n) 0)
               (< (next-of p params-n) 0))
         (begin
           (diag p node "lambda expects a parameter list and a body")
           (coerce-to p node (c-unit p) expected))
-        (let (([pv (Vec Int)] (vec-new))
-            ([pt (Vec Int)] (vec-new))
-            ([kv (Vec Int)] (vec-new)))
+        (let ((pv #:of (Vec Int) (vec-new))
+            (pt #:of (Vec Int) (vec-new))
+            (kv #:of (Vec Int) (vec-new)))
           (begin
             (vec-push! kv -1)
             (vec-push! kv 0)
             (param-scan p (node-head (. p arena) params-n) pv pt kv tenv)
-            (let (([wf Int] (if (< expected 0) -1 (ty-solved tt expected)))
-                ([isfn Int] (if (and (>= expected 0)
+            (let ((wf #:of Int (if (< expected 0) -1 (ty-solved tt expected)))
+                (isfn #:of Int (if (and (>= expected 0)
                                      (= (ty-is-instance (ty-solved tt expected)) 1)
                                      (= (ty-kind tt (ty-solved tt expected)) TYKIND-FN))
                               1 0)))
@@ -511,22 +534,22 @@
                 ;; an annotated `(fn A B)` fixes both the parameter and the
                 ;; return types of the literal
                 (if (= isfn 1) (elab-lambda-unify p node wf pt) 0)
-                (let (([rty Int] (if (= isfn 1)
+                (let ((rty #:of Int (if (= isfn 1)
                                    (ty-arg tt wf (- (ty-arity tt wf) 1))
                                    (ty-mvar-fresh p)))
                     ;; the body's lexical region: an unmarked closure stays
                     ;; inside it (`pass-region-wf`)
-                    ([lreg Int] (reg-new p (reg-cur p))))
+                    (lreg #:of Int (reg-new p (reg-cur p))))
                   (begin
                     (scope-push p)
                     (reg-push p lreg)
                     (bind-vars p pv)
-                    (let (([body Int] (elab-body p (next-of p params-n) rty tenv ret)))
+                    (let ((body #:of Int (elab-body p (next-of p params-n) rty tenv ret)))
                       (begin
                         (scope-pop p)
                         (reg-pop p)
-                        (let (([lamty Int] (if (= isfn 1) wf (ty-fn p pt rty))))
-                          (let (([lam Int] (c-lam p (param-spine p pv) body lamty)))
+                        (let ((lamty #:of Int (if (= isfn 1) wf (ty-fn p pt rty))))
+                          (let ((lam #:of Int (c-lam p (param-spine p pv) body lamty)))
                           (begin
                             (p-set-c (. p core) lam
                               (lambda-escape? p (child p node 1)))
@@ -534,8 +557,8 @@
                             (coerce-to p node lam expected))))))))))))))))
 
 (define [(elab-lambda-unify [p Prog] [node Int] [wf Int] [pt (Vec Int)]) Int]
-  (let (([tt Types] (. p types))) (let (([n Int] (- (ty-arity tt wf) 1))) 
-    (let loop (([k Int] 0))
+  (let ((tt #:of Types (. p types))) (let ((n #:of Int (- (ty-arity tt wf) 1))) 
+    (let loop ((k #:of Int 0))
       (if (>= k n)
         0
         (begin
@@ -543,9 +566,9 @@
           (loop (+ k 1))))))))
 
 (define [(param-spine [p Prog] [pv (Vec Int)]) Int]
-  (let (([out (Vec Int)] (vec-new)))
+  (let ((out #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([k Int] 0))
+      (let loop ((k #:of Int 0))
         (if (>= k (vec-len pv))
           0
           (begin (vec-push! out (c-param p (vec-at pv k))) (loop (+ k 1)))))

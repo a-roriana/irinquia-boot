@@ -36,7 +36,7 @@
 
 (define #:pub [(intvec-get [v IntVec] [i Int]) (Option Int)]
   (if (intvec-in-bounds? v i)
-      (let (([x Int] (vec-at (intvec-items v) i)))
+      (let ((x #:of Int (vec-at (intvec-items v) i)))
         (Some x))
       (None)))
 
@@ -51,8 +51,8 @@
 ;;; value, and let the algebra's `commit` edge store it back into the vector.
 (define #:pub [(intvec-lease-set! [v IntVec] [i Int] [x Int]) Bool]
   (if (intvec-in-bounds? v i)
-      (let (([cur Int] (vec-at (intvec-items v) i)))
-        (let (([staged (Ref (global-reg) aff Int)] (.&! cur)))
+      (let ((cur #:of Int (vec-at (intvec-items v) i)))
+        (let ((staged #:of (Ref (global-reg) aff Int) (.&! cur)))
           (let (((lease r) (alg (std:ref:TransitPlace Int)
                              (node init
                                ((mk-lease #:cont k) (continue k staged))

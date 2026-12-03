@@ -19,6 +19,7 @@ import Proofs.Protocol
 import Proofs.Metatheory
 import Proofs.TypingMeta
 import Proofs.TypingMorph
+import Proofs.TypingSubst
 import Proofs.CellsMono
 import Proofs.LevelUsage
 import Proofs.LinAccounting
@@ -193,7 +194,8 @@ theorem typing_subst {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     (hsafe : ∀ z : Fin n, hasFreeVar z v = true →
       (Γ_in.get z).ty.wfAt .topReg = true ∧ (Γ_in.get z).loans = [] ∧
       notBorrowedTerm z.succ t = true) :
-    Typing Δ Γ_in (subTerm0 v t) b Γ_out := sorry -- TODO(pi)
+    Typing Δ Γ_in (subTerm0 v t) b Γ_out :=
+  Proofs.typing_subst hv ht hdis hlower hupper hzero hnb0 hsafe
 
 /-! ## Layer 1 — dynamic CEK machine safety -/
 

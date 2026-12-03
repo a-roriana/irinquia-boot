@@ -1,0 +1,150 @@
+;;; std/elab/sugar.irq — the generic surface sugars.
+;;;
+;;; Pure S-expression rewrites over the text the `Elab` hook hands them; every
+;;; rule returns its input unchanged when the form is not one it owns, so the
+;;; driver keeps descending and the core elaborator still sees (and diagnoses)
+;;; anything malformed.
+;;;
+;;;   (when t b ...)      ~~> (if t (begin b ...) (Unit))
+;;;   (unless t b ...)    ~~> (if t (Unit) (begin b ...))
+;;;   (cond (t b) ... (else b'))  ~~> nested `if`
+;;;   (and a b c)         ~~> (if a (if b c #f) #f)
+;;;   (or  a b c)         ~~> (if a #t (if b #t c))
+;;;   (-> v (f x) g)      ~~> (g (f v x))
+;;;   (doto v (f x))      ~~> (let ((__doto v)) (f __doto x) __doto)
+;;;
+;;; This unit is written in *core* Irinquia only (no `and`/`or`/`cond`/`when`),
+;;; so a bare `selfhost` could still compile it — the rules are opt-in because
+;;; the entry point installs them, not because the code is unreachable.
+
+(module std:elab:sugar)
+
+(import std:elab:base)
+
+;;; --- the claim table -------------------------------------------------------
+
+(define #:pub [(elab-sugar-claim [head String]) Bool]
+  (if (str= head "when") #t
+    (if (str= head "unless") #t
+      (if (str= head "cond") #t
+        (if (str= head "and") #t
+          (if (str= head "or") #t
+            (if (str= head "->") #t
+              (if (str= head "doto") #t #f))))))))
+
+;;; --- shared helpers --------------------------------------------------------
+
+;;; One thread step: a list step takes `v` as its first argument, a bare symbol
+;;; step becomes `(step v)`.
+(define [(sx-step [step String] [v String]) String]
+  (let ((n #:of Int (str-len step)))
+    (if (= n 0)
+      step
+      (if (sx-open? (str-at step 0))
+        (let ((p #:of (Vec String) (sx-parts step)))
+          (if (= (vec-len p) 0) step (sx-form (sx-into p v))))
+        (sx-call step (sx1 v))))))
+
+;;; --- the rules --------------------------------------------------------------
+
+(define [(sx-when [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (if (< (vec-len a) 1)
+      form
+      (sx-call "if" (sx3 (vec-at a 0) (sx-body a 1) "(Unit)")))))
+
+(define [(sx-unless [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (if (< (vec-len a) 1)
+      form
+      (sx-call "if" (sx3 (vec-at a 0) "(Unit)" (sx-body a 1))))))
+
+;;; `(cond clause ...)` — clauses are folded right-to-left, so the `else`
+;;; clause must be the last one (anything else is left alone for the core to
+;;; reject, exactly as Stage 0 does).
+(define [(sx-cond [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (let ((n #:of Int (vec-len a)))
+      (if (= n 0)
+        form
+        (let ((li #:of Int (- n 1)))
+          (let ((lp #:of (Vec String) (sx-parts (vec-at a li))))
+            (if (= (vec-len lp) 0)
+              form
+              ;; A final clause without `else` keeps *its own test* and falls
+              ;; through to `(Unit)` — dropping the test would silently change
+              ;; what a `cond` evaluates.
+              (let ((last #:of String (if (str= (vec-at lp 0) "else")
+                        (sx-body lp 1)
+                        (sx-call "if"
+                          (sx3 (vec-at lp 0) (sx-body lp 1) "(Unit)")))))
+                (let loop ((i #:of Int (- li 1))
+                          (acc #:of String last))
+                  (if (< i 0)
+                    acc
+                    (let ((cp #:of (Vec String) (sx-parts (vec-at a i))))
+                      (if (= (vec-len cp) 0)
+                        form
+                        (loop (- i 1)
+                          (sx-call "if"
+                            (sx3 (vec-at cp 0) (sx-body cp 1) acc)))))))))))))))
+
+;;; `(and ...)` / `(or ...)`: the operands are folded right-to-left into a
+;;; single nested `if`, so the rewrite is one round and one re-parse.
+(define [(sx-andor [form String] [is-and Int]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (let ((n #:of Int (vec-len a)))
+      (if (= n 0)
+        (if (= is-and 1) "#t" "#f")
+        (if (= n 1)
+          (vec-at a 0)
+          (let loop ((i #:of Int (- n 2))
+                    (acc #:of String (vec-at a (- n 1))))
+            (if (< i 0)
+              acc
+              (loop (- i 1)
+                (if (= is-and 1)
+                  (sx-call "if" (sx3 (vec-at a i) acc "#f"))
+                  (sx-call "if" (sx3 (vec-at a i) "#t" acc)))))))))))
+
+(define [(sx-arrow [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (let ((n #:of Int (vec-len a)))
+      (if (< n 2)
+        form
+        (let loop ((i #:of Int 1) (cur #:of String (vec-at a 0)))
+          (if (>= i n)
+            cur
+            (loop (+ i 1) (sx-step (vec-at a i) cur))))))))
+
+;;; The `doto` temporary is deliberately spelled `__doto`: the rules are pure
+;;; text rewrites with no fresh-name supply, and a nested `doto` shadows it
+;;; exactly like a nested `let` binding would.
+(define [(sx-doto [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (let ((n #:of Int (vec-len a)))
+      (if (< n 2)
+        form
+        (let ((args #:of (Vec String) (vec-new)))
+          (begin
+            (vec-push! args (sx-list (sx1 (sx-call "__doto" (sx1 (vec-at a 0))))))
+            (let loop ((i #:of Int 1))
+              (if (>= i n)
+                0
+                (begin
+                  (vec-push! args (sx-step (vec-at a i) "__doto"))
+                  (loop (+ i 1)))))
+            (vec-push! args "__doto")
+            (sx-call "let" args)))))))
+
+;;; --- the entry points the `Elab` algebra dispatches to ---------------------
+
+(define #:pub [(elab-sugar-rewrite [head String] [form String]) String]
+  (if (str= head "when") (sx-when form)
+    (if (str= head "unless") (sx-unless form)
+      (if (str= head "cond") (sx-cond form)
+        (if (str= head "and") (sx-andor form 1)
+          (if (str= head "or") (sx-andor form 0)
+            (if (str= head "->") (sx-arrow form)
+              (if (str= head "doto") (sx-doto form)
+                form))))))))

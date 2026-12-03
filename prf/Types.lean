@@ -221,26 +221,6 @@ def strengthen {tv d : Nat} : Ty tv (d + 1) → Option (Ty tv d)
   | .contP r m g q => do return .contP (← r.strengthen) m g q
   | .contD r m g q b => do return .contD (← r.strengthen) m g q (← b.strengthen)
 
-/-- Computable predicate: every local region in `A` strictly exceeds `k` (`WfAt(k + 1, A)`). -/
-def survivesCut {tv d : Nat} (k : Fin d) : Ty tv d → Bool
-  | .var _              => true
-  | .unit               => true
-  | .bot                => true
-  | .prod a b           => a.survivesCut k && b.survivesCut k
-  | .sum a b            => a.survivesCut k && b.survivesCut k
-  | .mu body            => body.survivesCut k
-  | .forallTy _ body    => body.survivesCut k
-  | .forallMod _ _ a    => a.survivesCut k
-  | .forallSig _ a      => a.survivesCut k
-  | .arrow r _ a b      => r.survivesCut k && a.survivesCut k && b.survivesCut k
-  | .forallReg r _ b a  => r.survivesCut k && b.survivesCut k && a.survivesCut k
-  | .algPass r _ _ _    => r.survivesCut k
-  | .algAct r _ _ b _   => r.survivesCut k && b.survivesCut k
-  | .dyn _ b            => b.survivesCut k
-  | .ref r _ a          => r.survivesCut k && a.survivesCut k
-  | .contP r _ _ _      => r.survivesCut k
-  | .contD r _ _ _ b    => r.survivesCut k && b.survivesCut k
-
 /-- Computable `WfAt(bound, A)`: every region in `A` is `≥_F bound`. -/
 def wfAt {tv d : Nat} (bound : Reg d) : Ty tv d → Bool
   | .var _              => true

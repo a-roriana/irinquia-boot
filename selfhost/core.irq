@@ -56,10 +56,10 @@
 
 ;;; `kind` is 0 = ADT instance, 1 = fn, 2 = Vec, 3 = Ref.
 (define [(ty-new [tt Types] [kind Int] [head Int] [args (Vec Int)]) Int]
-  (let (([first Int] (vec-len (. tt in-args)))
-      ([n Int] (vec-len args)))
+  (let ((first #:of Int (vec-len (. tt in-args)))
+      (n #:of Int (vec-len args)))
     (begin
-      (let loop (([i Int] 0))
+      (let loop ((i #:of Int 0))
         (if (>= i n)
           0
           (begin
@@ -86,28 +86,28 @@
     (ty-mvar (- (vec-len (. tt mv-parent)) 1))))
 
 (define [(mvar-root [tt Types] [mv Int]) Int]
-  (let (([i Int] (- mv TY-MVAR-BASE))
-      ([p Int] (vec-at (. tt mv-parent) (- mv TY-MVAR-BASE))))
+  (let ((i #:of Int (- mv TY-MVAR-BASE))
+      (p #:of Int (vec-at (. tt mv-parent) (- mv TY-MVAR-BASE))))
     (if (= p i)
       mv
-      (let (([r Int] (mvar-root tt (ty-mvar p))))
+      (let ((r #:of Int (mvar-root tt (ty-mvar p))))
         (begin (vec-set! (. tt mv-parent) i (- r TY-MVAR-BASE)) r)))))
 
 (define [(ty-solved [tt Types] [ty Int]) Int]
   (if (= (ty-is-mvar ty) 1)
-    (let (([r Int] (mvar-root tt ty)))
-      (let (([bound Int] (vec-at (. tt mv-ty) (- r TY-MVAR-BASE))))
+    (let ((r #:of Int (mvar-root tt ty)))
+      (let ((bound #:of Int (vec-at (. tt mv-ty) (- r TY-MVAR-BASE))))
         (if (< bound 0) r (ty-solved tt bound))))
     ty))
 
 (define [(ty-bind [tt Types] [mv Int] [ty Int]) Int]
-  (let (([r Int] (mvar-root tt mv)))
+  (let ((r #:of Int (mvar-root tt mv)))
     (begin (vec-set! (. tt mv-ty) (- r TY-MVAR-BASE) ty) 0)))
 
 ;;; The codegen-facing shape of a resolved type:
 ;;;   0 Int (i64)  1 Bool (i1)  2 String (ptr)  3 Unit (void)  4 Handle (i64)
 (define [(ty-repr [tt Types] [ty Int]) Int]
-  (let (([t Int] (ty-solved tt ty)))
+  (let ((t #:of Int (ty-solved tt ty)))
     (cond
       ((= t TY-UNIT) REPR-VOID)
       ((= t TY-BOOL) REPR-I1)
@@ -251,7 +251,10 @@
     ;; top-level name resolution
     [gv-names (Vec Int)]
     [gv-kinds (Vec Int)]      ; 0 global, 1 constructor, 2 algebra
-    [gv-ids (Vec Int)]))
+    [gv-ids (Vec Int)]
+    ;; the signature marked `#:lang drop` (the language's destructor hook);
+    ;; -1 until one is declared, so `drop-impl` never spells a stdlib name.
+    [sg-lang (Vec Int)]))
 
 (define [(new-globals) Globals]
   (Globals
@@ -264,7 +267,8 @@
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Diagnostics (`Diag` of `docs/compiler.md` §3, pruned: no severity levels)
@@ -276,8 +280,8 @@
     [dg-msgs (Vec Int)]))
 
 (define [(new-diags) Diags]
-  (let (([at (Vec Int)] (vec-new)))
-    (let (([msgs (Vec Int)] (vec-new)))
+  (let ((at #:of (Vec Int) (vec-new)))
+    (let ((msgs #:of (Vec Int) (vec-new)))
       (Diags at msgs))))
 
 
@@ -346,20 +350,20 @@
     [p-mp-sig-once (Vec Int)])) ; single slot (len 1): the facts were reported
 
 (define [(new-prog [arena Arena]) Prog]
-  (let (([v0 (Vec Int)] (vec-new))
-        ([v1 (Vec Int)] (vec-new))
-        ([v2 (Vec Int)] (vec-new))
-        ([v3 (Vec Int)] (vec-new))
-        ([v4 (Vec Int)] (vec-new))
-        ([v5 (Vec Int)] (vec-new))
-        ([v6 (Vec Int)] (vec-new))
-        ([regs (Vec Int)] (vec-new))
-        ([regn (Vec Int)] (vec-new))
-        ([relsp (Vec Int)] (vec-new))
-        ([manual-proof-d (Vec Int)] (vec-new))
-        ([cur (Vec Int)] (vec-new))
-        ([sigcur (Vec Int)] (vec-new))
-        ([filt (Vec Int)] (vec-new)))
+  (let ((v0 #:of (Vec Int) (vec-new))
+        (v1 #:of (Vec Int) (vec-new))
+        (v2 #:of (Vec Int) (vec-new))
+        (v3 #:of (Vec Int) (vec-new))
+        (v4 #:of (Vec Int) (vec-new))
+        (v5 #:of (Vec Int) (vec-new))
+        (v6 #:of (Vec Int) (vec-new))
+        (regs #:of (Vec Int) (vec-new))
+        (regn #:of (Vec Int) (vec-new))
+        (relsp #:of (Vec Int) (vec-new))
+        (manual-proof-d #:of (Vec Int) (vec-new))
+        (cur #:of (Vec Int) (vec-new))
+        (sigcur #:of (Vec Int) (vec-new))
+        (filt #:of (Vec Int) (vec-new)))
     (begin
       (vec-push! v6 0)
       ;; region 0 is the static/global region: the root of every region chain
@@ -385,7 +389,7 @@
             ;; stay empty until `elab` registers into them, and `p-drop-once`
             ;; starts unset
             (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-            (let (([once (Vec Int)] (vec-new)))
+            (let ((once #:of (Vec Int) (vec-new)))
               (begin (vec-push! once 0) once))
             (vec-new)
             ;; SH-6 `manual-proof` signature obligations stay empty until
@@ -458,7 +462,10 @@
   (prog-mk p OP-ENVGET env slot -1 -1 ty))
 (define [(c-icall [p Prog] [fn Int] [args Int] [fty Int] [ty Int]) Int]
   (prog-mk p OP-ICALL fn args -1 fty ty))
-(define [(c-box [p Prog] [v Int] [ty Int]) Int] (prog-mk1 p OP-BOX v ty))
+;; A box is a heap record: its representation is a handle no matter what it
+;; carries.  Typing it as the *payload* type made `lower_cg` give the box a
+;; payload-sized stack slot, so a spilled box pointer was truncated to one byte.
+(define [(c-box [p Prog] [v Int] [ty Int]) Int] (prog-mk1 p OP-BOX v TY-HANDLE))
 (define [(c-unbox [p Prog] [v Int] [ty Int]) Int] (prog-mk1 p OP-UNBOX v ty))
 (define [(c-cell [p Prog] [state Int] [v Int]) Int]
   (prog-mk p OP-CELL state v -1 -1 TY-HANDLE))
@@ -503,7 +510,7 @@
 
 ;;; Build a list spine out of a vector of node ids.
 (define [(c-list-of [p Prog] [items (Vec Int)]) Int]
-  (let loop (([i Int] (- (vec-len items) 1)) ([acc Int] -1))
+  (let loop ((i #:of Int (- (vec-len items) 1)) (acc #:of Int -1))
     (if (< i 0) acc (loop (- i 1) (c-list p (vec-at items i) acc)))))
 
 ;; ---------------------------------------------------------------------------
@@ -549,7 +556,7 @@
 ;;; Set one `VF-*` bit: the flag word is a small bit set and the bootstrap has no
 ;;; bitwise or, so the bit is added only when `(/ word bit)` still has it clear.
 (define [(var-or-flags [p Prog] [v Int] [bit Int]) Int]
-  (let (([cur Int] (if (>= v (vec-len (. p v-flags))) 0 (vec-at (. p v-flags) v))))
+  (let ((cur #:of Int (if (>= v (vec-len (. p v-flags))) 0 (vec-at (. p v-flags) v))))
     (begin
       (vec-set! (. p v-flags) v
         (if (= (rem (/ cur bit) 2) 1) cur (+ cur bit)))
@@ -562,7 +569,7 @@
 ;;; `p-reg-stack` and `(end-reg r ...)` can name any enclosing one.
 
 (define [(reg-new [p Prog] [parent Int]) Int]
-  (let (([n Int] (vec-at (. p p-reg-n) 0)))
+  (let ((n #:of Int (vec-at (. p p-reg-n) 0)))
     (begin
       (vec-push! (. p p-reg-parent) parent)
       (vec-set! (. p p-reg-n) 0 (+ n 1))
@@ -571,13 +578,13 @@
 (define [(reg-push [p Prog] [r Int]) Int] (begin (vec-push! (. p p-reg-stack) r) 0))
 
 (define [(reg-pop [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-reg-stack))))
+  (let ((n #:of Int (vec-len (. p p-reg-stack))))
     (if (> n 0) (begin (vec-set! (. p p-reg-stack) (- n 1) -9) 0) 0)))
 
 (define [(reg-cur [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-reg-stack))))
+  (let ((n #:of Int (vec-len (. p p-reg-stack))))
     (if (> n 0)
-      (let (([r Int] (vec-at (. p p-reg-stack) (- n 1)))) (if (< r 0) 0 r))
+      (let ((r #:of Int (vec-at (. p p-reg-stack) (- n 1)))) (if (< r 0) 0 r))
       0)))
 
 ;;; --- `#:return` frames ------------------------------------------------------
@@ -596,7 +603,7 @@
     0))
 
 (define [(ret-pop [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-ret-stack))))
+  (let ((n #:of Int (vec-len (. p p-ret-stack))))
     (if (>= n 3)
       (begin
         (vec-set! (. p p-ret-stack) (- n 1) -1)
@@ -607,13 +614,13 @@
 
 ;;; The join point (or -1) and result type of the innermost frame called `name`.
 (define [(ret-slot [p Prog] [name Int] [field Int]) Int]
-  (let (([a Arena] (. p arena))
-      ([v (Vec Int)] (. p p-ret-stack)))
-    (let (([text String] (if (< name 0) "" (node-text a name))))
-      (let loop (([i Int] (- (vec-len v) 3)))
+  (let ((a #:of Arena (. p arena))
+      (v #:of (Vec Int) (. p p-ret-stack)))
+    (let ((text #:of String (if (< name 0) "" (node-text a name))))
+      (let loop ((i #:of Int (- (vec-len v) 3)))
         (if (< i 0)
           -1
-          (let (([nm Int] (vec-at v i)))
+          (let ((nm #:of Int (vec-at v i)))
             (if (and (>= nm 0) (str= (node-text a nm) text))
               (vec-at v (+ i field))
               (loop (- i 3)))))))))
@@ -642,11 +649,11 @@
 ;;; Close the innermost scope: everything above its boundary leaves the live
 ;;; region (the entries stay in the vector, exactly like `v-scopes`).
 (define [(rel-pop [p Prog]) Int]
-  (let (([n Int] (vec-at (. p p-rel-sp) 0)))
-    (let loop (([i Int] (- n 1)))
+  (let ((n #:of Int (vec-at (. p p-rel-sp) 0)))
+    (let loop ((i #:of Int (- n 1)))
       (if (< i 0)
         (begin (vec-set! (. p p-rel-sp) 0 0) 0)
-        (let (([entry Int] (vec-at (. p p-rel-stack) i)))
+        (let ((entry #:of Int (vec-at (. p p-rel-stack) i)))
           (begin
             (vec-set! (. p p-rel-stack) i -2)
             (if (= entry -1)
@@ -657,11 +664,11 @@
 ;;; Each marker carries the `std:Drop` implementation `elab` resolved for that
 ;;; binding's *type* (SH-8), so `pass-drop-insert` is a pure rewriter.
 (define [(rel-drops [p Prog] [out (Vec Int)]) Int]
-  (let (([n Int] (vec-at (. p p-rel-sp) 0)))
-    (let loop (([i Int] (- n 1)))
+  (let ((n #:of Int (vec-at (. p p-rel-sp) 0)))
+    (let loop ((i #:of Int (- n 1)))
       (if (< i 0)
         0
-        (let (([v Int] (vec-at (. p p-rel-stack) i)))
+        (let ((v #:of Int (vec-at (. p p-rel-stack) i)))
           (begin
             (if (>= v 0)
               (begin
@@ -691,11 +698,11 @@
   (begin (vec-set! (. p v-scopes) i -2) 0))
 
 (define [(scope-pop [p Prog]) Int]
-  (let (([n Int] (vec-at (. p p-sp) 0)))
-    (let loop (([i Int] (- n 1)))
+  (let ((n #:of Int (vec-at (. p p-sp) 0)))
+    (let loop ((i #:of Int (- n 1)))
       (if (< i 0)
         (begin (vec-set! (. p p-sp) 0 0) 0)
-        (let (([entry Int] (vec-at (. p v-scopes) i)))
+        (let ((entry #:of Int (vec-at (. p v-scopes) i)))
           (begin
             (scope-close p i)
             (if (= entry -1)
@@ -710,10 +717,10 @@
     0))
 
 (define [(scope-lookup [p Prog] [name Int]) Int]
-  (let (([a Arena] (. p arena)))
-    (let (([n Int] (vec-at (. p p-sp) 0))
-          ([text String] (node-text a name)))
-      (let loop (([i Int] (- n 1)))
+  (let ((a #:of Arena (. p arena)))
+    (let ((n #:of Int (vec-at (. p p-sp) 0))
+          (text #:of String (node-text a name)))
+      (let loop ((i #:of Int (- n 1)))
         (if (< i 0)
           ;; Not a live local: the identifier is global (`gv-find` /
           ;; `global-find` resolve it).  Deliberately not a backward scan of
@@ -721,7 +728,7 @@
           ;; a global whose name matches some other function's parameter used
           ;; to resolve to that stale local instead of the global.
           -1
-          (let (([entry Int] (vec-at (. p v-scopes) i)))
+          (let ((entry #:of Int (vec-at (. p v-scopes) i)))
             (if (< entry 0)
               (loop (- i 1))
               (if (str= (node-text a (var-name p entry)) text)
@@ -731,7 +738,7 @@
 ;;; Named-`let` loops are scoped like variables; a live entry `<= -3` encodes
 ;;; the loop index as `-3 - idx`.
 (define [(loop-push [p Prog] [name Int] [id Int]) Int]
-  (let (([idx Int] (vec-len (. p p-loop-names))))
+  (let ((idx #:of Int (vec-len (. p p-loop-names))))
     (begin
       (vec-push! (. p p-loop-names) name)
       (vec-push! (. p p-loop-ids) id)
@@ -741,15 +748,15 @@
       idx)))
 
 (define [(loop-lookup [p Prog] [name Int]) Int]
-  (let (([a Arena] (. p arena)))
-    (let (([n Int] (vec-at (. p p-sp) 0))
-          ([text String] (node-text a name)))
-      (let loop (([i Int] (- n 1)))
+  (let ((a #:of Arena (. p arena)))
+    (let ((n #:of Int (vec-at (. p p-sp) 0))
+          (text #:of String (node-text a name)))
+      (let loop ((i #:of Int (- n 1)))
         (if (< i 0)
           -1
-          (let (([entry Int] (vec-at (. p v-scopes) i)))
+          (let ((entry #:of Int (vec-at (. p v-scopes) i)))
             (if (<= entry -3)
-              (let (([idx Int] (- -3 entry)))
+              (let ((idx #:of Int (- -3 entry)))
                 (if (str= (node-text a (vec-at (. p p-loop-names) idx)) text)
                   (vec-at (. p p-loop-ids) idx)
                   (loop (- i 1))))
@@ -769,7 +776,7 @@
 ;;;   44  joinrec clause  a = params, b = body
 
 (define [(list-length [c Core] [head Int]) Int]
-  (let loop (([cur Int] head) ([n Int] 0))
+  (let loop ((cur #:of Int head) (n #:of Int 0))
     (if (< cur 0) n (loop (p-b c cur) (+ n 1)))))
 
 (define [(c-join [p Prog] [params Int] [body Int] [cont Int]) Int]
@@ -791,7 +798,7 @@
 (define [(c-control? [c Core] [node Int]) Int]
   (if (< node 0)
     0
-    (let (([op Int] (p-op c node)))
+    (let ((op #:of Int (p-op c node)))
       (if (or (= op OP-IF) (= op OP-ELIM) (= op 26) (= op 27) (= op 28)
               (= op OP-ESCAPE) (= op OP-RESUME))
         1

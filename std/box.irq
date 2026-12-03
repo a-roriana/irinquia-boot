@@ -35,13 +35,13 @@
   (manual-proof
     (if (< bytes 0)
         (abort-process "intbox-new: negative size")
-        (let (([p String] (raw-alloc bytes)))
-          (let (([zeroed String] (raw-memset p 0 bytes)))
+        (let ((p #:of String (raw-alloc bytes)))
+          (let ((zeroed #:of String (raw-memset p 0 bytes)))
             (IntBox p bytes))))))
 
 (define #:pub [(intbox-zero! [b IntBox]) Unit]
   (manual-proof
-    (let (([filled String] (raw-memset (intbox-ptr b) 0 (intbox-bytes b))))
+    (let ((filled #:of String (raw-memset (intbox-ptr b) 0 (intbox-bytes b))))
       (Unit))))
 
 ;;; Copy the first `n` bytes of `src` into the box.  A request larger than the
@@ -49,7 +49,7 @@
 (define #:pub [(intbox-copy-from-string! [b IntBox] [src String] [n Int]) Unit]
   (if (and (>= n 0) (<= n (intbox-bytes b)))
       (manual-proof
-        (let (([copied String] (raw-memcpy (intbox-ptr b) src n)))
+        (let ((copied #:of String (raw-memcpy (intbox-ptr b) src n)))
           (Unit)))
       (Unit)))
 
@@ -86,8 +86,8 @@
   (manual-proof
     (if (< bytes 0)
         (abort-process "bytebuf-new: negative size")
-        (let (([p String] (raw-alloc bytes)))
-          (let (([zeroed String] (raw-memset p 0 bytes)))
+        (let ((p #:of String (raw-alloc bytes)))
+          (let ((zeroed #:of String (raw-memset p 0 bytes)))
             (ByteBuf p bytes))))))
 
 (define [(bytebuf-release [b ByteBuf]) Unit]

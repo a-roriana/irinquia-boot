@@ -16,13 +16,13 @@
   (Cons x xs))
 
 (define #:pub #:forall (T) [(list-len [xs (List T)]) Int]
-  (let loop (([l (List T)] xs) ([n Int] 0))
+  (let loop ((l #:of (List T) xs) (n #:of Int 0))
     (elim l
       ((Nil) n)
       ((Cons h t) (loop t (+ n 1))))))
 
 (define #:pub #:forall (T) [(list-rev [xs (List T)]) (List T)]
-  (let loop (([l (List T)] xs) ([acc (List T)] (Nil)))
+  (let loop ((l #:of (List T) xs) (acc #:of (List T) (Nil)))
     (elim l
       ((Nil) acc)
       ((Cons h t) (loop t (Cons h acc))))))

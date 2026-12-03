@@ -85,11 +85,10 @@ pub struct Ast {
 pub enum Elem {
     Lit(Lit),
     Ident(Symbol),
-    /// `(...)` list.
+    /// A list. `(...)` and `[...]` are strictly equivalent and interchangeable:
+    /// the delimiter style never disambiguates a form, so both parse into this
+    /// single list element (only pairwise matching of the delimiters is kept).
     List(Vec<Ast>),
-    /// `[...]` list. Syntactically interchangeable with `List`; kept distinct so
-    /// that binding/parameter annotations (`[x Int]`) are unambiguous.
-    Bracket(Vec<Ast>),
     Comment(CommentKind, String),
 }
 
@@ -98,8 +97,7 @@ impl PartialEq for Elem {
         match (self, other) {
             (Elem::Lit(a), Elem::Lit(b)) => a == b,
             (Elem::Ident(a), Elem::Ident(b)) => a == b,
-            // The two delimiter styles denote the same list form.
-            (Elem::List(a) | Elem::Bracket(a), Elem::List(b) | Elem::Bracket(b)) => a == b,
+            (Elem::List(a), Elem::List(b)) => a == b,
             (Elem::Comment(k1, s1), Elem::Comment(k2, s2)) => k1 == k2 && s1 == s2,
             _ => false,
         }
@@ -110,17 +108,13 @@ impl Ast {
     /// Payload of a list, for either delimiter style.
     pub fn as_list(&self) -> Option<&[Ast]> {
         match &self.elem {
-            Elem::List(items) | Elem::Bracket(items) => Some(items),
+            Elem::List(items) => Some(items),
             _ => None,
         }
     }
 
     pub fn is_list(&self) -> bool {
         self.as_list().is_some()
-    }
-
-    pub fn is_bracket(&self) -> bool {
-        matches!(self.elem, Elem::Bracket(_))
     }
 
     pub fn as_ident(&self) -> Option<Symbol> {
@@ -772,9 +766,8 @@ where
                             let closer = self.next_token()?.expect("peeked closer");
                             let list_span =
                                 Span { start_pos: span.start_pos, end_pos: closer.span.end_pos };
-                            let elem =
-                                if open_bracket { Elem::Bracket(items) } else { Elem::List(items) };
-                            return Ok(Some(node(list_span, elem)));
+                            // `(...)` and `[...]` are the same list form.
+                            return Ok(Some(node(list_span, Elem::List(items))));
                         }
                         if matches!(tok.kind, TokenKind::RParen | TokenKind::RBracket) {
                             let token = self.next_token()?.expect("peeked closer");
@@ -845,12 +838,19 @@ mod tests {
     }
 
     #[test]
-    fn bracket_and_paren_delimiters_are_recorded() {
-        let forms = parse_all("(a [b (c)])").expect("parses");
-        let Elem::List(items) = &forms[0].elem else {
-            panic!("expected a paren list");
+    fn bracket_and_paren_delimiters_are_the_same_list_form() {
+        let mut cons = SymbolCons::new();
+        // The nested `[b (c)]` parses exactly like `(b (c))` would: both
+        // delimiter styles produce the same `Elem::List` tree.
+        let mut bracketed = parse("(a [b (c)])", &mut cons);
+        let left = bracketed.next().unwrap().unwrap();
+        let mut paren = parse("(a (b (c)))", &mut cons);
+        let right = paren.next().unwrap().unwrap();
+        assert_eq!(left, right);
+        let Elem::List(items) = &left.elem else {
+            panic!("expected a list");
         };
-        assert!(matches!(&items[1].elem, Elem::Bracket(_)));
+        assert!(items[1].is_list());
     }
 
     #[test]

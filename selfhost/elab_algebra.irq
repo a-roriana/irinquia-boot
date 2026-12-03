@@ -24,8 +24,8 @@
 ;;; Register one entry of the global effect table.  `proto` 0 is a plain
 ;;; `#:effect` operation, 1 a protocol action that names its dual target.
 (define [(effect-add [p Prog] [name Int] [owner Int] [params Int] [nparams Int] [ret Int] [proto Int] [dual Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([tys Int] (effect-tys p params)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((tys #:of Int (effect-tys p params)))
       (begin
         (vec-push! (. g ef-names) name)
         (vec-push! (. g ef-owner) owner)
@@ -43,7 +43,7 @@
 
 ;;; The protocol state an action belongs to (`pass-proto-verify` coverage check).
 (define [(ef-set-state [p Prog] [ef Int] [idx Int] [polarity Int]) Int]
-  (let (([g Globals] (. p globals)))
+  (let ((g #:of Globals (. p globals)))
     (begin
       (vec-set! (. g ef-state) ef idx)
       (vec-set! (. g ef-polar) ef polarity)
@@ -80,29 +80,29 @@
 
 ;;; Append one item to a copied spine.
 (define [(spine-snoc [p Prog] [head Int] [item Int]) Int]
-  (let (([c Core] (. p core)))
+  (let ((c #:of Core (. p core)))
     (if (< head 0)
       (c-list p item -1)
       (c-list p (p-a c head) (spine-snoc p (p-b c head) item)))))
 
 ;;; The index of the name `text` in a spine of name nodes, or -1.
 (define [(spine-find [p Prog] [head Int] [text String]) Int]
-  (let (([a Arena] (. p arena))
-      ([c Core] (. p core)))
-    (let loop (([cur Int] head) ([k Int] 0))
+  (let ((a #:of Arena (. p arena))
+      (c #:of Core (. p core)))
+    (let loop ((cur #:of Int head) (k #:of Int 0))
       (if (< cur 0)
         -1
         (if (str= (node-text a (p-a c cur)) text) k (loop (p-b c cur) (+ k 1)))))))
 
 ;;; The declared parameter type nodes of `(op [p T] ...)`, as one spine.
 (define [(sig-param-nodes [p Prog] [first Int]) Int]
-  (let (([out (Vec Int)] (vec-new)))
+  (let ((out #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([q Int] first))
+      (let loop ((q #:of Int first))
         (if (>= q 0)
           (begin
             (vec-push! out
-              (if (and (= (kind-of p q) KIND-BRACKET) (>= (child-count p q) 2))
+              (if (and (= (is-list? p q) 1) (>= (child-count p q) 2))
                 (child p q 1)
                 -1))
             (loop (next-of p q)))
@@ -111,11 +111,11 @@
 
 ;;; Resolve the declared parameter types of an effect into a spine of types.
 (define [(effect-tys [p Prog] [params Int]) Int]
-  (let (([tenv (Vec Int)] (tenv-new))
-      ([out (Vec Int)] (vec-new))
-      ([c Core] (. p core)))
+  (let ((tenv #:of (Vec Int) (tenv-new))
+      (out #:of (Vec Int) (vec-new))
+      (c #:of Core (. p core)))
     (begin
-      (let loop (([q Int] params))
+      (let loop ((q #:of Int params))
         (if (>= q 0)
           (begin
             (vec-push! out
@@ -127,12 +127,12 @@
 ;;; `(Handle, Int, params..., Handle) -> Handle`: the handler calling convention
 ;;; (environment, action id, action parameters, continuation context).
 (define [(handler-fty [p Prog] [tys Int]) Int]
-  (let (([ps (Vec Int)] (vec-new))
-      ([c Core] (. p core)))
+  (let ((ps #:of (Vec Int) (vec-new))
+      (c #:of Core (. p core)))
     (begin
       (vec-push! ps TY-HANDLE)
       (vec-push! ps TY-INT)
-      (let loop (([q Int] tys))
+      (let loop ((q #:of Int tys))
         (if (>= q 0)
           (begin (vec-push! ps (p-a c q)) (loop (p-b c q)))
           0))
@@ -156,7 +156,7 @@
     0))
 
 (define [(proto-pop [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-dispatch))))
+  (let ((n #:of Int (vec-len (. p p-dispatch))))
     (if (>= n 3)
       (begin
         (vec-set! (. p p-dispatch) (- n 1) -1)
@@ -176,7 +176,7 @@
     0))
 
 (define [(proto-find [p Prog] [field Int]) Int]
-  (let loop (([i Int] (- (vec-len (. p p-dispatch)) 3)))
+  (let loop ((i #:of Int (- (vec-len (. p p-dispatch)) 3)))
     (if (< i 0)
       -1
       (if (= (proto-complete? p i) 1)
@@ -191,13 +191,13 @@
   (begin (vec-push! (. p p-hctx) proto) (vec-push! (. p p-hctx) 1) 0))
 
 (define [(hctx-pop [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-hctx))))
+  (let ((n #:of Int (vec-len (. p p-hctx))))
     (if (>= n 2)
       (begin (vec-set! (. p p-hctx) (- n 1) -1) (vec-set! (. p p-hctx) (- n 2) -1) 0)
       0)))
 
 (define [(hctx-proto [p Prog]) Int]
-  (let loop (([i Int] (- (vec-len (. p p-hctx)) 2)))
+  (let loop ((i #:of Int (- (vec-len (. p p-hctx)) 2)))
     (if (< i 0) 0 (if (>= (vec-at (. p p-hctx) i) 0) (vec-at (. p p-hctx) i) (loop (- i 2))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -219,9 +219,9 @@
       (sig-walk-states p sg (next-of p items) polarity))))
 
 (define [(sig-state? [p Prog] [item Int] [polarity Int]) Int]
-  (if (not (= (kind-of p item) KIND-LIST))
+  (if (= (is-list? p item) 0)
     0
-    (let (([h Int] (head-of p item)))
+    (let ((h #:of Int (head-of p item)))
       (if (or (< h 0) (not (= (kind-of p h) KIND-SYM)))
         0
         (if (= polarity 0)
@@ -229,8 +229,8 @@
           (if (str= (name-of p h) "dual") 1 0))))))
 
 (define [(sig-add-state [p Prog] [sg Int] [item Int] [polarity Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([state-n Int] (next-of p (head-of p item))))
+  (let ((g #:of Globals (. p globals))
+      (state-n #:of Int (next-of p (head-of p item))))
     (if (< state-n 0)
       (begin (diag p item "malformed protocol state") 0)
       (if (= polarity 0)
@@ -253,7 +253,7 @@
 (define [(register-sig-item [p Prog] [sg Int] [item Int]) Int]
   (if (not (list? p item))
     0
-    (let (([first Int] (head-of p item)))
+    (let ((first #:of Int (head-of p item)))
       (cond
         ((and (>= first 0) (= (kind-of p first) KIND-SYM)
               (str= (name-of p first) "#:effect"))
@@ -267,18 +267,18 @@
 ;;; dictionary, keyed by `(Sig, Type*)`, and its implementations are the passive
 ;;; clauses of the algebras (SH-8).
 (define [(register-sig-method [p Prog] [sg Int] [item Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([first Int] (skip-decl-flags p (child p item 0))))
-      (let (([ret Int] (if (>= first 0) (next-of p first) -1)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((first #:of Int (skip-decl-flags p (child p item 0))))
+      (let ((ret #:of Int (if (>= first 0) (next-of p first) -1)))
         ;; only `[(m [p T] ...) Ret]` is a method; the other bracket items
         ;; (`[#:type Out Type]`, associated types, ...) are erased witnesses the
         ;; type walk (`elab-sig-item`) already checked
-        (if (or (< first 0) (< ret 0) (not (= (kind-of p first) KIND-LIST)))
+        (if (or (< first 0) (< ret 0) (= (is-list? p first) 0))
           0
-          (let (([name-n Int] (head-of p first)))
+          (let ((name-n #:of Int (head-of p first)))
             (if (< name-n 0)
               0
-              (let (([md Int] (vec-len (. g md-names))))
+              (let ((md #:of Int (vec-len (. g md-names))))
                 (begin
                   (vec-push! (. g md-names) name-n)
                   (vec-push! (. g md-sigs) sg)
@@ -290,10 +290,10 @@
 
 ;;; Every action bracket of one state: `(primal ready [(op [p T]) target] ...)`.
 (define [(register-sig-actions [p Prog] [sg Int] [item Int] [polarity Int]) Int]
-  (let (([state-n Int] (next-of p (head-of p item)))) (let (([text String] (if (< state-n 0) "" (name-of p state-n)))) 
+  (let ((state-n #:of Int (next-of p (head-of p item)))) (let ((text #:of String (if (< state-n 0) "" (name-of p state-n)))) 
     (if (< state-n 0)
       (begin (diag p item "malformed protocol state") 0)
-      (let (([idx Int] (if (= polarity 0)
+      (let ((idx #:of Int (if (= polarity 0)
                          (spine-find p (sig-primals p sg) text)
                          (spine-find p (sig-duals p sg) text))))
         (if (< idx 0)
@@ -308,13 +308,13 @@
       (sig-each-action p sg (next-of p acts) polarity idx))))
 
 (define [(register-action [p Prog] [sg Int] [act Int] [polarity Int] [idx Int]) Int]
-  (let (([sig-n Int] (head-of p act))) (let (([opn Int] (if (< sig-n 0) -1 (head-of p sig-n)))) 
+  (let ((sig-n #:of Int (head-of p act))) (let ((opn #:of Int (if (< sig-n 0) -1 (head-of p sig-n)))) 
     (if (< opn 0)
       (begin (diag p act "malformed protocol action") 0)
-      (let (([params Int] (sig-param-nodes p (next-of p opn)))) (let (([n Int] (list-length (. p core) params))
-          ([target Int] (next-of p sig-n))) 
-        (let (([ret Int] (action-ret p target))
-            ([dual Int] (if (= polarity 0) (action-state p sg target 1) -1)))
+      (let ((params #:of Int (sig-param-nodes p (next-of p opn)))) (let ((n #:of Int (list-length (. p core) params))
+          (target #:of Int (next-of p sig-n))) 
+        (let ((ret #:of Int (action-ret p target))
+            (dual #:of Int (if (= polarity 0) (action-state p sg target 1) -1)))
           (begin
             ;; a `#:ret` self-loop stays on its own side, so it needs no dual
             ;; target; every other primal edge must cross to a dual state.
@@ -322,7 +322,7 @@
                      (= (is-fin-target p target) 0))
               (diag p act "a primal action must target a dual state")
               0)
-            (let (([ef Int] (effect-add p opn sg params n ret 1 dual)))
+            (let ((ef #:of Int (effect-add p opn sg params n ret 1 dual)))
               (begin
                 (ef-set-state p ef idx polarity)
                 (gv-add p opn GV-EFFECT ef)
@@ -377,16 +377,16 @@
 ;;; effect key, so it never aliases the default `(Sig, Type*)` slot.  The first
 ;;; use of `id:op` clones the signature's effect entry.
 (define [(id-op-name [p Prog] [idn Int] [ef Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([a Arena] (. p arena)))
+  (let ((g #:of Globals (. p globals))
+      (a #:of Arena (. p arena)))
     (add-node a 0
       (str-concat (node-text a idn)
         (str-concat ":" (node-text a (vec-at (. g ef-names) ef))))
       0)))
 
 (define [(effect-clone [p Prog] [ef Int] [nm Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([n Int] (vec-len (. g ef-names))))
+  (let ((g #:of Globals (. p globals)))
+    (let ((n #:of Int (vec-len (. g ef-names))))
     (begin
       (vec-push! (. g ef-names) nm)
       (vec-push! (. g ef-owner) (vec-at (. g ef-owner) ef))
@@ -408,18 +408,18 @@
 (define [(effect-for [p Prog] [ef Int] [idn Int]) Int]
   (if (< idn 0)
     ef
-    (let (([nm Int] (id-op-name p idn ef)))
-      (let (([found Int] (effect-find p (node-text (. p arena) nm))))
+    (let ((nm #:of Int (id-op-name p idn ef)))
+      (let ((found #:of Int (effect-find p (node-text (. p arena) nm))))
         (if (>= found 0) found (effect-clone p ef nm))))))
 
 (define [(elab-handler-effect [p Prog] [sg Int] [clause Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([sig-n Int] (child p clause 2))) (let (([opn Int] (if (< sig-n 0) -1 (head-of p sig-n)))) 
+  (let ((sig-n #:of Int (child p clause 2))) (let ((opn #:of Int (if (< sig-n 0) -1 (head-of p sig-n)))) 
     (if (< opn 0)
       (begin (diag p clause "malformed effect handler") 0)
-      (let (([ef0 Int] (effect-find p (name-of p opn))))
+      (let ((ef0 #:of Int (effect-find p (name-of p opn))))
         (if (< ef0 0)
           (begin (diag p clause (str-concat "unknown effect " (name-of p opn))) 0)
-          (let (([ef Int] (effect-for p ef0 idn)))
+          (let ((ef #:of Int (effect-for p ef0 idn)))
             (begin
               (vec-push! hs
                 (c-handler p ef
@@ -440,13 +440,13 @@
 
 ;;; `((action [p T] ... #:cont k) body ...)`
 (define [(elab-handler-node-clause [p Prog] [sg Int] [clause Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([sig-n Int] (head-of p clause))) (let (([opn Int] (if (< sig-n 0) -1 (head-of p sig-n)))) 
+  (let ((sig-n #:of Int (head-of p clause))) (let ((opn #:of Int (if (< sig-n 0) -1 (head-of p sig-n)))) 
     (if (< opn 0)
       (begin (diag p clause "malformed node clause") 0)
-      (let (([ef0 Int] (effect-find p (name-of p opn))))
+      (let ((ef0 #:of Int (effect-find p (name-of p opn))))
         (if (< ef0 0)
           (begin (diag p clause (str-concat "unknown action " (name-of p opn))) 0)
-          (let (([ef Int] (effect-for p ef0 idn)))
+          (let ((ef #:of Int (effect-for p ef0 idn)))
             (begin
               (vec-push! hs
                 (c-handler p ef
@@ -460,7 +460,7 @@
   (if (< q 0)
     0
     (if (= (is-kw-node? p q) 1)
-      (let (([t String] (name-of p q)))
+      (let ((t #:of String (name-of p q)))
         (cond
           ((str= t "#:cont")
             (begin
@@ -475,13 +475,13 @@
           ((str= t "#:escape")
             (param-scan p (next-of p q) pv pt kv tenv))
           (else (param-scan p (next-of p (next-of p q)) pv pt kv tenv))))
-      (if (= (kind-of p q) KIND-BRACKET)
-        (let (([hasmod Int] (is-mod-kw p (child p q 0))))
-          (let (([m Int] (if (= hasmod 1) (mod-code p (child p q 1)) MOD-ANY))
-              ([name-n Int] (if (= hasmod 1) (child p q 2) (child p q 0)))
-              ([ty-n Int] (if (= hasmod 1) (child p q 3) (child p q 1))))
-            (let (([ty Int] (if (< ty-n 0) TY-HANDLE (elab-type p ty-n tenv))))
-              (let (([v Int] (var-new p (if (< name-n 0) q name-n) ty)))
+      (if (= (is-list? p q) 1)
+        (let ((hasmod #:of Int (is-mod-kw p (child p q 0))))
+          (let ((m #:of Int (if (= hasmod 1) (mod-code p (child p q 1)) MOD-ANY))
+              (name-n #:of Int (if (= hasmod 1) (child p q 2) (child p q 0)))
+              (ty-n #:of Int (if (= hasmod 1) (child p q 3) (child p q 1))))
+            (let ((ty #:of Int (if (< ty-n 0) TY-HANDLE (elab-type p ty-n tenv))))
+              (let ((v #:of Int (var-new p (if (< name-n 0) q name-n) ty)))
                 (begin
                   (var-set-mod p v m)
                   (vec-push! pv v)
@@ -493,23 +493,23 @@
           (param-scan p (next-of p q) pv pt kv tenv))))))
 
 (define [(bind-vars [p Prog] [vars (Vec Int)]) Int]
-  (let loop (([k Int] 0))
+  (let loop ((k #:of Int 0))
     (if (>= k (vec-len vars))
       0
       (begin (scope-bind p (vec-at vars k)) (loop (+ k 1))))))
 
 (define [(elab-handler-lambda [p Prog] [ef Int] [sig-n Int] [body-first Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([opn Int] (head-of p sig-n))
-      ([pv (Vec Int)] (vec-new))
-      ([pt (Vec Int)] (vec-new))
-      ([kv (Vec Int)] (vec-new)))
+  (let ((opn #:of Int (head-of p sig-n))
+      (pv #:of (Vec Int) (vec-new))
+      (pt #:of (Vec Int) (vec-new))
+      (kv #:of (Vec Int) (vec-new)))
     (begin
       (vec-push! kv -1)
       (vec-push! kv 0)
       (param-scan p (next-of p opn) pv pt kv tenv)
-      (let (([kname Int] (if (< (vec-at kv 0) 0) (add-node (. p arena) 0 "k" 0) (vec-at kv 0)))
-          ([opv Int] (var-new p (add-node (. p arena) 0 "$op" 0) TY-INT)))
-        (let (([kvar Int] (var-new p kname TY-HANDLE)))
+      (let ((kname #:of Int (if (< (vec-at kv 0) 0) (add-node (. p arena) 0 "k" 0) (vec-at kv 0)))
+          (opv #:of Int (var-new p (add-node (. p arena) 0 "$op" 0) TY-INT)))
+        (let ((kvar #:of Int (var-new p kname TY-HANDLE)))
           (begin
             ;; a continuation is a 1-shot `Cont`: at most one transfer, and a
             ;; `#:no-drop` node has to use it explicitly (`pass-usage-check`,
@@ -522,7 +522,7 @@
             (scope-bind p opv)
             (bind-vars p pv)
             (scope-bind p kvar)
-            (let (([body Int] (elab-body p body-first -1 tenv ret)))
+            (let ((body #:of Int (elab-body p body-first -1 tenv ret)))
               (begin
                 (scope-pop p)
                 (hctx-pop p)
@@ -531,13 +531,13 @@
 ;;; The lambda node of a handler: `(op, params..., k) -> Handle`, with the body
 ;;; boxed so a handler that returns leaves the `with-alg` through `irq_escape`.
 (define [(elab-handler-node-body [p Prog] [opv Int] [pv (Vec Int)] [pt (Vec Int)] [kvar Int] [body Int]) Int]
-  (let (([ps (Vec Int)] (vec-new))
-      ([tys (Vec Int)] (vec-new))
-      ([bty Int] (p-ty (. p core) body)))
+  (let ((ps #:of (Vec Int) (vec-new))
+      (tys #:of (Vec Int) (vec-new))
+      (bty #:of Int (p-ty (. p core) body)))
     (begin
       (vec-push! ps (c-param p opv))
       (vec-push! tys TY-INT)
-      (let loop (([k Int] 0))
+      (let loop ((k #:of Int 0))
         (if (>= k (vec-len pv))
           0
           (begin
@@ -555,22 +555,22 @@
 ;;; ---------------------------------------------------------------------------
 
 (define [(elab-withalg [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([bindings Int] (child p node 1))
-      ([body-first Int] (child p node 2)))
+  (let ((bindings #:of Int (child p node 1))
+      (body-first #:of Int (child p node 2)))
     (if (or (< bindings 0) (< body-first 0))
       (begin
         (diag p node "with-alg expects bindings and a body")
         (coerce-to p node (c-unit p) expected))
-      (let (([hs (Vec Int)] (vec-new))
-          ([ty Int] (if (< expected 0) (ty-mvar-fresh p) expected))
-          ([base Int] (vec-len (. p p-flat)))
-          ([rowbase Int] (vec-len (. p p-row))))
+      (let ((hs #:of (Vec Int) (vec-new))
+          (ty #:of Int (if (< expected 0) (ty-mvar-fresh p) expected))
+          (base #:of Int (vec-len (. p p-flat)))
+          (rowbase #:of Int (vec-len (. p p-row))))
         ;; the Core node exists *before* its bindings/body: the `#:mode #:flat`
         ;; checks of `pass-proto-verify` attach facts to its id
-        (let (([wn Int] (c-withalg p -1 -1 ty)))
+        (let ((wn #:of Int (c-withalg p -1 -1 ty)))
           (begin
             (elab-alg-bindings p wn (node-head (. p arena) bindings) hs tenv ret)
-            (let (([body Int] (elab-body p body-first ty tenv ret)))
+            (let ((body #:of Int (elab-body p body-first ty tenv ret)))
               (begin
                 (fp-trunc p base)
                 (row-trunc p rowbase)
@@ -588,9 +588,9 @@
 ;;; One `with-alg` binding: an algebra expression plus its install options
 ;;; (`#:id id`, `#:ambient`, `#:from e`, `#:mode ...`).
 (define [(elab-alg-binding [p Prog] [at Int] [b Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([idn Int] (flag-value p (binding-flags p b) -1 "#:id"))
-      ([ambient Int] (flag-present p (binding-flags p b) -1 "#:ambient"))
-      ([dyn Int] (binding-dyn-sig p b)))
+  (let ((idn #:of Int (flag-value p (binding-flags p b) -1 "#:id"))
+      (ambient #:of Int (flag-present p (binding-flags p b) -1 "#:ambient"))
+      (dyn #:of Int (binding-dyn-sig p b)))
     (cond
       ;; `(with-alg (s) ...)` with `s : (Ref r m (dyn Sig))`: dynamic dispatch
       ((>= dyn 0) (elab-dyn-install p at (scope-lookup p (binding-expr p b)) dyn hs))
@@ -610,53 +610,53 @@
 ;;; not a local of `(Ref r m (dyn Sig))` type, `-1` when it is one without a
 ;;; usable signature.
 (define [(binding-dyn-sig [p Prog] [b Int]) Int]
-  (let (([e Int] (binding-expr p b)))
+  (let ((e #:of Int (binding-expr p b)))
     (if (not (= (kind-of p e) KIND-SYM))
       -2
-      (let (([v Int] (scope-lookup p e)))
+      (let ((v #:of Int (scope-lookup p e)))
         (if (< v 0) -2 (ty-ref-dyn-sig p (var-ty p v)))))))
 
 ;;; The algebra expression of a binding: the binding itself for an inline
 ;;; `(alg ...)`/`(algebra ...)`, its head for `((alg ...) #:id x)`, else itself.
 (define [(binding-expr [p Prog] [b Int]) Int]
-  (if (= (kind-of p b) KIND-LIST)
-    (let (([h Int] (head-of p b)))
+  (if (= (is-list? p b) 1)
+    (let ((h #:of Int (head-of p b)))
       (if (= (inline-alg? p h) 1) b h))
     b))
 
 (define [(binding-flags [p Prog] [b Int]) Int]
-  (if (= (kind-of p b) KIND-LIST)
+  (if (= (is-list? p b) 1)
     (if (= (binding-expr p b) b) b (next-of p (head-of p b)))
     -1))
 
 (define [(inline-alg? [p Prog] [h Int]) Int]
   (if (or (< h 0) (not (= (kind-of p h) KIND-SYM)))
     0
-    (let (([t String] (name-of p h)))
+    (let ((t #:of String (name-of p h)))
       (if (or (str= t "alg") (str= t "algebra")) 1 0))))
 
 ;;; Install one algebra expression: a named `define-alg` (its own `#:id`,
 ;;; `#:from`s and `#:partial` rest algebra included), an inline `(alg ...)`, or a
 ;;; static `#:partial` functor application.
 (define [(elab-alg-expr [p Prog] [at Int] [e Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([g Globals] (. p globals)))
+  (let ((g #:of Globals (. p globals)))
     (cond
       ((< e 0) (begin (diag p at "with-alg expects an algebra") 0))
       ((= (kind-of p e) KIND-SYM)
-        (let (([gvid Int] (gv-find p e)))
+        (let ((gvid #:of Int (gv-find p e)))
           (if (and (>= gvid 0) (= (vec-at (. g gv-kinds) gvid) GV-ALG))
             (elab-named-alg p at (vec-at (. g gv-ids) gvid) hs tenv ret idn)
             (begin (diag p e "with-alg expects a known algebra") 0))))
-      ((= (kind-of p e) KIND-LIST)
+      ((= (is-list? p e) 1)
         (if (= (inline-alg? p (head-of p e)) 1)
           (elab-inline-alg p at e hs tenv ret idn)
           (elab-alg-apply p at e hs tenv ret idn)))
       (else (begin (diag p e "malformed with-alg binding") 0)))))
 
 (define [(elab-named-alg [p Prog] [at Int] [al Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([aid Int] (vec-at (. g al-ids) al))
-          ([saved Int] (cur-unit p)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((aid #:of Int (vec-at (. g al-ids) al))
+          (saved #:of Int (cur-unit p)))
     (begin
       ;; A named algebra's handler bodies belong to the unit that declared the
       ;; algebra, not to the unit that installs it: its private helpers and
@@ -676,8 +676,8 @@
 
 ;;; `(alg (Sig) <items> #:from e ...)` / `(algebra (Sig) <items> ...)`.
 (define [(elab-inline-alg [p Prog] [at Int] [e Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([sig-n Int] (child p e 1)))
-    (let (([sg Int] (alg-sig-id p sig-n)))
+  (let ((sig-n #:of Int (child p e 1)))
+    (let ((sg #:of Int (alg-sig-id p sig-n)))
       (if (< sg -1)
         (begin (diag p e "with-alg needs a known signature") 0)
         (if (= sg -1)
@@ -695,11 +695,11 @@
 ;;; items and `#:from`s surround the trailing rest algebra
 ;;; (`docs/syntax.md` §"Partial Algebras & Repeatable `#:from Expr`").
 (define [(elab-alg-apply [p Prog] [at Int] [e Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([g Globals] (. p globals))
-      ([h Int] (head-of p e)))
-    (let (([gvid Int] (if (< h 0) -1 (gv-find p h))))
+  (let ((g #:of Globals (. p globals))
+      (h #:of Int (head-of p e)))
+    (let ((gvid #:of Int (if (< h 0) -1 (gv-find p h))))
       (if (and (>= gvid 0) (= (vec-at (. g gv-kinds) gvid) GV-ALG))
-        (let (([al Int] (vec-at (. g gv-ids) gvid)))
+        (let ((al #:of Int (vec-at (. g gv-ids) gvid)))
           (if (= (vec-at (. g al-partial) al) 1)
             (begin
               (elab-named-alg p at al hs tenv ret idn)
@@ -711,7 +711,7 @@
 ;;; strictly right-associatively, so `#:from f1 #:from f2` surrounds the local
 ;;; items with `f1` outside `f2`.
 (define [(elab-alg-froms [p Prog] [at Int] [spine Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (let (([c Core] (. p core)))
+  (let ((c #:of Core (. p core)))
     (if (< spine 0)
       0
       (begin
@@ -726,9 +726,9 @@
       (elab-alg-clauses p at sg al (p-b (. p core) clauses) hs tenv ret idn))))
 
 (define [(elab-alg-clause [p Prog] [at Int] [sg Int] [al Int] [clause Int] [hs (Vec Int)] [tenv (Vec Int)] [ret Int] [idn Int]) Int]
-  (if (not (= (kind-of p clause) KIND-LIST))
+  (if (= (is-list? p clause) 0)
     0
-    (let (([h Int] (head-of p clause)))
+    (let ((h #:of Int (head-of p clause)))
       (cond
         ((and (>= h 0) (= (kind-of p h) KIND-SYM) (str= (name-of p h) "define"))
           ;; SH-8: a passive method clause installs a capability entry instead
@@ -763,8 +763,8 @@
 
 ;;; Index of `ef` among the effects of its own signature (the vtable slot).
 (define [(tv-slot [p Prog] [sg Int] [ef Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let loop (([i Int] 0) ([n Int] 0))
+  (let ((g #:of Globals (. p globals)))
+    (let loop ((i #:of Int 0) (n #:of Int 0))
       (if (>= i ef)
         n
         (loop (+ i 1)
@@ -772,30 +772,30 @@
 
 ;;; The effect id `ef0` installs under algebra id `idn` (`id:op` clones).
 (define [(alg-item-ef [p Prog] [sig-n Int] [idn Int]) Int]
-  (let (([opn Int] (head-of p sig-n)))
+  (let ((opn #:of Int (head-of p sig-n)))
     (if (< opn 0)
       -1
-      (let (([ef0 Int] (effect-find p (name-of p opn))))
+      (let ((ef0 #:of Int (effect-find p (name-of p opn))))
         (if (< ef0 0) -1 (effect-for p ef0 idn))))))
 
 ;;; The (`define #:effect` or `node`) clause of `ef` in an algebra clause spine.
 ;;; The spine is a *Core* list (its items are surface nodes).
 (define [(alg-clause-for [p Prog] [items Int] [ef Int] [idn Int]) Int]
-  (let (([c Core] (. p core)))
+  (let ((c #:of Core (. p core)))
     (if (< items 0)
       -1
-      (let (([item Int] (p-a c items)))
-        (if (and (>= item 0) (= (kind-of p item) KIND-LIST))
-          (let (([h Int] (head-of p item)))
+      (let ((item #:of Int (p-a c items)))
+        (if (and (>= item 0) (= (is-list? p item) 1))
+          (let ((h #:of Int (head-of p item)))
             (if (< h 0)
               (alg-clause-for p (p-b c items) ef idn)
               (if (str= (name-of p h) "define")
-                (let (([sig-n Int] (child p item 2)))
+                (let ((sig-n #:of Int (child p item 2)))
                   (if (and (>= sig-n 0) (= (alg-item-ef p sig-n idn) ef))
                     sig-n
                     (alg-clause-for p (p-b c items) ef idn)))
                 (if (str= (name-of p h) "node")
-                  (let (([found Int] (alg-node-clause p (child p item 2) ef idn)))
+                  (let ((found #:of Int (alg-node-clause p (child p item 2) ef idn)))
                     (if (>= found 0) found (alg-clause-for p (p-b c items) ef idn)))
                   (alg-clause-for p (p-b c items) ef idn)))))
           (alg-clause-for p (p-b c items) ef idn))))))
@@ -803,7 +803,7 @@
 (define [(alg-node-clause [p Prog] [clauses Int] [ef Int] [idn Int]) Int]
   (if (< clauses 0)
     -1
-    (let (([sig-n Int] (head-of p clauses)))
+    (let ((sig-n #:of Int (head-of p clauses)))
       (if (and (>= sig-n 0) (= (alg-item-ef p sig-n idn) ef))
         sig-n
         (alg-node-clause p (next-of p clauses) ef idn)))))
@@ -811,17 +811,17 @@
 ;;; `(let ((vt (vec-new))) (seq (vec-push! vt h1) ... vt))`: one handler
 ;;; closure per effect of `sg`, in `tv-slot` order.
 (define [(elab-vtable [p Prog] [sg Int] [clauses Int] [idn Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([c Core] (. p core))
-      ([g Globals] (. p globals))
-      ([vt Int] (var-new p (add-node (. p arena) 0 "$vt" 0) TY-HANDLE))
-      ([items (Vec Int)] (vec-new)))
+  (let ((c #:of Core (. p core))
+      (g #:of Globals (. p globals))
+      (vt #:of Int (var-new p (add-node (. p arena) 0 "$vt" 0) TY-HANDLE))
+      (items #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([i Int] 0))
+      (let loop ((i #:of Int 0))
         (if (>= i (vec-len (. g ef-names)))
           0
           (begin
             (if (= (vec-at (. g ef-owner) i) sg)
-              (let (([sig-n Int] (alg-clause-for p clauses i idn)))
+              (let ((sig-n #:of Int (alg-clause-for p clauses i idn)))
                 (begin
                   (if (< sig-n 0)
                     (diag p -1
@@ -846,9 +846,9 @@
 
 ;;; `(alg (Sig) items...)` / `(algebra ...)` as a value.
 (define [(elab-alg-value [p Prog] [e Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([flag-start Int] (next-of p (head-of p e))))
-    (let (([sig-n Int] (skip-decl-flags p flag-start)))
-      (let (([sg Int] (alg-sig-id p sig-n)))
+  (let ((flag-start #:of Int (next-of p (head-of p e))))
+    (let ((sig-n #:of Int (skip-decl-flags p flag-start)))
+      (let ((sg #:of Int (alg-sig-id p sig-n)))
         (if (< sg -1)
           (begin (diag p e "algebra value needs a known signature") (c-unit p))
           (begin
@@ -860,12 +860,12 @@
 
 ;;; A named algebra (`define-alg`) used as a value.
 (define [(elab-named-alg-value [p Prog] [al Int] [at Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([saved Int] (cur-unit p)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((saved #:of Int (cur-unit p)))
       (begin
         ;; the handler lambdas are elaborated as part of the defining unit
         (cur-unit-set p (vec-at (. g al-units) al))
-        (let (([v Int] (elab-vtable p (vec-at (. g al-sig) al) (vec-at (. g al-hands) al)
+        (let ((v #:of Int (elab-vtable p (vec-at (. g al-sig) al) (vec-at (. g al-hands) al)
                             (vec-at (. g al-ids) al) tenv ret)))
           (begin
             (cur-unit-set p saved)
@@ -874,10 +874,10 @@
 ;;; `(ref:dyn e)`: representation-preserving cast of `(Ref r m ConcreteAlg)` to
 ;;; `(Ref r m (dyn Sig))`.
 (define [(elab-refdyn [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([e Int] (child p node 1)))
+  (let ((e #:of Int (child p node 1)))
     (if (< e 0)
       (begin (diag p node "ref:dyn expects a reference") (c-unit p))
-      (let (([v Int] (elab-expr p e expected tenv ret)))
+      (let ((v #:of Int (elab-expr p e expected tenv ret)))
         (coerce-to p node v expected)))))
 
 ;;; --- `#:mode #:flat`: algebra frames and inlined handler bodies ------------
@@ -895,7 +895,7 @@
     0))
 
 (define [(fp-pop [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-flat))))
+  (let ((n #:of Int (vec-len (. p p-flat))))
     (if (>= n 6)
       ;; `-2` is the popped marker: an inline `(alg ...)` install stores `-1`
       ;; (it has no named algebra id) and stays findable
@@ -905,12 +905,12 @@
       0)))
 
 (define [(fp-trunc [p Prog] [base Int]) Int]
-  (let (([d Int] (/ (- (vec-len (. p p-flat)) base) 6)))
-    (let loop (([i Int] 0))
+  (let ((d #:of Int (/ (- (vec-len (. p p-flat)) base) 6)))
+    (let loop ((i #:of Int 0))
       (if (>= i d) 0 (begin (fp-pop p) (loop (+ i 1)))))))
 
 (define [(fp-find [p Prog] [sg Int]) Int]
-  (let loop (([i Int] (- (vec-len (. p p-flat)) 6)))
+  (let loop ((i #:of Int (- (vec-len (. p p-flat)) 6)))
     (if (< i 0)
       -1
       (if (and (> (vec-at (. p p-flat) i) -2)
@@ -936,21 +936,21 @@
     0))
 
 (define [(fk-pop [p Prog]) Int]
-  (let (([n Int] (vec-len (. p p-flat-k))))
+  (let ((n #:of Int (vec-len (. p p-flat-k))))
     (if (>= n 4)
       (begin (vec-set! (. p p-flat-k) (- n 4) -1) 0)
       0)))
 
 (define [(fk-find [p Prog]) Int]
-  (let loop (([i Int] (- (vec-len (. p p-flat-k)) 4)))
+  (let loop ((i #:of Int (- (vec-len (. p p-flat-k)) 4)))
     (if (< i 0) -1 (if (>= (vec-at (. p p-flat-k) i) 0) i (loop (- i 4))))))
 
 (define [(fk-kvar [p Prog]) Int]
-  (let (([i Int] (fk-find p))) (if (< i 0) -1 (vec-at (. p p-flat-k) i))))
+  (let ((i #:of Int (fk-find p))) (if (< i 0) -1 (vec-at (. p p-flat-k) i))))
 (define [(fk-rty [p Prog]) Int]
-  (let (([i Int] (fk-find p))) (if (< i 0) -1 (vec-at (. p p-flat-k) (+ i 1)))))
+  (let ((i #:of Int (fk-find p))) (if (< i 0) -1 (vec-at (. p p-flat-k) (+ i 1)))))
 (define [(fk-active? [p Prog] [ef Int]) Int]
-  (let loop (([i Int] (- (vec-len (. p p-flat-k)) 4)))
+  (let loop ((i #:of Int (- (vec-len (. p p-flat-k)) 4)))
     (if (< i 0)
       0
       (if (and (>= (vec-at (. p p-flat-k) i) 0)
@@ -961,19 +961,19 @@
 ;;; `(with-alg ((al #:mode #:flat)) body)`: remember the algebra, install no
 ;;; handlers (every action inside is inlined).
 (define [(elab-flat-install [p Prog] [at Int] [b Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([e Int] (binding-expr p b))
-      ([idn Int] (flag-value p (binding-flags p b) -1 "#:id")))
+  (let ((e #:of Int (binding-expr p b))
+      (idn #:of Int (flag-value p (binding-flags p b) -1 "#:id")))
     (if (= (kind-of p e) KIND-SYM)
-      (let (([gvid Int] (gv-find p e)))
+      (let ((gvid #:of Int (gv-find p e)))
         (if (and (>= gvid 0) (= (vec-at (. (. p globals) gv-kinds) gvid) GV-ALG))
-          (let (([al Int] (vec-at (. (. p globals) gv-ids) gvid)))
+          (let ((al #:of Int (vec-at (. (. p globals) gv-ids) gvid)))
             (fp-push p al (if (>= idn 0) idn (vec-at (. (. p globals) al-ids) al))
               at (vec-at (. (. p globals) al-sig) al)
               (vec-at (. (. p globals) al-hands) al)))
           (begin (diag p b "with-alg #:mode #:flat needs a known algebra") 0)))
-      (if (and (= (kind-of p e) KIND-LIST) (= (inline-alg? p (head-of p e)) 1))
-        (let (([sig-n Int] (child p e 1)))
-          (let (([sg Int] (alg-sig-id p sig-n)))
+      (if (and (= (is-list? p e) 1) (= (inline-alg? p (head-of p e)) 1))
+        (let ((sig-n #:of Int (child p e 1)))
+          (let ((sg #:of Int (alg-sig-id p sig-n)))
             (if (< sg -1)
               (begin (diag p e "algebra value needs a known signature") 0)
               (fp-push p -1 idn at sg
@@ -982,29 +982,29 @@
 
 ;;; The `#:mode` of one `with-alg` binding: its own flag, else its algebra's.
 (define [(binding-mode [p Prog] [b Int]) Int]
-  (let (([m Int] (mode-of-node p (flag-value p (binding-flags p b) -1 "#:mode"))))
+  (let ((m #:of Int (mode-of-node p (flag-value p (binding-flags p b) -1 "#:mode"))))
     (if (>= m 0)
       m
-      (let (([e Int] (binding-expr p b)))
+      (let ((e #:of Int (binding-expr p b)))
         (if (= (kind-of p e) KIND-SYM)
-          (let (([gvid Int] (gv-find p e)))
+          (let ((gvid #:of Int (gv-find p e)))
             (if (and (>= gvid 0) (= (vec-at (. (. p globals) gv-kinds) gvid) GV-ALG))
               (vec-at (. (. p globals) al-mode)
                 (vec-at (. (. p globals) gv-ids) gvid))
               MODE-HYBRID))
-          (if (and (= (kind-of p e) KIND-LIST) (= (inline-alg? p (head-of p e)) 1))
+          (if (and (= (is-list? p e) 1) (= (inline-alg? p (head-of p e)) 1))
             (mode-code-of p e -1)
             MODE-HYBRID))))))
 
 ;;; Inline the handler clause of `ef` at an action site of a flat session.
 ;;; `-1` means "no flat installation covers this effect".
 (define [(elab-flat-inline [p Prog] [at Int] [ef Int] [args Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([g Globals] (. p globals)))
-    (let (([sg Int] (vec-at (. g ef-owner) ef)))
-      (let (([fi Int] (fp-find p sg)))
+  (let ((g #:of Globals (. p globals)))
+    (let ((sg #:of Int (vec-at (. g ef-owner) ef)))
+      (let ((fi #:of Int (fp-find p sg)))
         (if (< fi 0)
           -1
-          (let (([sig-n Int] (alg-clause-for p (fp-clauses p fi) ef (fp-idn p fi))))
+          (let ((sig-n #:of Int (alg-clause-for p (fp-clauses p fi) ef (fp-idn p fi))))
             (if (< sig-n 0)
               (begin
                 (diag p at
@@ -1020,28 +1020,28 @@
                 (elab-flat-body p at ef sig-n args tenv ret fi)))))))))
 
 (define [(elab-flat-body [p Prog] [at Int] [ef Int] [sig-n Int] [args Int] [tenv (Vec Int)] [ret Int] [fi Int]) Int]
-  (let (([opn Int] (head-of p sig-n)))
-    (let (([pv (Vec Int)] (vec-new))
-        ([pt (Vec Int)] (vec-new))
-        ([kv (Vec Int)] (vec-new))
-        ([bindings (Vec Int)] (vec-new)))
+  (let ((opn #:of Int (head-of p sig-n)))
+    (let ((pv #:of (Vec Int) (vec-new))
+        (pt #:of (Vec Int) (vec-new))
+        (kv #:of (Vec Int) (vec-new))
+        (bindings #:of (Vec Int) (vec-new)))
       (begin
         (vec-push! kv -1)
         (vec-push! kv 0)
         (param-scan p (next-of p opn) pv pt kv tenv)
-        (let (([kname Int] (if (< (vec-at kv 0) 0) (add-node (. p arena) 0 "k" 0) (vec-at kv 0))))
-        (let (([kvar Int] (var-new p kname TY-HANDLE))
-            ([rty Int] (ef-rty p ef)))
+        (let ((kname #:of Int (if (< (vec-at kv 0) 0) (add-node (. p arena) 0 "k" 0) (vec-at kv 0))))
+        (let ((kvar #:of Int (var-new p kname TY-HANDLE))
+            (rty #:of Int (ef-rty p ef)))
           (begin
             (if (not (= (vec-len pv) (list-length (. p core) args)))
               (diag p at "flat action argument count does not match its handler")
               0)
             (var-set-mod p kvar MOD-AFF)
             (var-or-flags p kvar VF-CONT)
-            (let loop (([i Int] 0))
+            (let loop ((i #:of Int 0))
               (if (>= i (vec-len pv))
                 0
-                (let (([arg Int] (let (([a Int] (spine-at p args i)))
+                (let ((arg #:of Int (let ((a #:of Int (spine-at p args i)))
                                   (if (< a 0) (c-unit p) a))))
                   (begin
                     (vec-push! bindings
@@ -1052,7 +1052,7 @@
             (scope-push p)
             (bind-vars p pv)
             (scope-bind p kvar)
-            (let (([body Int] (elab-body p (next-of p sig-n) rty tenv ret)))
+            (let ((body #:of Int (elab-body p (next-of p sig-n) rty tenv ret)))
               (begin
                 (scope-pop p)
                 (fk-pop p)
@@ -1065,22 +1065,22 @@
     (begin
       (diag p node "flat protocol branch dispatch requires #:mode #:hybrid")
       (c-unit p))
-    (let (([v Int] (if (< val-n 0) (c-unit p) (elab-expr p val-n (fk-rty p) tenv ret))))
-      (let (([ans Int] (coerce p node v (p-ty (. p core) v) (fk-rty p))))
+    (let ((v #:of Int (if (< val-n 0) (c-unit p) (elab-expr p val-n (fk-rty p) tenv ret))))
+      (let ((ans #:of Int (coerce p node v (p-ty (. p core) v) (fk-rty p))))
         (coerce-to p node ans expected)))))
 
 ;;; `(with-alg (s) body)` where `s : (Ref r m (dyn Sig))`: one `OP-DYN` marker
 ;;; per effect of the signature; `pass-dyn-lower` builds the handler lambdas.
 (define [(elab-dyn-install [p Prog] [at Int] [v Int] [sg Int] [hs (Vec Int)]) Int]
-  (let (([g Globals] (. p globals)))
+  (let ((g #:of Globals (. p globals)))
     (begin
       (proto-note p 6 at sg v)
-      (let loop (([i Int] 0))
+      (let loop ((i #:of Int 0))
         (if (>= i (vec-len (. g ef-names)))
           0
           (begin
             (if (= (vec-at (. g ef-owner) i) sg)
-              (let (([vt Int] (c-refget p (c-local p v (var-ty p v)) TY-HANDLE)))
+              (let ((vt #:of Int (c-refget p (c-local p v (var-ty p v)) TY-HANDLE)))
                 (begin
                   (vec-push! hs (c-handler p i (c-dyn p vt (tv-slot p sg i) i)))
                   0))
@@ -1092,13 +1092,13 @@
 ;;; ---------------------------------------------------------------------------
 
 (define [(elab-callalg [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([first Int] (child p node 1))
-      ([second Int] (child p node 2)))
+  (let ((first #:of Int (child p node 1))
+      (second #:of Int (child p node 2)))
     (if (< first 0)
       (begin
         (diag p node "call/alg expects an operation call")
         (coerce-to p node (c-unit p) expected))
-      (if (and (or (= (kind-of p first) KIND-SYM) (= (kind-of p first) KIND-LIST))
+      (if (and (or (= (kind-of p first) KIND-SYM) (= (is-list? p first) 1))
                (>= second 0) (= (kind-of p second) KIND-SYM)
                (str= (name-of p second) "#:start"))
         (elab-protocol p node
@@ -1116,23 +1116,23 @@
 ;;; value.  `pass-protocol-lower` turns the node into the `setjmp` / handler
 ;;; dispatch / escape shape of the C runtime.
 (define [(elab-perform-node [p Prog] [ef Int] [args Int] [kvar Int] [body Int] [ty Int]) Int]
-  (let (([desc Int] (prog-mk p OP-BRANCH kvar body (proto-loop p) -1 TY-UNIT)))
+  (let ((desc #:of Int (prog-mk p OP-BRANCH kvar body (proto-loop p) -1 TY-UNIT)))
     (prog-mk p OP-PERFORM ef args (c-list p desc -1) -1 ty)))
 
 (define [(elab-effect-args [p Prog] [callform Int] [ef Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([vals (Vec Int)] (vec-new))
-      ([n Int] (ef-nparams-of p ef)))
+  (let ((vals #:of (Vec Int) (vec-new))
+      (n #:of Int (ef-nparams-of p ef)))
     (begin
       (check-arity p callform n (count-args p (next-of p (head-of p callform))))
-      (let loop (([a Int] (next-of p (head-of p callform))) ([k Int] 0))
+      (let loop ((a #:of Int (next-of p (head-of p callform))) (k #:of Int 0))
         (if (< a 0)
           0
           (if (>= k n)
             0
             (if (= (is-kw-node? p a) 1)
               (loop (next-of p a) k)
-              (let (([want Int] (ef-ty p ef k)))
-                (let (([v Int] (elab-expr p a want tenv ret)))
+              (let ((want #:of Int (ef-ty p ef k)))
+                (let ((v #:of Int (elab-expr p a want tenv ret)))
                   (begin
                     (vec-push! vals (coerce p a v (p-ty (. p core) v) want))
                     (loop (next-of p a) (+ k 1)))))))))
@@ -1140,20 +1140,20 @@
 
 ;;; A bare `(op args...)` is a perform whose resumed value is the result.
 (define [(elab-perform [p Prog] [node Int] [ef Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([rty Int] (ef-rty p ef)))
-    (let (([args Int] (elab-effect-args p node ef tenv ret)))
-      (let (([flat Int] (elab-flat-inline p node ef args tenv ret)))
+  (let ((rty #:of Int (ef-rty p ef)))
+    (let ((args #:of Int (elab-effect-args p node ef tenv ret)))
+      (let ((flat #:of Int (elab-flat-inline p node ef args tenv ret)))
         (if (>= flat 0)
           (coerce-to p node flat expected)
           (coerce-to p node (elab-perform-node p ef args -1 -1 rty) expected))))))
 
 ;;; Is `lone` a state name of the signature being lowered?
 (define [(state-name? [p Prog] [lone Int]) Int]
-  (let (([sg Int] (proto-sig p)))
+  (let ((sg #:of Int (proto-sig p)))
     (if (< sg 0)
       0
       (if (= (kind-of p lone) KIND-SYM)
-        (let (([t String] (name-of p lone)))
+        (let ((t #:of String (name-of p lone)))
           (if (>= (spine-find p (sig-primals p sg) t) 0)
             1
             (if (>= (spine-find p (sig-duals p sg) t) 0) 1 0)))
@@ -1163,20 +1163,20 @@
 (define [(clause-binding [p Prog] [clause Int]) Int]
   (if (< clause 0)
     -1
-    (let (([header Int] (head-of p clause)))
+    (let ((header #:of Int (head-of p clause)))
       (if (< header 0)
         -1
-        (let (([n Int] (child-count p header)))
+        (let ((n #:of Int (child-count p header)))
           (cond
             ((= n 0) -1)
             ((= n 1)
-              (let (([lone Int] (child p header 0)))
+              (let ((lone #:of Int (child p header 0)))
                 (if (= (state-name? p lone) 1) -1 lone)))
             (else (child p header 1))))))))
 
 (define [(elab-callalg-single [p Prog] [node Int] [callform Int] [clause Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([opn Int] (head-of p callform)))
-    (let (([ef Int] (if (< opn 0) -1 (effect-find p (name-of p opn)))))
+  (let ((opn #:of Int (head-of p callform)))
+    (let ((ef #:of Int (if (< opn 0) -1 (effect-find p (name-of p opn)))))
       (if (< ef 0)
         (begin
           (diag p callform "call/alg expects an operation call")
@@ -1185,11 +1185,11 @@
           (elab-effect-args p callform ef tenv ret) expected tenv ret)))))
 
 (define [(elab-callalg-one [p Prog] [node Int] [clause Int] [ef Int] [args Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([rty Int] (ef-rty p ef)))
-    (let (([binding Int] (clause-binding p clause))
-        ([body-first Int] (if (< clause 0) -1 (next-of p (head-of p clause)))))
-      (let (([flat Int] (elab-flat-inline p node ef args tenv ret))
-          ([kvar Int] (var-new p
+  (let ((rty #:of Int (ef-rty p ef)))
+    (let ((binding #:of Int (clause-binding p clause))
+        (body-first #:of Int (if (< clause 0) -1 (next-of p (head-of p clause)))))
+      (let ((flat #:of Int (elab-flat-inline p node ef args tenv ret))
+          (kvar #:of Int (var-new p
                         (if (< binding 0) (add-node (. p arena) 0 "$resumed" 0) binding)
                         rty)))
         (begin
@@ -1199,7 +1199,7 @@
             (begin
               (scope-push p)
               (scope-bind p kvar)
-              (let (([body Int] (if (< body-first 0) (c-unit p)
+              (let ((body #:of Int (if (< body-first 0) (c-unit p)
                                   (elab-body p body-first -1 tenv ret))))
                 (begin
                   (scope-pop p)
@@ -1215,7 +1215,7 @@
     (begin
       (scope-push p)
       (scope-bind p kvar)
-      (let (([body Int] (elab-body p body-first -1 tenv ret)))
+      (let ((body #:of Int (elab-body p body-first -1 tenv ret)))
         (begin
           (scope-pop p)
           (coerce-to p node
@@ -1228,7 +1228,7 @@
 ;;; worklist never leaves an unsolved metavariable behind
 ;;; (`pass-type-complete`, `docs/compiler.md` §3).
 (define [(elab-default-answer [p Prog] [ty Int]) Int]
-  (let (([tt Types] (. p types)))
+  (let ((tt #:of Types (. p types)))
     (if (and (= (ty-is-mvar ty) 1) (= (ty-is-mvar (ty-solved tt ty)) 1))
       (ty-bind tt ty TY-HANDLE)
       0)))
@@ -1244,15 +1244,15 @@
 ;;; dispatch by jumping back to the loop.
 
 (define [(elab-protocol [p Prog] [node Int] [sg Int] [start Int] [nodes Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([rty Int] (if (< expected 0) (ty-mvar-fresh p) expected)))
+  (let ((rty #:of Int (if (< expected 0) (ty-mvar-fresh p) expected)))
     (if (or (< sg 0) (< start 0))
       (begin
         (diag p node "call/alg #:start needs a known signature")
         (coerce-to p node (c-unit p) expected))
-      (let (([idx (Vec Int)] (vec-new))
-          ([pvars (Vec Int)] (vec-new))
-          ([ptys (Vec Int)] (vec-new))
-          ([nbodies (Vec Int)] (vec-new)))
+      (let ((idx #:of (Vec Int) (vec-new))
+          (pvars #:of (Vec Int) (vec-new))
+          (ptys #:of (Vec Int) (vec-new))
+          (nbodies #:of (Vec Int) (vec-new)))
         (begin
           (proto-collect p sg nodes idx pvars ptys nbodies tenv)
           (if (= (vec-len idx) 0)
@@ -1271,16 +1271,16 @@
       (proto-collect p sg (next-of p nodes) idx pvars ptys nbodies tenv))))
 
 (define [(proto-collect-one [p Prog] [sg Int] [nd Int] [idx (Vec Int)] [pvars (Vec Int)] [ptys (Vec Int)] [nbodies (Vec Int)] [tenv (Vec Int)]) Int]
-  (let (([hdr Int] (if (= (kind-of p nd) KIND-LIST) (child p nd 1) -1)))
+  (let ((hdr #:of Int (if (= (is-list? p nd) 1) (child p nd 1) -1)))
     (if (< hdr 0)
       (begin (diag p nd "malformed primal node") 0)
-      (let (([state-n Int] (head-of p hdr))) (let (([sid Int] (if (< state-n 0) -1
+      (let ((state-n #:of Int (head-of p hdr))) (let ((sid #:of Int (if (< state-n 0) -1
                        (spine-find p (sig-primals p sg) (name-of p state-n))))) 
         (if (< sid 0)
           (begin (diag p nd "node for an unknown primal state") 0)
-          (let (([pv (Vec Int)] (vec-new))
-              ([pt (Vec Int)] (vec-new))
-              ([kv (Vec Int)] (vec-new)))
+          (let ((pv #:of (Vec Int) (vec-new))
+              (pt #:of (Vec Int) (vec-new))
+              (kv #:of (Vec Int) (vec-new)))
             (begin
               (vec-push! kv -1)
               (vec-push! kv 0)
@@ -1292,20 +1292,20 @@
               0))))))))
 
 (define [(node-param-vars [p Prog] [i Int] [pvars (Vec Int)]) (Vec Int)]
-  (let (([out (Vec Int)] (vec-new))
-      ([c Core] (. p core)))
+  (let ((out #:of (Vec Int) (vec-new))
+      (c #:of Core (. p core)))
     (begin
-      (let loop (([q Int] (vec-at pvars i)))
+      (let loop ((q #:of Int (vec-at pvars i)))
         (if (>= q 0)
           (begin (vec-push! out (p-a c q)) (loop (p-b c q)))
           0))
       out)))
 
 (define [(node-param-tys [p Prog] [i Int] [ptys (Vec Int)]) (Vec Int)]
-  (let (([out (Vec Int)] (vec-new))
-      ([c Core] (. p core)))
+  (let ((out #:of (Vec Int) (vec-new))
+      (c #:of Core (. p core)))
     (begin
-      (let loop (([q Int] (vec-at ptys i)))
+      (let loop ((q #:of Int (vec-at ptys i)))
         (if (>= q 0)
           (begin (vec-push! out (p-a c q)) (loop (p-b c q)))
           0))
@@ -1324,19 +1324,19 @@
     (elab-unbox p (c-local p pl TY-HANDLE) ty)))
 
 (define [(proto-driver [p Prog] [at Int] [sg Int] [start Int] [idx (Vec Int)] [pvars (Vec Int)] [ptys (Vec Int)] [nbodies (Vec Int)] [rty Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([a Arena] (. p arena))) (let (([sv Int] (var-new p (add-node a 0 "$state" 0) TY-INT))) (let (([pl Int] (var-new p (add-node a 0 "$payload" 0) TY-HANDLE))
-      ([loop Int] (prog-mk p OP-LOOP -1 -1 -1 -1 rty))) (let (([kv Int] (var-new p (add-node a 0 "k" 0) TY-HANDLE))
-      ([start-n Int] (head-of p start))) (let (([startidx Int] (if (< start-n 0) 0
+  (let ((a #:of Arena (. p arena))) (let ((sv #:of Int (var-new p (add-node a 0 "$state" 0) TY-INT))) (let ((pl #:of Int (var-new p (add-node a 0 "$payload" 0) TY-HANDLE))
+      (loop #:of Int (prog-mk p OP-LOOP -1 -1 -1 -1 rty))) (let ((kv #:of Int (var-new p (add-node a 0 "k" 0) TY-HANDLE))
+      (start-n #:of Int (head-of p start))) (let ((startidx #:of Int (if (< start-n 0) 0
                          (spine-find p (sig-primals p sg) (name-of p start-n))))) 
     (begin
       ;; the initial payload: the start state's arguments, boxed
       (proto-cover p loop sg idx)
-      (let (([initargs (Vec Int)] (vec-new))
-          ([flat Int] (flat-sig? p sg)))
+      (let ((initargs #:of (Vec Int) (vec-new))
+          (flat #:of Int (flat-sig? p sg)))
         (begin
           (proto-start-args p start idx ptys initargs tenv ret)
-          (let (([inits (Vec Int)] (vec-new))
-              ([bodies (Vec Int)] (vec-new)))
+          (let ((inits #:of (Vec Int) (vec-new))
+              (bodies #:of (Vec Int) (vec-new)))
             (begin
               (vec-push! inits (c-int p startidx))
               (vec-push! inits (proto-start-payload p flat initargs))
@@ -1347,9 +1347,9 @@
               (proto-bodies p idx nbodies pvars ptys bodies pl rty tenv ret)
               (proto-pop p)
               (scope-pop p)
-              (let (([fin Int] (proto-unpack p flat pl rty)))
-              (let (([dropv Int] (c-coerce p (c-unit p) rty rty)))
-              (let (([chain Int] (proto-chain p at idx bodies (- (vec-len idx) 1)
+              (let ((fin #:of Int (proto-unpack p flat pl rty)))
+              (let ((dropv #:of Int (c-coerce p (c-unit p) rty rty)))
+              (let ((chain #:of Int (proto-chain p at idx bodies (- (vec-len idx) 1)
                                    (c-if p
                                      (c-prim p PRIM-EQ
                                        (c-list p (c-local p sv TY-INT)
@@ -1357,7 +1357,7 @@
                                        TY-BOOL)
                                      dropv fin rty)
                                    sv)))
-                (let (([params (Vec Int)] (vec-new)))
+                (let ((params #:of (Vec Int) (vec-new)))
                   (begin
                     (vec-push! params sv)
                     (vec-push! params pl)
@@ -1369,16 +1369,16 @@
 ;;; The declared parameter types of the `#:start` node, flattened into one
 ;;; vector (the self-hosted type checker has no `(Vec (Vec Int))`).
 (define [(proto-start-tys [p Prog] [idx (Vec Int)] [ptys (Vec Int)] [startidx Int]) (Vec Int)]
-  (let (([out (Vec Int)] (vec-new)))
+  (let ((out #:of (Vec Int) (vec-new)))
     (begin
-      (let loop (([k Int] 0))
+      (let loop ((k #:of Int 0))
         (if (>= k (vec-len idx))
           0
           (begin
             (if (= (vec-at idx k) startidx)
-              (let (([ts (Vec Int)] (node-param-tys p k ptys)))
+              (let ((ts #:of (Vec Int) (node-param-tys p k ptys)))
                 (begin
-                  (let cp (([j Int] 0))
+                  (let cp ((j #:of Int 0))
                     (if (>= j (vec-len ts))
                       0
                       (begin (vec-push! out (vec-at ts j)) (cp (+ j 1)))))
@@ -1388,9 +1388,9 @@
       out)))
 
 (define [(proto-start-args [p Prog] [start Int] [idx (Vec Int)] [ptys (Vec Int)] [out (Vec Int)] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([tys (Vec Int)] (proto-start-tys p idx ptys (proto-start-index p start)))
-      ([q Int] (next-of p (head-of p start))))
-    (let loop (([a Int] q) ([k Int] 0))
+  (let ((tys #:of (Vec Int) (proto-start-tys p idx ptys (proto-start-index p start)))
+      (q #:of Int (next-of p (head-of p start))))
+    (let loop ((a #:of Int q) (k #:of Int 0))
       (if (< a 0)
         0
         (begin
@@ -1400,11 +1400,11 @@
 
 ;;; The primal index of the `#:start` state.
 (define [(proto-start-index [p Prog] [start Int]) Int]
-  (let (([h Int] (head-of p start))
-      ([sg Int] (proto-sig p)))
+  (let ((h #:of Int (head-of p start))
+      (sg #:of Int (proto-sig p)))
     (if (or (< h 0) (< sg 0))
       0
-      (let (([i Int] (spine-find p (sig-primals p sg) (name-of p h))))
+      (let ((i #:of Int (spine-find p (sig-primals p sg) (name-of p h))))
         (if (< i 0) 0 i)))))
 
 ;;; Pack the initial node arguments into one payload slot.
@@ -1417,7 +1417,7 @@
 
 ;;; Elaborate every primal node body into `bodies`.
 (define [(proto-bodies [p Prog] [idx (Vec Int)] [nbodies (Vec Int)] [pvars (Vec Int)] [ptys (Vec Int)] [bodies (Vec Int)] [pl Int] [rty Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let loop (([i Int] 0))
+  (let loop ((i #:of Int 0))
     (if (>= i (vec-len idx))
       0
       (begin
@@ -1431,9 +1431,9 @@
     (scope-push p)
     (bind-vars p pv)
     (scope-bind p (proto-kvar p))
-    (let (([sg Int] (proto-sig p)))
-    (let (([flat Int] (flat-sig? p sg))
-        ([body Int] (if (< first 0) (c-unit p) (elab-body p first -1 tenv ret))))
+    (let ((sg #:of Int (proto-sig p)))
+    (let ((flat #:of Int (flat-sig? p sg))
+        (body #:of Int (if (< first 0) (c-unit p) (elab-body p first -1 tenv ret))))
       (begin
         (scope-pop p)
         (if (= (vec-len pv) 0)
@@ -1448,7 +1448,7 @@
 (define [(proto-chain [p Prog] [at Int] [idx (Vec Int)] [bodies (Vec Int)] [k Int] [acc Int] [sv Int]) Int]
   (if (< k 0)
     acc
-    (let (([test Int] (c-prim p PRIM-EQ
+    (let ((test #:of Int (c-prim p PRIM-EQ
                         (c-list p (c-local p sv TY-INT)
                           (c-list p (c-int p (vec-at idx k)) -1))
                         TY-BOOL)))
@@ -1466,7 +1466,7 @@
       0
       (if (= (is-kw (name-of p n)) 1)
         1
-        (let (([sg Int] (proto-sig p)))
+        (let ((sg #:of Int (proto-sig p)))
           (if (< sg 0)
             0
             (if (>= (spine-find p (sig-primals p sg) (name-of p n)) 0) 1 0)))))))
@@ -1477,17 +1477,17 @@
     ST-RESUME
     (if (not (= (kind-of p n) KIND-SYM))
       ST-RESUME
-      (let (([t String] (name-of p n)))
+      (let ((t #:of String (name-of p n)))
         (if (str= t "#:fin")
           ST-FIN
           (if (str= t "#:drop")
             ST-DROP
             (if (str= t "#:resume")
               ST-RESUME
-              (let (([sg Int] (proto-sig p)))
+              (let ((sg #:of Int (proto-sig p)))
                 (if (< sg 0)
                   ST-RESUME
-                  (let (([i Int] (spine-find p (sig-primals p sg) t)))
+                  (let ((i #:of Int (spine-find p (sig-primals p sg) t)))
                     ;; an unknown branch tag stays `-1` so that
                     ;; `pass-proto-verify` can reject it instead of silently
                     ;; turning it into an in-place resume
@@ -1514,21 +1514,21 @@
     0))
 
 (define [(proto-note-continue [p Prog] [node Int] [code Int]) Int]
-  (let (([sg Int] (proto-sig p)))
+  (let ((sg #:of Int (proto-sig p)))
     (if (< sg 0) 0 (proto-note p 3 node sg code))))
 
 ;;; Record the primal states a freshly built dispatch loop covers.
 (define [(proto-cover [p Prog] [loop Int] [sg Int] [idx (Vec Int)]) Int]
   (begin
     (proto-note p 1 loop sg 0)
-    (let loop2 (([k Int] 0))
+    (let loop2 ((k #:of Int 0))
       (if (>= k (vec-len idx))
         0
         (begin (proto-note p 2 loop (vec-at idx k) 0) (loop2 (+ k 1)))))))
 
 (define [(elab-continue [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([k-n Int] (child p node 1))
-      ([sel-n Int] (child p node 2)))
+  (let ((k-n #:of Int (child p node 1))
+      (sel-n #:of Int (child p node 2)))
     (if (< k-n 0)
       (begin
         (diag p node "continue expects a continuation")
@@ -1537,9 +1537,9 @@
 
 ;;; A `continue` / `(method k edge args...)` transfer, after resolving `kv`.
 (define [(elab-continue-at [p Prog] [node Int] [kv Int] [sel-n Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([sel Int] (selector? p sel-n)))
-    (let (([code Int] (if (= sel 1) (selector-code p sel-n) ST-RESUME)))
-      (let (([val-n Int] (if (= sel 1) (child p node 3) (child p node 2))))
+  (let ((sel #:of Int (selector? p sel-n)))
+    (let ((code #:of Int (if (= sel 1) (selector-code p sel-n) ST-RESUME)))
+      (let ((val-n #:of Int (if (= sel 1) (child p node 3) (child p node 2))))
         (cond
           ;; `#:mode #:flat`: the handler body was inlined, so its `k` is the
           ;; answer of the action.
@@ -1556,8 +1556,8 @@
 
 ;;; `(method k Sig:(node:)edge args...)` == `(continue k edge args...)`.
 (define [(elab-method [p Prog] [node Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([k-n Int] (child p node 1))
-      ([sel-n Int] (child p node 2)))
+  (let ((k-n #:of Int (child p node 1))
+      (sel-n #:of Int (child p node 2)))
     (if (or (< k-n 0) (< sel-n 0))
       (begin
         (diag p node "method expects a continuation and a protocol edge")
@@ -1566,14 +1566,14 @@
 
 ;;; A primal node's `k` re-enters the dispatch loop of its `call/alg #:start`.
 (define [(elab-continue-recur [p Prog] [node Int] [code Int] [val-n Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([loop Int] (proto-loop p)))
+  (let ((loop #:of Int (proto-loop p)))
     (if (< loop 0)
       (begin
         (diag p node "continue of a protocol state outside call/alg #:start")
         (coerce-to p node (c-unit p) expected))
-      (let (([v Int] (if (< val-n 0) (c-unit p) (elab-expr p val-n -1 tenv ret)))
-          ([args (Vec Int)] (vec-new))
-          ([sg Int] (proto-sig p)))
+      (let ((v #:of Int (if (< val-n 0) (c-unit p) (elab-expr p val-n -1 tenv ret)))
+          (args #:of (Vec Int) (vec-new))
+          (sg #:of Int (proto-sig p)))
         (begin
           (vec-push! args (c-int p code))
           (vec-push! args
@@ -1586,7 +1586,7 @@
 
 ;;; A handler's `k` resumes the perform site (a protocol action carries a cell).
 (define [(elab-continue-resume [p Prog] [node Int] [kv Int] [code Int] [val-n Int] [expected Int] [tenv (Vec Int)] [ret Int]) Int]
-  (let (([v Int] (if (< val-n 0) (c-unit p) (elab-expr p val-n -1 tenv ret))))
+  (let ((v #:of Int (if (< val-n 0) (c-unit p) (elab-expr p val-n -1 tenv ret))))
     (if (< kv 0)
       (begin
         (diag p node "continue expects a bound continuation")

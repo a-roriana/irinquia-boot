@@ -1,0 +1,96 @@
+;;; std/elab/ref.irq — the staged-place sugars (`lease` / `transit!`).
+;;;
+;;; Both are pure surface expansions over the protocol engine, exactly the
+;;; shape `docs/syntax.md` §8.1 documents and the core elaborator used to
+;;; synthesise itself:
+;;;
+;;;   (let (((lease r) e)) body ...)
+;;;     ~~> (with-alg (e) (call/alg (mk-lease) ((send r) <body>)))
+;;;   (transit! r v)  ~~> (begin (set! (&* r) v) (call/alg (commit) ((done) (Unit))))
+;;;   (transit! r)    ~~> (call/alg (commit) ((done) (Unit)))
+;;;
+;;; `let` is claimed here, so every `let` is offered to `elab-let-rewrite`
+;;; first; a form that is not a lease pattern comes back byte-identical and the
+;;; driver keeps descending into it.  A bare `selfhost` claims nothing, so
+;;; `lease`/`transit!` are rejected outright there.
+
+(module std:elab:ref)
+
+(import std:elab:base)
+
+;;; --- the claim table -------------------------------------------------------
+
+(define #:pub [(elab-ref-claim [head String]) Bool]
+  (if (str= head "let") #t (if (str= head "transit!") #t #f)))
+
+;;; --- helpers ---------------------------------------------------------------
+
+;;; `(call/alg (commit) ((done) (Unit)))`
+(define [(sx-commit) String]
+  (sx-call "call/alg"
+    (sx2 (sx-list (sx1 "commit"))
+         (sx-list (sx1 (sx-list (sx1 "done")))))))
+
+;;; Is this one binding a `((lease r) e)` pattern?
+(define [(sx-lease-bind? [b String]) Bool]
+  (let ((p #:of (Vec String) (sx-parts b)))
+    (if (< (vec-len p) 2)
+      #f
+      (let ((q #:of (Vec String) (sx-parts (vec-at p 0))))
+        (if (= (vec-len q) 0)
+          #f
+          (str= (vec-at q 0) "lease"))))))
+
+;;; --- `transit!` -------------------------------------------------------------
+
+(define [(sx-transit [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (let ((n #:of Int (vec-len a)))
+      (if (= n 0)
+        form
+        (if (= n 1)
+          (sx-commit)
+          (if (> n 2)
+            form
+            (sx-call "begin"
+              (sx2 (sx-call "set!" (sx2 (sx-call "&*" (sx1 (vec-at a 0)))
+                                       (vec-at a 1)))
+                   (sx-commit)))))))))
+
+;;; --- `lease` ----------------------------------------------------------------
+
+;;; `(let (((lease r) e) rest ...) body ...)`
+(define [(sx-lease [form String]) String]
+  (let ((a #:of (Vec String) (sx-args form)))
+    (if (< (vec-len a) 2)
+      form
+      (let ((bs #:of (Vec String) (sx-parts (vec-at a 0))))
+        (if (= (vec-len bs) 0)
+          form
+          (let ((bparts #:of (Vec String) (sx-parts (vec-at bs 0))))
+            (if (< (vec-len bparts) 2)
+              form
+              (if (not (sx-lease-bind? (vec-at bs 0)))
+                form
+                (let ((bp #:of (Vec String) (sx-parts (vec-at bparts 0))))
+                  (if (< (vec-len bp) 2)
+                    form
+                    (let ((r #:of String (vec-at bp 1))
+                          (e #:of String (vec-at bparts 1))
+                          (rest #:of (Vec String) (sx-from bs 1))
+                          (body #:of (Vec String) (sx-from a 1)))
+                      (let ((inner #:of String (if (= (vec-len rest) 0)
+                                (sx-body a 1)
+                                (sx-call "let" (sx-cons (sx-list rest) body)))))
+                        (let ((pat #:of (Vec String) (sx-cons "send" (sx1 r))))
+                          (let ((clause #:of String (sx-list (sx2 (sx-form pat) inner))))
+                            (sx-call "with-alg"
+                              (sx2 (sx-list (sx1 e))
+                                   (sx-call "call/alg"
+                                     (sx2 (sx-list (sx1 "mk-lease")) clause))))))))))))))))))
+
+;;; --- the entry points the `Elab` algebra dispatches to ---------------------
+
+(define #:pub [(elab-ref-rewrite [head String] [form String]) String]
+  (if (str= head "transit!") (sx-transit form)
+    (if (str= head "let") (sx-lease form) form)))

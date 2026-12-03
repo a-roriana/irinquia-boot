@@ -1,0 +1,45 @@
+;;; std/elab.irq — the assembled stdlib elaboration algebra.
+;;;
+;;; This is the *other* half of the decoupling: `selfhost/` owns the `Elab`
+;;; signature and a bare `elab-none` (`selfhost/main.irq`), while everything a
+;;; stdlib surface form needs lives here and in `std/elab/{sugar,ref,build}`.
+;;; An assembled compiler is nothing more than an entry point that installs
+;;; this algebra with `with-alg` — see `compiler.irq` at the repository root,
+;;; or the entry `std/build.irq` generates for a manifest's `#:elab (...)`.
+;;;
+;;; Which modules are live is decided by which entry point imports them: this
+;;; unit always pulls in all three rule sets, and a generated entry may import
+;;; a subset and assemble its own algebra out of their `elab-*-claim` /
+;;; `elab-*-rewrite` pairs.
+
+(module std:elab)
+
+(import ../selfhost/elab_hook)
+(import ../selfhost/driver)
+(import std:elab:sugar)
+(import std:elab:ref)
+(import std:elab:build)
+
+;;; Does any installed rule set claim this head?
+(define #:pub [(elab-all-claim [head String]) Bool]
+  (if (elab-sugar-claim head)
+    #t
+    (if (elab-ref-claim head) #t (elab-build-claim head))))
+
+;;; The first rule that actually *changes* the form wins; a rule that returns
+;;; its input byte-identical did not own it, so the next one gets a turn.
+;;; Returning the input unchanged all the way out leaves the form for the core
+;;; elaborator (which then reports an unknown head, or elaborates it normally).
+(define #:pub [(elab-all-rewrite [head String] [form String]) String]
+  (let ((a #:of String (elab-sugar-rewrite head form)))
+    (if (not (str= a form))
+      a
+      (let ((b #:of String (elab-ref-rewrite head form)))
+        (if (not (str= b form))
+          b
+          (elab-build-rewrite head form))))))
+
+;;; The algebra an assembled compiler installs lives in the *entry point*
+;;; (`compiler.irq`, or the entry `std/build.irq` generates): a `#:pub`
+;;; `define-alg` that carries `#:effect` handlers does not survive a
+;;; cross-unit `with-alg`, so the entry defines it right where it installs it.

@@ -28,16 +28,6 @@ theorem ctx_shiftR_get_ty {tv d n : Nat} (Γ : Ctx tv d n) (z : Fin n) :
       | zero => rfl
       | succ z' => exact ih z'
 
-/-- `Ctx.cut` preserves entry types. -/
-theorem ctx_cut_get_ty {tv d n : Nat} (k : Fin d) (Γ : Ctx tv d n) (z : Fin n) :
-    ((Ctx.cut k Γ).get z).ty = (Γ.get z).ty := by
-  induction Γ with
-  | empty => exact Fin.elim0 z
-  | extend b Γ ih =>
-      cases z using Fin.cases with
-      | zero => cases hc : b.ty.survivesCut k <;> simp [Ctx.cut, hc] <;> rfl
-      | succ z' => exact ih z'
-
 /-- The unique-result-type property of `Typing` on `SupportedFrag` terms. -/
 theorem typing_frag_ty {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
@@ -136,13 +126,6 @@ theorem typing_frag_ty {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
   | tBorrowOuter _ _ _ =>
       intro F aF hf hz
       nomatch hf
-  | tEndReg hsc h ih =>
-      intro F aF hf hz
-      cases hf with | endReg hf1 =>
-        exact ih _ _ hf1 (by
-          intro z
-          simp [ctx_cut_get_ty]
-          exact hz z)
   | tNew hl hK hwf h ih =>
       intro F aF hf hz
       cases hf with | new _ _ _ hf1 => rw [ih F _ hf1 hz]
