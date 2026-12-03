@@ -803,12 +803,133 @@ theorem closureEntry_out_qual_zero {tv d : Nat} {r : Reg d} {m : Modality}
                     exact Or.inr ⟨hz, Or.inl hm1⟩
                 | uomega => exact False.elim (absurd hq.2 (by simp [Upper.le]))
 
+/-! ### The phantom protocol state of a type
+
+The protocol state stored in a `contP` type (`Ty.contP r m g q`) is *phantom*: none of the
+predicates of the fragment (`SupportedTy`, `SupportedCtx`, `tyMod`, `TyPlain`, `wfAt`,
+`noPromptB`, `occTV`, `rtOfP`) inspects it.
+
+`SupportedFrag.withAlgAct` nevertheless introduces its context entry with an *arbitrary*
+state, so a fragment paired with a `Typing` derivation may disagree with it in exactly these
+state ids.  `stripQ` erases them, and "the entry types agree modulo `stripQ`" is the invariant
+the erasure induction carries (see `Proofs.EraseTyping`).
+
+Note that `stripQ a = stripQ b` is an ordinary equality, so it is reflexive, symmetric and
+transitive for free, and every constructor splits with `injection`. -/
+
+/-- Erase the phantom protocol state of every `contP` occurring in a type. -/
+def stripQ {tv d : Nat} : Ty tv d → Ty tv d
+  | .var i              => .var i
+  | .unit               => .unit
+  | .bot                => .bot
+  | .prod a b           => .prod (stripQ a) (stripQ b)
+  | .sum a b            => .sum (stripQ a) (stripQ b)
+  | .mu body            => .mu (stripQ body)
+  | .arrow r m a b      => .arrow r m (stripQ a) (stripQ b)
+  | .forallTy k body    => .forallTy k (stripQ body)
+  | .forallReg r m bd a => .forallReg r m bd (stripQ a)
+  | .forallMod m1 m2 a  => .forallMod m1 m2 (stripQ a)
+  | .forallSig s a      => .forallSig s (stripQ a)
+  | .algPass r m s aid  => .algPass r m s aid
+  | .algAct r m g b aid => .algAct r m g (stripQ b) aid
+  | .dyn s b            => .dyn s (stripQ b)
+  | .ref r m a          => .ref r m (stripQ a)
+  | .contP r m g _      => .contP r m g 0
+  | .contD r m g q b    => .contD r m g q (stripQ b)
+
+@[simp] theorem stripQ_var {tv d : Nat} (i : Fin tv) : stripQ (.var i : Ty tv d) = .var i := rfl
+
+@[simp] theorem stripQ_unit {tv d : Nat} : stripQ (.unit : Ty tv d) = .unit := rfl
+
+@[simp] theorem stripQ_prod {tv d : Nat} (a b : Ty tv d) :
+    stripQ (.prod a b) = .prod (stripQ a) (stripQ b) := rfl
+
+@[simp] theorem stripQ_arrow {tv d : Nat} (r : Reg d) (m : Modality) (a b : Ty tv d) :
+    stripQ (.arrow r m a b) = .arrow r m (stripQ a) (stripQ b) := rfl
+
+@[simp] theorem stripQ_contP {tv d : Nat} (r : Reg d) (m : Modality) (g : ProtoId) (q : StateId) :
+    stripQ (.contP r m g q : Ty tv d) = .contP r m g 0 := rfl
+
+@[simp] theorem stripQ_bot {tv d : Nat} : stripQ (.bot : Ty tv d) = .bot := rfl
+
+@[simp] theorem stripQ_sum {tv d : Nat} (a b : Ty tv d) :
+    stripQ (.sum a b) = .sum (stripQ a) (stripQ b) := rfl
+
+@[simp] theorem stripQ_mu {tv d : Nat} (body : Ty (tv + 1) d) :
+    stripQ (.mu body) = .mu (stripQ body) := rfl
+
+@[simp] theorem stripQ_forallTy {tv d : Nat} (k : Kind) (body : Ty (tv + 1) d) :
+    stripQ (.forallTy k body) = .forallTy k (stripQ body) := rfl
+
+@[simp] theorem stripQ_forallReg {tv d : Nat} (r : Reg d) (m : Modality) (bd : Reg d) (a : Ty tv d) :
+    stripQ (.forallReg r m bd a) = .forallReg r m bd (stripQ a) := rfl
+
+@[simp] theorem stripQ_forallMod {tv d : Nat} (m1 m2 : Modality) (a : Ty tv d) :
+    stripQ (.forallMod m1 m2 a) = .forallMod m1 m2 (stripQ a) := rfl
+
+@[simp] theorem stripQ_forallSig {tv d : Nat} (s : SigId) (a : Ty tv d) :
+    stripQ (.forallSig s a) = .forallSig s (stripQ a) := rfl
+
+@[simp] theorem stripQ_algPass {tv d : Nat} (r : Reg d) (m : Modality) (s : SigId) (aid : AlgId) :
+    stripQ (.algPass r m s aid : Ty tv d) = .algPass r m s aid := rfl
+
+@[simp] theorem stripQ_algAct {tv d : Nat} (r : Reg d) (m : Modality) (g : ProtoId)
+    (b : Ty tv d) (aid : AlgId) :
+    stripQ (.algAct r m g b aid) = .algAct r m g (stripQ b) aid := rfl
+
+@[simp] theorem stripQ_dyn {tv d : Nat} (s : SigId) (b : Ty tv d) :
+    stripQ (.dyn s b) = .dyn s (stripQ b) := rfl
+
+@[simp] theorem stripQ_ref {tv d : Nat} (r : Reg d) (m : Modality) (a : Ty tv d) :
+    stripQ (.ref r m a) = .ref r m (stripQ a) := rfl
+
+@[simp] theorem stripQ_contD {tv d : Nat} (r : Reg d) (m : Modality) (g : ProtoId) (q : StateId)
+    (b : Ty tv d) :
+    stripQ (.contD r m g q b) = .contD r m g q (stripQ b) := rfl
+
+/-- `stripQ` commutes with the region shift. -/
+theorem stripQ_shiftR {tv d : Nat} (a : Ty tv d) :
+    stripQ a.shiftR = (stripQ a).shiftR := by
+  induction a <;> simp_all [Ty.shiftR, Reg.shift]
+
+/-- `stripQ`-congruence under the region shift. -/
+theorem stripQ_shiftR_congr {tv d : Nat} {a b : Ty tv d} (h : stripQ a = stripQ b) :
+    stripQ a.shiftR = stripQ b.shiftR := by
+  rw [stripQ_shiftR, stripQ_shiftR, h]
+
+/-- `tyMod(Δ, ·)` ignores the phantom protocol state. -/
+theorem tyMod_stripQ {tv d : Nat} (Δ : TyEnv tv) :
+    ∀ (a : Ty tv d), tyMod Δ (stripQ a) = tyMod Δ a := by
+  intro a
+  induction a with
+  | mu body ih => simp only [stripQ_mu, tyMod, ih]
+  | forallTy k body ih => simp only [stripQ_forallTy, tyMod, ih]
+  | forallMod m1 m2 a ih => simp only [stripQ_forallMod, tyMod, ih]
+  | forallSig s a ih => simp only [stripQ_forallSig, tyMod, ih]
+  | var i => rfl
+  | unit => rfl
+  | bot => rfl
+  | prod a b iha ihb => simp only [stripQ_prod, tyMod, iha, ihb]
+  | sum a b iha ihb => simp only [stripQ_sum, tyMod, iha, ihb]
+  | arrow r m a b iha ihb => rfl
+  | forallReg r m bd a ih => rfl
+  | algPass r m s aid => rfl
+  | algAct r m g b aid ih => simp only [stripQ_algAct, tyMod]
+  | dyn s b ih => simp only [stripQ_dyn, tyMod]
+  | ref r m a ih => rfl
+  | contP r m g q => rfl
+  | contD r m g q b ih => simp only [stripQ_contD, tyMod]
+
+theorem tyMod_congr {tv d : Nat} {Δ : TyEnv tv} {a b : Ty tv d}
+    (h : stripQ a = stripQ b) : tyMod Δ a = tyMod Δ b := by
+  rw [← tyMod_stripQ Δ a, h, tyMod_stripQ Δ b]
+
 set_option linter.unusedVariables false in
 theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
     (ht : Typing Δ Γ_in t a Γ_out) :
     ∀ (F_in : Ctx tv d n) (aF : Ty tv d), SupportedFrag Δ F_in t aF →
-      ∀ z : Fin n, (F_in.get z).ty = (Γ_in.get z).ty →
+      ∀ z : Fin n, stripQ (F_in.get z).ty = stripQ (Γ_in.get z).ty →
         (usageQual (Γ_in.get z).mod →
           (((Γ_out.get z).mod.lower = .l1 ∧
               Upper.le (Γ_out.get z).mod.upper .u1 = true) ∨
@@ -957,7 +1078,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := ih1 F_in _ hf1 z hpt
           obtain ⟨c21, c22, c23, c24, c25, c26⟩ := ih2 F_in _ hf2 z
-            (hpt.trans (typing_out_ty h1 z).symm)
+            (hpt.trans (congrArg stripQ (typing_out_ty h1 z)).symm)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq
             have h11 := c11 hq
@@ -1166,7 +1287,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 F_in _ hf2 z
-            (hpt.trans (typing_out_ty R1 z).symm)
+            (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq
             have h11 := c11 hq
@@ -1252,7 +1373,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 F_in _ hf2 z
-            (hpt.trans (typing_out_ty R1 z).symm)
+            (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq
             have h11 := c11 hq
@@ -1419,7 +1540,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 F_in _ hf2 z
-            (hpt.trans (typing_out_ty R1 z).symm)
+            (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq
             have h11 := c11 hq
@@ -1506,7 +1627,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 _ _ hf2 z.succ
-            (hpt.trans (typing_out_ty R1 z).symm)
+            (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq
             have h11 := c11 hq
@@ -1600,7 +1721,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           intro z hpt
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨c21, c22, c23, c24, c25, c26⟩ := IH2 _ _ hf2 z.succ
-            (hpt.trans (typing_out_ty R1 z).symm)
+            (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
           · intro hq
             have h11 := c11 hq
@@ -1696,7 +1817,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
           obtain ⟨d21, d22, d23, d24, d25, d26⟩ := IH2 _ _ hf2 z.succ (by
             rw [extend_get_succ, ctx_shiftR_get, extend_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
-            exact congrArg Ty.shiftR (hpt.trans (typing_out_ty R1 z).symm))
+            exact stripQ_shiftR_congr (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm))
           simp only [ctx_popLocal_get, entryPop]
 
           refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -1812,7 +1933,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     | lam _ _ _ _ _ hf =>
       obtain ⟨hcl1, hcl2, hcl3, hl1, hl2, hl3, hdisz, hcase⟩ := HCL z
       obtain ⟨d21, d22, d23, d24, d25, d26⟩ := IH _ _ hf z.succ (by
-        rw [extend_get_succ]; exact hpt.trans hcl1.symm)
+        rw [extend_get_succ]; exact hpt.trans (congrArg stripQ hcl1).symm)
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · -- clause 1
         intro hq
@@ -2009,7 +2130,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     | split hf1 _ _ _ _ hf =>
       obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
       obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
-        IH2 _ _ hf z.succ.succ (hpt.trans (typing_out_ty R1 z).symm)
+        IH2 _ _ hf z.succ.succ (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · intro hq
         have h11 := c11 hq
@@ -2092,9 +2213,9 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     | case hf1 _ _ _ _ hf2 hf3 hflow huses =>
       obtain ⟨c11, c12, c13, c14, c15, c16⟩ := IH1 F_in _ hf1 z hpt
       obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
-        IH2 _ _ hf2 z.succ (hpt.trans (typing_out_ty R1 z).symm)
+        IH2 _ _ hf2 z.succ (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
       obtain ⟨f21, f22, f23, f24, f25, f26⟩ :=
-        IH3 _ _ hf3 z.succ (hpt.trans (typing_out_ty R1 z).symm)
+        IH3 _ _ hf3 z.succ (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm)
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · intro hq
         have h11 := c11 hq
@@ -2128,7 +2249,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
           rw [typing_out_ty R1 z]
           exact hty
         have htyF : (tyMod Δ (F_in.get z).ty).lower = .l1 := by
-          rw [hpt]
+          rw [tyMod_congr hpt]
           exact hty
         have huses0 : oblCount (erase e1) z.succ = 0 ∧ oblCount (erase e2) z.succ = 0 :=
           huses z htyF
@@ -2193,7 +2314,7 @@ theorem usage_lin_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
       obtain ⟨d21, d22, d23, d24, d25, d26⟩ :=
         IH2 _ _ hf2 z.succ (by
             rw [extend_get_succ, ctx_shiftR_get, extend_get_succ, ctx_shiftR_get, entryShiftR, entryShiftR]
-            exact congrArg Ty.shiftR (hpt.trans (typing_out_ty R1 z).symm))
+            exact stripQ_shiftR_congr (hpt.trans (congrArg stripQ (typing_out_ty R1 z)).symm))
       simp only [ctx_popLocal_get, entryPop]
       refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
       · intro hq

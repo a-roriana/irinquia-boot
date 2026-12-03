@@ -164,6 +164,24 @@
     (let ((h #:of Int (head-of p target)))
       (if (and (>= h 0) (= (is-list? p h) 1)) 1 0))))
 
+;;; Does the list `node` spell `#:of` anywhere?  `#:of` annotates a *binding*
+;;; (`let`, `define` value), never a parameter or a field, and reading a
+;;; parameter positionally would silently drop the type, so every parameter /
+;;; field reader reports this instead (`docs/syntax.md` §Delimiters).
+(define [(of-misuse? [p Prog] [node Int]) Int]
+  (if (= (is-list? p node) 0)
+    0
+    (let loop ((q #:of Int (head-of p node)))
+      (if (< q 0)
+        0
+        (if (and (= (kind-of p q) KIND-SYM) (str= (name-of p q) "#:of"))
+          1
+          (loop (next-of p q)))))))
+
+;;; The diagnostic every parameter/field position shares.
+(define [(diag-of-misuse [p Prog] [node Int]) Int]
+  (diag p node "`#:of` is not a parameter annotation; write (name Type)"))
+
 ;;; The `k`-th child of `node` (0-based), or -1.
 (define [(child [p Prog] [node Int] [k Int]) Int]
   (let ((i #:of Arena (. p arena)))

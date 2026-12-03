@@ -81,6 +81,92 @@ fn selfhost_roundtrip_and_llvm_c_codegen_match_stage0() {
         String::from_utf8_lossy(&rt.stdout)
     );
 
+    // 2b. A `[...]`-only source round-trips as well: the arena keeps the
+    //     delimiter pair it read so that the printer writes it back unchanged
+    //     (`print-node`), while nothing else in the compiler looks at the shape.
+    let bracket_src = dir.join("bracket_only.irq");
+    fs::write(
+        &bracket_src,
+        r#"
+[define answer #:of Int 42]
+[define [(main) Int]
+  [begin
+    [println [int->str answer]]
+    [exit 0]]]
+"#,
+    )
+    .expect("write bracket-only source");
+
+    let rt_bracket = Command::new(&selfhost_bin)
+        .arg(&bracket_src)
+        .arg("--roundtrip")
+        .output()
+        .expect("run selfhost --roundtrip on a bracket-only file");
+    assert!(
+        rt_bracket.status.success(),
+        "bracket roundtrip failed (status {:?}): stdout={}",
+        rt_bracket.status.code(),
+        String::from_utf8_lossy(&rt_bracket.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&rt_bracket.stdout).contains("roundtrip ok:"),
+        "unexpected bracket roundtrip stdout: {}",
+        String::from_utf8_lossy(&rt_bracket.stdout)
+    );
+
+    let parsed = Command::new(&selfhost_bin)
+        .arg(&bracket_src)
+        .arg("--parse")
+        .output()
+        .expect("run selfhost --parse on a bracket-only file");
+    assert!(parsed.status.success(), "selfhost --parse failed");
+    let parsed_text = String::from_utf8_lossy(&parsed.stdout);
+    assert!(
+        parsed_text.contains("[define") && !parsed_text.contains("(define"),
+        "the printer must keep `[...]` for a bracket-only source:\n{parsed_text}"
+    );
+
+    // 2c. An unbalanced or mismatched delimiter is a syntax error on the
+    //     self-hosted side too.  `selfhost/sexp.irq` stays total (it recovers so
+    //     that every problem is reported at once) but records diagnostics, and
+    //     the driver aborts before elaborating -- exactly like Stage 0.
+    let bad_cases = [
+        ("mismatch-open", "(define (main) Int (exit 0]\n", "mismatched delimiter: expected ')'"),
+        // A `)` that tries to close a `[...]` list: the bracket list expects `]`.
+        ("mismatch-close", "[define (main) Int 0)\n", "mismatched delimiter: expected ']'"),
+        ("unclosed", "(define (main) Int (exit 0)\n", "unclosed delimiter"),
+        ("stray-closer", ")\n", "unexpected closing delimiter"),
+    ];
+    for (name, bad_source, needle) in bad_cases {
+        let bad = dir.join(format!("bad-{name}.irq"));
+        fs::write(&bad, bad_source).expect("write bad source");
+        let out = Command::new(&selfhost_bin)
+            .arg(&bad)
+            .arg("--check")
+            .output()
+            .unwrap_or_else(|err| panic!("run selfhost --check on {name}: {err}"));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{name}: expected exit 1, stdout={text}");
+        assert!(text.contains(needle), "{name}: expected {needle:?}, got: {text}");
+    }
+
+    // 2d. `#:of` in a parameter list is diagnosed by the self-hosted elaborator
+    //     too; it is never read as the parameter's type.
+    let bad_of = dir.join("bad-of-param.irq");
+    fs::write(&bad_of, "(define [(f [x #:of Int]) Int] x)\n(define [(main) Int] (f 1))\n")
+        .expect("write #:of source");
+    let out_of = Command::new(&selfhost_bin)
+        .arg(&bad_of)
+        .arg("--check")
+        .output()
+        .expect("run selfhost --check on a #:of parameter");
+    let text_of = String::from_utf8_lossy(&out_of.stdout);
+    assert_eq!(out_of.status.code(), Some(1), "expected exit 1, stdout={text_of}");
+    assert!(
+        text_of.contains("not a parameter annotation"),
+        "expected the `#:of` parameter diagnostic, got: {text_of}"
+    );
+
     // 3. Verify `--emit-llvm` on `tests/programs/hello.irq` (runs LLVMVerifyModule!).
     let hello_src = repo_root().join("tests/programs/hello.irq");
     let ir_out = Command::new(&selfhost_bin)
@@ -291,13 +377,19 @@ fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
     }
 
     // Real programs compiled by Stage 0 and by Stage 2 must behave identically.
+    // `delims_{paren,bracket}.irq` are the same program in the two delimiter
+    // styles; their outputs are compared against each other below, which is what
+    // makes `()`/`[]` interchangeability an end-to-end property.
     let cases = [
         ("tests/programs/hello.irq", ""),
         ("tests/programs/shapes.irq", ""),
         ("tests/programs/calculator.irq", ""),
         ("tests/programs/modules/main.irq", ""),
         ("tests/programs/pipeline/main.irq", ""),
+        ("tests/programs/delims_paren.irq", ""),
+        ("tests/programs/delims_bracket.irq", ""),
     ];
+    let mut outputs: Vec<(String, String)> = Vec::new();
     for (index, (relative, _)) in cases.iter().enumerate() {
         let source = root.join(relative);
         let stage0_bin = dir.join(format!("stage0-{index}"));
@@ -329,7 +421,21 @@ fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
             "{relative}: stdout differs between stage0 and the self-hosted stage2"
         );
         assert!(!run0.stdout.is_empty(), "{relative}: program printed nothing");
+        outputs.push((relative.to_string(), String::from_utf8_lossy(&run0.stdout).to_string()));
     }
+
+    let output_of = |name: &str| {
+        outputs
+            .iter()
+            .find(|(path, _)| path == name)
+            .map(|(_, out)| out.clone())
+            .unwrap_or_else(|| panic!("no output recorded for {name}"))
+    };
+    assert_eq!(
+        output_of("tests/programs/delims_paren.irq"),
+        output_of("tests/programs/delims_bracket.irq"),
+        "the `()` and `[]` spellings of one program must behave identically"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2091,7 +2197,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
                                      (continue k (Unit))))))))
               (begin
                 (transit! r 42)
-                (println (str-concat "value " (int->str (get (&* target)))))))))
+                (println (str-concat "value " (int->str (get (&* target)))))))))))
     (exit 0)))
 "#;
     let lease = write("lease.irq", lease_src);

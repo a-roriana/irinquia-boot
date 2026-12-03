@@ -1631,7 +1631,7 @@ impl<'s> Lowerer<'s> {
                 if let Some(tparams) = self.forall_params(form) {
                     // A `#:forall` function is a template; it is lowered once
                     // per concrete instantiation.
-                    if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing) {
+                    if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing)? {
                         let body = self.body_after_ret(&target, trailing).to_vec();
                         let raw_params: Vec<Ast> = match fn_header(&target) {
                             Some((header, _)) => header[1..].to_vec(),
@@ -1692,7 +1692,7 @@ impl<'s> Lowerer<'s> {
                     let _ = index;
                     return Ok(());
                 }
-                if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing) {
+                if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing)? {
                     let defaults = self.keyword_defaults(&target);
                     let params = params.into_iter().map(|(_, ty)| ty).collect();
                     self.funcs.insert(name, FnSig { params, ret });
@@ -1700,7 +1700,7 @@ impl<'s> Lowerer<'s> {
                         self.fn_defaults.insert(name, defaults);
                     }
                 } else if let Some((name, _)) = self.value_target(&target) {
-                    let (declared, _) = self.value_parts(trailing);
+                    let (declared, _) = self.value_parts(form, trailing)?;
                     self.values.insert(name, declared);
                 }
                 Ok(())
@@ -1773,7 +1773,7 @@ impl<'s> Lowerer<'s> {
             };
             let mut params = Vec::new();
             for param in &header[1..] {
-                if let Some((_, ty)) = self.param(param) {
+                if let Some((_, ty)) = self.param(param)? {
                     params.push(ty);
                 }
             }
@@ -1950,6 +1950,14 @@ impl<'s> Lowerer<'s> {
                         let Some(name) = parts[0].as_ident() else {
                             return Err(LowerError::at(item, "a field needs a name"));
                         };
+                        // `[name #:of Type]` would silently drop the type: the
+                        // field annotation is positional, like a parameter's.
+                        if parts.iter().any(|part| self.is_kw(part, "#:of")) {
+                            return Err(LowerError::at(
+                                item,
+                                "`#:of` is not a field annotation; write (name Type)",
+                            ));
+                        }
                         fields.push((name, parts[1].clone()));
                     }
                 },
@@ -2012,49 +2020,74 @@ impl<'s> Lowerer<'s> {
         &mut self,
         target: &Ast,
         trailing: &[Ast],
-    ) -> Option<(Symbol, Vec<(Symbol, Ty)>, Ty)> {
-        let (header, inline_ret) = fn_header(target)?;
-        let name = header.first().and_then(|item| item.as_ident())?;
+    ) -> LowerResult<Option<(Symbol, Vec<(Symbol, Ty)>, Ty)>> {
+        let Some((header, inline_ret)) = fn_header(target) else {
+            return Ok(None);
+        };
+        let Some(name) = header.first().and_then(|item| item.as_ident()) else {
+            return Ok(None);
+        };
         let mut params = Vec::new();
         for param in &header[1..] {
-            params.push(self.param(param)?);
+            let Some(param) = self.param(param)? else {
+                return Ok(None);
+            };
+            params.push(param);
         }
         let ret = match inline_ret {
             Some(item) => self.ty_from_ast(item),
             None => self.trailing_ret(trailing).unwrap_or(Ty::Unknown),
         };
-        Some((name, params, ret))
+        Ok(Some((name, params, ret)))
     }
 
-    fn param(&mut self, param: &Ast) -> Option<(Symbol, Ty)> {
+    /// One parameter: `name`, `(name Type)` or `(#:kw Type default)` (either
+    /// delimiter style).  `#:of` is *not* the parameter annotation — that would
+    /// silently drop the type — so it is rejected here.
+    fn param(&mut self, param: &Ast) -> LowerResult<Option<(Symbol, Ty)>> {
         match &param.elem {
-            Elem::Ident(symbol) => Some((*symbol, Ty::Unknown)),
+            Elem::Ident(symbol) => Ok(Some((*symbol, Ty::Unknown))),
             Elem::List(parts) => {
-                let symbol = parts.first().and_then(|part| part.as_ident())?;
+                let Some(symbol) = parts.first().and_then(|part| part.as_ident()) else {
+                    return Ok(None);
+                };
                 // `[#:kw Type default]`: the value binds under the tag's name.
                 if let Some(tag) = self.name(symbol).strip_prefix("#:").map(|s| s.to_string()) {
                     let name = self.symbols.mk(tag);
                     let ty = parts.get(1).map(|item| self.ty_from_ast(item)).unwrap_or(Ty::Unknown);
-                    return Some((name, ty));
+                    return Ok(Some((name, ty)));
+                }
+                if parts.iter().any(|item| self.is_kw(item, "#:of")) {
+                    return Err(LowerError::at(
+                        param,
+                        "`#:of` is not a parameter annotation; write (name Type)",
+                    ));
                 }
                 let ty = parts.get(1).map(|item| self.ty_from_ast(item)).unwrap_or(Ty::Unknown);
-                Some((symbol, ty))
+                Ok(Some((symbol, ty)))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
     /// The declared type and initializer of a value define:
     /// `(define name (#:of Type)? expr)`.
-    fn value_parts<'a>(&mut self, trailing: &'a [Ast]) -> (Ty, Option<&'a Ast>) {
+    fn value_parts<'a>(
+        &mut self,
+        form: &Ast,
+        trailing: &'a [Ast],
+    ) -> LowerResult<(Ty, Option<&'a Ast>)> {
         if trailing.first().map(|item| self.is_kw(item, "#:of")).unwrap_or(false) {
             let Some(ty_ast) = trailing.get(1) else {
-                return (Ty::Unknown, None);
+                return Err(LowerError::at(
+                    form,
+                    "`#:of` needs a type: write (define name #:of Type expr)",
+                ));
             };
             let ty = self.ty_from_ast(ty_ast);
-            return (ty, trailing.get(2));
+            return Ok((ty, trailing.get(2)));
         }
-        (Ty::Unknown, trailing.first())
+        Ok((Ty::Unknown, trailing.first()))
     }
 
     /// A return type written between the header and the body.
@@ -2100,7 +2133,7 @@ impl<'s> Lowerer<'s> {
                     let (index, target, _) = self.define_parts(form)?;
                     let trailing: Vec<Ast> = self.parts(form)[index..].to_vec();
                     if let Some(name) =
-                        self.parse_fn_header(&target, &trailing).map(|(name, _, _)| name)
+                        self.parse_fn_header(&target, &trailing)?.map(|(name, _, _)| name)
                     {
                         if let Some((params, ret, body)) =
                             self.pending_generic_bodies.remove(&name)
@@ -2122,7 +2155,7 @@ impl<'s> Lowerer<'s> {
     fn lower_define(&mut self, form: &Ast) -> LowerResult<()> {
         let (index, target, _) = self.define_parts(form)?;
         let trailing = &self.parts(form)[index..];
-        if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing) {
+        if let Some((name, params, ret)) = self.parse_fn_header(&target, trailing)? {
             let body = self.body_after_ret(&target, trailing);
             if body.is_empty() {
                 return Err(LowerError::at(form, "a function definition needs a body"));
@@ -2134,7 +2167,7 @@ impl<'s> Lowerer<'s> {
         let Some((name, _)) = self.value_target(&target) else {
             return Err(LowerError::at(&target, "unsupported define target"));
         };
-        let (declared, expr) = self.value_parts(trailing);
+        let (declared, expr) = self.value_parts(form, trailing)?;
         let Some(expr) = expr else {
             return Err(LowerError::at(form, "define is missing its value"));
         };
@@ -2681,7 +2714,7 @@ impl<'s> Lowerer<'s> {
     fn lower_internal_define(&mut self, form: &Ast) -> LowerResult<()> {
         let (index, target, _) = self.define_parts(form)?;
         let trailing = &self.parts(form)[index..];
-        if self.parse_fn_header(&target, trailing).is_some() {
+        if self.parse_fn_header(&target, trailing)?.is_some() {
             return Err(LowerError::at(
                 form,
                 "internal function definitions are not lowered yet; use named let or letrec",
@@ -2690,7 +2723,7 @@ impl<'s> Lowerer<'s> {
         let Some((name, _)) = self.value_target(&target) else {
             return Err(LowerError::at(&target, "unsupported define target"));
         };
-        let (declared, expr) = self.value_parts(trailing);
+        let (declared, expr) = self.value_parts(form, trailing)?;
         let Some(expr) = expr else {
             return Err(LowerError::at(form, "define is missing its value"));
         };
@@ -3114,7 +3147,7 @@ impl<'s> Lowerer<'s> {
             };
             let mut params = Vec::new();
             for param in &header[1..] {
-                let Some(param) = self.param(param) else {
+                let Some(param) = self.param(param)? else {
                     return Err(LowerError::at(decl, "malformed letrec parameter"));
                 };
                 params.push(param);
@@ -3187,12 +3220,17 @@ impl<'s> Lowerer<'s> {
                 return Err(LowerError::at(binding, "malformed let binding"));
             }
             // `(pat (#:of Type)? expr)`: the optional `#:of Type` annotation
-            // follows the binding pattern.
-            let annotated = parts.len() >= 3
+            // follows the binding pattern.  A `#:of` in that slot is always the
+            // annotation, so a missing or extra part is an error rather than a
+            // binding whose initializer is the tag itself.
+            let annotated = parts.len() >= 2
                 && parts[1].as_ident().map(|symbol| self.name(symbol)).as_deref()
                     == Some("#:of");
             if annotated && parts.len() != 4 {
-                return Err(LowerError::at(binding, "malformed `#:of` binding"));
+                return Err(LowerError::at(
+                    binding,
+                    "malformed `#:of` binding: write (pattern #:of Type expr)",
+                ));
             }
             let (pattern, declared, expr): (&Ast, Option<Ty>, &Ast) = if annotated {
                 let ty = self.ty_from_ast(&parts[2]);
@@ -3211,6 +3249,19 @@ impl<'s> Lowerer<'s> {
                         "destructuring and lease bindings are not lowered yet",
                     ));
                 };
+                // `([x Int] e)` — the old bracketed annotation — reads here as a
+                // one-field destructuring pattern.  Name the real problem instead
+                // of failing later with "destructuring needs a product".
+                if pat.len() == 2
+                    && !self.constructors.contains_key(&head)
+                    && self.looks_like_type(&pat[1])
+                {
+                    return Err(LowerError::at(
+                        pattern,
+                        "bracketed type annotations were removed; \
+                         write (x #:of Type expr) or ((Ctor x) expr)",
+                    ));
+                }
                 let name = self.name(head);
                 if name == "lease" {
                     return Err(LowerError::at(
@@ -3293,7 +3344,7 @@ impl<'s> Lowerer<'s> {
         };
         let mut params = Vec::with_capacity(params_list.len());
         for param in params_list {
-            let Some(param) = self.param(param) else {
+            let Some(param) = self.param(param)? else {
                 return Err(LowerError::at(ast, "malformed lambda parameter"));
             };
             params.push(param);
@@ -4615,6 +4666,12 @@ impl<'s> Lowerer<'s> {
                     let Some(name) = parts.first().and_then(|part| part.as_ident()) else {
                         return Err(LowerError::at(item, "malformed parameter"));
                     };
+                    if parts.iter().any(|part| self.is_kw(part, "#:of")) {
+                        return Err(LowerError::at(
+                            item,
+                            "`#:of` is not a parameter annotation; write (name Type)",
+                        ));
+                    }
                     let ty = parts.get(1).map(|part| self.ty_from_ast(part)).unwrap_or(Ty::Unknown);
                     params.push((name, ty));
                 }
@@ -4742,7 +4799,7 @@ impl<'s> Lowerer<'s> {
                             cursor += 2;
                             continue;
                         }
-                        let Some(param) = self.param(&header[cursor]) else {
+                        let Some(param) = self.param(&header[cursor])? else {
                             return Err(LowerError::at(item, "malformed algebra parameter"));
                         };
                         params.push(param);

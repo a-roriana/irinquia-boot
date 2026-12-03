@@ -341,8 +341,8 @@
                     (str-concat (vec-at texts i)
                       (str-sub out b (- (str-len out) b)))))))))))
 
-;;; One left-to-right scan: claim each `(`-headed form, rewrite the ones an
-;;; installed algebra owns and skip *past* them (so a rewritten form's own
+;;; One left-to-right scan: claim each `(`- or `[`-headed form, rewrite the ones
+;;; an installed algebra owns and skip *past* them (so a rewritten form's own
 ;;; inner sugars are handled by the next round), descend into the rest.
 (define [(elab-round [src String] [t Toks]) ElabSrc]
   (let ((n #:of Int (tok-len t))
@@ -439,6 +439,36 @@
 ;;; `min` on two small ints (`str-sub` needs a length, not an index).
 (define [(min2 [a Int] [b Int]) Int] (if (< a b) a b))
 
+;;; ---------------------------------------------------------------------------
+;;; Syntax diagnostics
+;;;
+;;; The arena parser never aborts: it records what was wrong and recovers, so a
+;;; file with three bad brackets reports three problems.  Stage 0 rejects these
+;;; forms outright, so every mode reports the diagnostics recorded since index
+;;; `from` and exits before elaborating anything.
+;;; ---------------------------------------------------------------------------
+
+;;; Print the syntax diagnostics recorded from `from` on; returns their count.
+(define [(report-syntax [path String] [a Arena] [from Int]) Int]
+  (let ((msgs #:of (Vec String) (ar-errs a))
+        (ats #:of (Vec Int) (ar-err-ats a)))
+    (let ((n #:of Int (vec-len msgs)))
+      (let loop ((i #:of Int from))
+        (if (>= i n)
+            (- n from)
+            (begin
+              (println (str-concat "selfhost: "
+                         (str-concat path
+                           (str-concat ": error: "
+                             (str-concat (vec-at msgs i)
+                               (str-concat " (at byte "
+                                 (str-concat (int->str (vec-at ats i)) ")")))))))
+              (loop (+ i 1))))))))
+
+;;; Report the syntax diagnostics recorded from `from` on and abort if any.
+(define [(strict-syntax [path String] [a Arena] [from Int]) Int]
+  (if (> (report-syntax path a from) 0) (exit 1) 0))
+
 (define [(load-file [a Arena] [path0 String] [seen (Vec String)] [mods (Vec String)] [incs (Vec String)]) Int]
   (let ((path #:of String (path-normalize path0)))
   (if (= (seen? seen path) 1)
@@ -452,9 +482,11 @@
                 (let ((src2 #:of String (. es text))
                       (toks #:of Toks (tokenize (. es text))))
                   (let ((uid #:of Int (unit-add a path))
-                        (before #:of Int (vec-len (ar-roots a))))
+                        (before #:of Int (vec-len (ar-roots a)))
+                        (syntax0 #:of Int (ar-err-count a)))
                     (begin
                       (parse-all toks src2 a)
+                    (strict-syntax path a syntax0)
                     ;; every root this file contributed belongs to unit `uid`
                     (unit-fill a uid before (vec-len (ar-roots a)))
                     (let loop ((i #:of Int before))
@@ -480,6 +512,7 @@
             (let ((es #:of ElabSrc (elab-source src)))
               (begin
                 (parse-all (tokenize (. es text)) (. es text) a)
+                (strict-syntax path a 0)
                 0)))
         a))))
 
@@ -556,6 +589,7 @@
             (b #:of Arena (new-arena)))
         (begin
           (parse-all toks2 first b)
+          (strict-syntax path b 0)
           (let ((second #:of String (print-arena b)))
             (if (str= first second)
                 (begin (println (str-concat "roundtrip ok: " (int->str (arena-size a)))) 0)

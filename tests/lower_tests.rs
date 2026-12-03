@@ -346,3 +346,105 @@ fn accepts_the_typing_forms_used_by_bootstrap_sources() {
     assert!(ir.contains("define i64 @\"root::box-open\""));
     assert!(ir.contains("extractvalue"));
 }
+
+// ---------------------------------------------------------------------------
+// `(...)` / `[...]` equivalence and `#:of` annotations
+// ---------------------------------------------------------------------------
+
+#[test]
+fn paren_and_bracket_delimiters_lower_to_the_same_ir() {
+    // The same program spelled with `(...)` only and with `[...]` only: the
+    // delimiter pair never reaches the AST (`docs/syntax.md` §Delimiters), so
+    // both spellings must emit byte-identical IR.
+    let paren = emit(
+        r#"
+        (define ((add2 (a Int)) Int) (+ a 2))
+        (define ((main) Int) (add2 40))
+        "#,
+    );
+    let bracket = emit(
+        r#"
+        [define [(add2 [a Int]) Int] [+ a 2]]
+        [define [(main) Int] [add2 40]]
+        "#,
+    );
+    assert_eq!(paren, bracket);
+}
+
+#[test]
+fn an_inline_return_type_is_the_same_in_either_delimiter_pair() {
+    // `((f x) Ret)` and `[(f x) Ret]` are the same header: which one it is
+    // depends on the shape (the target's first child is a list), never on the
+    // brackets.
+    let inline_paren = emit("(define ((inc1 (x Int)) Int) (+ x 1))");
+    let inline_bracket = emit("(define [(inc1 [x Int]) Int] (+ x 1))");
+    assert_eq!(inline_paren, inline_bracket);
+    // …and a bare header may spell the return type before the body instead.
+    let bare_paren = emit("(define (inc1 (x Int)) Int (+ x 1))");
+    assert_eq!(inline_paren, bare_paren);
+}
+
+#[test]
+fn a_value_define_annotates_its_type_with_hash_of() {
+    let with_of = emit("(define answer #:of Int 42)");
+    let inferred = emit("(define answer 42)");
+    assert_eq!(with_of, inferred);
+    let bracket = emit("[define answer #:of Int 42]");
+    assert_eq!(with_of, bracket);
+}
+
+#[test]
+fn rejects_hash_of_in_parameter_lists() {
+    // `#:of` annotates a binding, never a parameter: reading it positionally
+    // would silently drop the type (`x` would become `RawPtr`).
+    expect_error(
+        "(define [(f [x #:of Int]) Int] x)",
+        "`#:of` is not a parameter annotation",
+    );
+    expect_error(
+        "(define [(main) Int] ((lambda ([y #:of Int]) y) 1))",
+        "`#:of` is not a parameter annotation",
+    );
+    expect_error(
+        "(define [(main) Int] (letrec (([(g [z #:of Int]) Int] z)) (g 1)))",
+        "`#:of` is not a parameter annotation",
+    );
+    // Signature and extern parameters take the same positional annotation.
+    expect_error(
+        "(define-sig S [#:effect (op [a #:of Int]) Unit])",
+        "`#:of` is not a parameter annotation",
+    );
+    expect_error(
+        "(extern #:abi C [(strlen [s #:of String]) Int])",
+        "`#:of` is not a parameter annotation",
+    );
+}
+
+#[test]
+fn rejects_hash_of_in_field_declarations() {
+    expect_error(
+        "(define-type P (P [x #:of Int]))",
+        "`#:of` is not a field annotation",
+    );
+}
+
+#[test]
+fn rejects_hash_of_without_a_type() {
+    expect_error(
+        "(define [(main) Int] (let ((x #:of)) 1))",
+        "malformed `#:of` binding",
+    );
+    // A top-level value define whose `#:of` has no type is an error too (it
+    // used to silently become "no annotation, no value").
+    expect_error("(define x #:of)", "`#:of` needs a type");
+}
+
+#[test]
+fn names_the_removed_bracketed_let_annotation() {
+    // `([x Int] 1)` keeps parsing as a list (equivalence is total), so the error
+    // has to explain what it used to mean.
+    expect_error(
+        "(define [(main) Int] (let (([x Int] 1)) (+ x 1)))",
+        "bracketed type annotations were removed",
+    );
+}

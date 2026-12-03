@@ -158,7 +158,7 @@ is a source-to-source rule installed through the `Elab` signature:
 ```
 
 * `selfhost/driver.irq`'s `load-file`/`file-arena` call `elab-source`, which
-  tokenizes once, offers each `(`-headed form to `elab-claim` (memoised per
+  tokenizes once, offers each `(`/`[`-headed form to `elab-claim` (memoised per
   distinct head), and splices `elab-rewrite`'s text back in **before** the
   final `tokenize`/`parse-all`.  Rewritten text therefore carries correct
   spans and needs no arena surgery in `std/`.
@@ -178,6 +178,15 @@ Rule sets (all pure S-expression text rewrites, written in core Irinquia only):
 
 `std/elab.irq` re-exports `elab-all-claim` / `elab-all-rewrite` (first rule
 that actually changes the form wins; an unchanged result means "not mine").
+
+Because the hook splices *text*, a rewritten form is re-tokenized and re-parsed
+by `selfhost/sexp.irq`.  That parser stays total — a bad delimiter recovers into
+an empty list node — but it records every problem in the arena's `errs` /
+`err-ats` tables (`parse-error`), and `selfhost/driver.irq` reports them and
+exits before elaborating (`strict-syntax`, called from `load-file`,
+`file-arena` and `--roundtrip`).  A `(...)` closed by `]`, an unclosed list or a
+stray closer is therefore a hard error in Stage 1/2 exactly as in Stage 0's
+`src/parse.rs`, never a silently truncated program.
 
 ### `#:lang drop` — the destructor hook is data, not a name
 

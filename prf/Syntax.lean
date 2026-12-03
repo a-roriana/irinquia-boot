@@ -270,4 +270,39 @@ def hasFreeVar {s : TermSort} {tv d n : Nat} (x : Fin n) : Term s tv d n → Boo
   | .withAlgAct _ vAlg e    => hasFreeVar x vAlg || hasFreeVar x.succ e
   | .resume vK _ v          => hasFreeVar x vK || hasFreeVar x v
 
+/-- Decidable check: `t` contains no `Term.absurd` subterms. -/
+def noAbsurdTerm {s : TermSort} {tv d n : Nat} : Term s tv d n → Bool
+  | .var _                  => true
+  | .unit                   => true
+  | .loc _ _                => true
+  | .lam _ _ _ e            => noAbsurdTerm e
+  | .pair v1 v2             => noAbsurdTerm v1 && noAbsurdTerm v2
+  | .inl v _                => noAbsurdTerm v
+  | .inr _ v                => noAbsurdTerm v
+  | .roll _ v               => noAbsurdTerm v
+  | .algPass _ _ _ _        => true
+  | .algAct _ _ _ _ _       => true
+  | .val v                  => noAbsurdTerm v
+  | .app v1 v2              => noAbsurdTerm v1 && noAbsurdTerm v2
+  | .letIn e1 e2            => noAbsurdTerm e1 && noAbsurdTerm e2
+  | .split v e              => noAbsurdTerm v && noAbsurdTerm e
+  | .case v e1 e2           => noAbsurdTerm v && noAbsurdTerm e1 && noAbsurdTerm e2
+  | .unroll v e             => noAbsurdTerm v && noAbsurdTerm e
+  | .fix v                  => noAbsurdTerm v
+  | .absurd _ _             => false
+  | .borrowLocal _ _ e      => noAbsurdTerm e
+  | .borrowOuter _ _ _ e    => noAbsurdTerm e
+  | .refNew _ v             => noAbsurdTerm v
+  | .get v                  => noAbsurdTerm v
+  | .replace v1 v2          => noAbsurdTerm v1 && noAbsurdTerm v2
+  | .reborrow _ _ v         => noAbsurdTerm v
+  | .reborrowNested _ _ v   => noAbsurdTerm v
+  | .toDyn _ v              => noAbsurdTerm v
+  | .projRef _ v            => noAbsurdTerm v
+  | .splitRef v e           => noAbsurdTerm v && noAbsurdTerm e
+  | .caseRef v e1 e2        => noAbsurdTerm v && noAbsurdTerm e1 && noAbsurdTerm e2
+  | .withAlgPass _ vAlg e   => noAbsurdTerm vAlg && noAbsurdTerm e
+  | .withAlgAct _ vAlg e    => noAbsurdTerm vAlg && noAbsurdTerm e
+  | .resume vK _ v          => noAbsurdTerm vK && noAbsurdTerm v
+
 end Irinquia

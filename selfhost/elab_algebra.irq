@@ -270,9 +270,10 @@
   (let ((g #:of Globals (. p globals)))
     (let ((first #:of Int (skip-decl-flags p (child p item 0))))
       (let ((ret #:of Int (if (>= first 0) (next-of p first) -1)))
-        ;; only `[(m [p T] ...) Ret]` is a method; the other bracket items
-        ;; (`[#:type Out Type]`, associated types, ...) are erased witnesses the
-        ;; type walk (`elab-sig-item`) already checked
+        ;; only a `((m (p T) ...) Ret)` item is a method; every other sig item
+        ;; (`(#:type Out Type)`, associated types, ...) is an erased witness the
+        ;; type walk (`elab-sig-item`) already checked  (delimiters are
+        ;; interchangeable: `inline-header?` decides with `is-list?`)
         (if (or (< first 0) (< ret 0) (= (is-list? p first) 0))
           0
           (let ((name-n #:of Int (head-of p first)))
@@ -453,9 +454,10 @@
                   (elab-handler-lambda p ef sig-n (next-of p sig-n) tenv ret)))
               0))))))))
 
-;;; Collect the params of a handler (or lambda) signature: `[name T]` brackets,
-;;; `[#:mod m name T]` brackets, bare names and the `#:cont k` / `#:no-drop`
-;;; flags.  `kv` holds the continuation name (slot 0) and its flags (slot 1).
+;;; Collect the params of a handler (or lambda) signature: `(name T)` / `(T)`
+;;; pairs (either delimiter pair), `(#:mod m name T)`, bare names and the
+;;; `#:cont k` / `#:no-drop` flags.  `kv` holds the continuation name (slot 0)
+;;; and its flags (slot 1).
 (define [(param-scan [p Prog] [q Int] [pv (Vec Int)] [pt (Vec Int)] [kv (Vec Int)] [tenv (Vec Int)]) Int]
   (if (< q 0)
     0
@@ -477,6 +479,7 @@
           (else (param-scan p (next-of p (next-of p q)) pv pt kv tenv))))
       (if (= (is-list? p q) 1)
         (let ((hasmod #:of Int (is-mod-kw p (child p q 0))))
+          (if (= (of-misuse? p q) 1) (diag-of-misuse p q) 0)
           (let ((m #:of Int (if (= hasmod 1) (mod-code p (child p q 1)) MOD-ANY))
               (name-n #:of Int (if (= hasmod 1) (child p q 2) (child p q 0)))
               (ty-n #:of Int (if (= hasmod 1) (child p q 3) (child p q 1))))

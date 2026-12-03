@@ -25,6 +25,8 @@
 (define KIND-STR 3)        ; string literal
 (define KIND-BOOL 4)       ; `#t` / `#f`
 (define KIND-CHAR 5)       ; character literal
+;; `(...)` and `[...]` are the same list form; the two codes only let the
+;; printer write a list back with the pair it was written with.
 (define KIND-LIST 6)       ; `(...)`
 (define KIND-BRACKET 7)    ; `[...]`
 

@@ -521,6 +521,9 @@
                           -1)))
         (let ((declared #:of Int (if (< of-n 0) -1 (next-of p of-n)))
             (init-n #:of Int (if (< of-n 0) after (next-of p (next-of p of-n)))))
+          (if (and (>= of-n 0) (< declared 0))
+            (diag p b "malformed `#:of` binding: write (pattern #:of Type expr)")
+            0)
           (let ((want #:of Int (if (< declared 0) (ty-mvar-fresh p) (elab-type p declared tenv))))
             (let ((val #:of Int (if (< init-n 0) (c-unit p) (elab-expr p init-n want tenv ret))))
               (begin
@@ -686,6 +689,9 @@
                       (let ((name-n #:of Int (if (= (kind-of p lhs) KIND-SYM) lhs (head-of p lhs)))
                           (ann #:of Int (if (< of-n 0) -1 (next-of p of-n)))
                           (init-n #:of Int (if (< of-n 0) after (next-of p (next-of p of-n)))))
+                        (if (and (>= of-n 0) (< ann 0))
+                          (diag p b "malformed `#:of` binding: write (pattern #:of Type expr)")
+                          0)
                         (let ((declared #:of Int (if (< ann 0) -1 (elab-type p ann tenv))))
                           (let ((val #:of Int (if (< init-n 0)
                                   (c-unit p)
@@ -1902,6 +1908,7 @@
     (let loop ((q #:of Int (next-of p name-n)))
       (if (>= q 0)
         (begin
+          (if (= (of-misuse? p q) 1) (diag-of-misuse p q) 0)
           (sig-add-param s
                          (if (list? p q) (head-of p q) q)
                          (if (list? p q) (next-of p (head-of p q)) -1)

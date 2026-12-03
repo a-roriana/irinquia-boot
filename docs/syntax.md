@@ -15,7 +15,7 @@ The language design adheres to three core tenets:
 
 ### Delimiters and Equivalence
 
-The paired delimiters `(` `)` and `[` `]` are strictly equivalent and interchangeable everywhere (the parser never uses bracket vs. paren shape to disambiguate forms; value and `let` binding type annotations use `#:of Type`):
+The paired delimiters `(` `)` and `[` `]` are strictly equivalent and interchangeable everywhere (the parser never uses bracket vs. paren shape to disambiguate forms; value and `let` binding type annotations use `#:of Type`, while parameter and field annotations stay positional as `(name Type)`):
 ```scheme
 (define [fib [n Int]] Int
   (if [= n 0] 0 [fib (- n 1)]))
@@ -65,6 +65,8 @@ Identifiers prefixed with `#:`, such as `#:forall`, `#:row`, `#:with`, `#:type`,
 ```
 
 Top-level `(define name (#:of Type)? expr)` value bindings in the native backend evaluate as pure compile-time constants in `(global-reg)` with empty `#:row`; effectful or dynamically initialized state belongs in `main`, `with-alg`, or `define-alg`.
+
+A value target is a bare name, so a target that is a *list* is a function header — in either delimiter style. The old bracketed annotation `(define [name Type] expr)` therefore now reads as a one-parameter header named `Type`; write `#:of` for value annotations and `(name Type)` for parameters and fields.
 
 ### Function Definitions (`define`)
 
@@ -725,6 +727,11 @@ These signatures live in `std` and are hooked by scope exit, `#:drop`, `set!`, o
 ## 9. Consolidated EBNF Grammar
 
 ```ebnf
+(* `(`/`)` and `[`/`]` are interchangeable: every `(...)` below may be written
+   `[...]` and vice versa, as long as the pair matches.  The grammar spells the
+   delimiter of each production for readability only -- no production is
+   recognized by its bracket shape (see §1 "Delimiters and Equivalence"). *)
+
 Program         ::= TopLevelForm*
 
 TopLevelForm    ::= ModuleDecl | ImportDecl | ExportDecl
@@ -750,8 +757,8 @@ DefFn           ::= "(" "define" ("#:pub")? ("#:shadowable")? ("#:shadow")? ("#:
 ExternDecl      ::= "(" "extern" "#:abi" AbiTag ExternFn+ ")"
 ExternFn        ::= "[" "(" FnName ExternParam* ")" TypeExpr ("#:link-name" StringLit)? "]"
 ExternParam     ::= TypeExpr | "[" BindingId TypeExpr "]"
-FnHeader        ::= "(" FnName DeclParam* ")" TypeExpr?
-                  | "[" "(" FnName DeclParam* ")" TypeExpr? "]"
+FnHeader        ::= "(" FnName DeclParam* ")"
+                  | "(" "(" FnName DeclParam* ")" TypeExpr ")"   (* return type inline *)
 Quantifiers     ::= "#:forall" "(" QuantParam* ")"
 QuantParam      ::= TypeVar
                   | "[" TypeVar KindExpr "]"
@@ -791,6 +798,10 @@ DeclParam       ::= FnParam
                   | "[" KwTag "#:row" RowField "]"
 SigParamSpec    ::= DeclParam
                   | "[" TypeExpr "]"
+
+(* Parameter and field annotations are positional: `(name Type)`.  `#:of` never
+   appears in a parameter list or a field declaration -- it annotates bindings
+   (`let`, `define` values) only, and both compilers reject it there. *)
 
 ;; Type Definitions
 DefType         ::= "(" "define-type" ("#:pub")? ("#:opaque")? ("#:mod" ModalExpr)? Quantifiers? TypeSpec ")"
@@ -890,6 +901,7 @@ ManualProofExpr ::= "(" "manual-proof" StringLit? BlockBody ")"
 SetExpr         ::= "(" "set!" Expr Expr ")"
 AbortExpr       ::= "(" "abort-process" Expr ")"
 BindingDecl     ::= "(" BindingPattern ("#:of" TypeExpr)? Expr ")"
+                  | "(" "#:mod" ModalExpr BindingPattern ("#:of" TypeExpr)? Expr ")"
 BindingPattern  ::= BindingId
                   | "(" "lease" RefId ")"
                   | "(" VariantName PatternArg* ")"

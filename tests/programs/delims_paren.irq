@@ -1,0 +1,19 @@
+;; The `(...)` spelling of `delims_bracket.irq`.
+;;
+;; `(`/`)` and `[`/`]` are strictly equivalent and interchangeable
+;; (`docs/syntax.md` §Delimiters), so the two files are the *same* program and
+;; every stage must compile them to the same behaviour.  `selfhost_tests.rs`
+;; compares their output against each other and against Stage 0.
+
+(define-type Pair (Pair [left Int] [right Int]))
+
+(define factor #:of Int 7)
+
+(define [(scale [p Pair]) Int]
+  (+ (* (. p left) factor) (. p right)))
+
+(define [(main) Int]
+  (begin
+    (println (int->str (scale (Pair 3 4))))
+    (println (int->str factor))
+    (exit 0)))

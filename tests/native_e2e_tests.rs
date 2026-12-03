@@ -197,3 +197,29 @@ fn reports_a_compile_error_for_unlowered_forms() {
     assert!(err.contains("transit!"), "{err}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn runs_a_program_written_with_brackets_only() {
+    // `(...)` and `[...]` are strictly equivalent (`docs/syntax.md`
+    // §Delimiters), so a program may be written with brackets alone; `#:of`
+    // carries the value/binding annotations and the return type may sit inline
+    // in the header of either style.
+    let source = r#"
+[define-type Pair [Pair [left Int] [right Int]]]
+
+[define factor #:of Int 7]
+
+[define [(scale [p Pair]) Int]
+  [+ [* [. p left] factor] [. p right]]]
+
+[define [(main) Int]
+  [begin
+    [println [int->str [scale [Pair 3 4]]]]
+    [println [int->str factor]]
+    [exit 0]]]
+"#;
+    let run =
+        compile_and_run("brackets_only", &[("brackets_only.irq", source)], "brackets_only.irq", &[]);
+    assert_eq!(run.status, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "25\n7\n");
+}

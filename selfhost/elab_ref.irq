@@ -254,8 +254,9 @@
         (set-node-next a name-n (next-of p (head-of p hdr)))
         (append-child a form (add-node a KIND-SYM "define" 0))
         (append-child a form hdr2)
-        ;; In a bare header `ret` still links the body forms; in a bracketed
-        ;; one the body follows the bracket, so it is appended separately.
+        ;; In a bare header `ret` still links the body forms; in an inline-ret
+        ;; header (`((f ...) Ret)`, either delimiter pair) the body follows the
+        ;; header, so it is appended separately.
         (if (>= ret 0) (append-child a form ret) 0)
         (if (and (>= body 0)
                  (or (= (inline-header? p target) 1) (< ret 0)))

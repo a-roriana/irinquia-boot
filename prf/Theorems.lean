@@ -193,9 +193,10 @@ theorem typing_subst {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     (hnb0 : notBorrowedTerm 0 t = true)
     (hsafe : ∀ z : Fin n, hasFreeVar z v = true →
       (Γ_in.get z).ty.wfAt .topReg = true ∧ (Γ_in.get z).loans = [] ∧
-      notBorrowedTerm z.succ t = true) :
+      notBorrowedTerm z.succ t = true)
+    (hna : noAbsurdTerm t = true) :
     Typing Δ Γ_in (subTerm0 v t) b Γ_out :=
-  Proofs.typing_subst hv ht hdis hlower hupper hzero hnb0 hsafe
+  Proofs.typing_subst_noAbsurd hv ht hna hdis hlower hupper hzero hnb0 hsafe
 
 /-! ## Layer 1 — dynamic CEK machine safety -/
 
@@ -385,7 +386,8 @@ theorem erase_preserves_typing {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : 
     (ST : StoreTy) (bound : Nat) (σ : Fin d → Nat)
     (hb : 1 ≤ bound) (henv : EnvBound σ bound) (hanti : EnvAntiMono σ)
     (hST : ∀ r : Reg d, ∃ tys, ST[promptOf σ r]? = some (.active tys)) :
-    RTyping ST bound (rtCtxP σ Γ_in) (erase t) (rtOfP σ a) := sorry -- TODO(pi)
+    RTyping ST bound (rtCtxP σ Γ_in) (erase t) (rtOfP σ a) :=
+  Proofs.erase_preserves_typing ht hfrag ST bound σ hb henv hanti hST
 
 theorem usage_preserves_coverAll {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
     {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
@@ -442,7 +444,8 @@ theorem typing_implies_config_typing_lin_cov {tv : Nat} {Δ : TyEnv tv}
     (ht : Typing Δ Ctx.empty e a Γ_out)
     (hfrag : SupportedFrag Δ Ctx.empty e a) :
     ConfigTypingLinCov (.running (erase e) [] srcS [])
-      (rtOfP (fun i => Fin.elim0 i) a) := sorry -- TODO(pi)
+      (rtOfP (fun i => Fin.elim0 i) a) :=
+  Proofs.typing_implies_config_typing_lin_cov ht hfrag
 
 theorem typing_soundness_no_trap {tv : Nat} {Δ : TyEnv tv}
     {e : Expr tv 0 0} {a : Ty tv 0} {Γ_out : Ctx tv 0 0}
@@ -455,7 +458,8 @@ theorem typing_soundness_no_trap {tv : Nat} {Δ : TyEnv tv}
     ¬ st'.isTrapped ∧
     st' ≠ .trapped .dangled ∧
     st' ≠ .trapped .leaked ∧
-    st' ≠ .trapped .reentered := sorry -- TODO(pi)
+    st' ≠ .trapped .reentered :=
+  Proofs.typing_soundness_no_trap ht hfrag hstar
 
 /-! ## Witnesses (`Proofs.Witnesses`) -/
 

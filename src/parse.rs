@@ -44,6 +44,19 @@ pub enum TokenKind {
     Quote,
 }
 
+/// The surface spelling of a delimiter token, for diagnostics.  `(`/`[` and
+/// `)`/`]` are the same list form, so the parser only ever needs the spelling
+/// to tell the user which closer it expected.
+fn delimiter_text(kind: &TokenKind) -> &'static str {
+    match kind {
+        TokenKind::LParen => "(",
+        TokenKind::RParen => ")",
+        TokenKind::LBracket => "[",
+        TokenKind::RBracket => "]",
+        _ => "delimiter",
+    }
+}
+
 impl PartialEq for TokenKind {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -773,17 +786,24 @@ where
                             let token = self.next_token()?.expect("peeked closer");
                             return Err(ParseError::UnexpectedToken {
                                 token,
-                                message: format!("mismatched delimiter, expected {close:?}"),
+                                message: format!(
+                                    "mismatched delimiter: expected '{}'",
+                                    delimiter_text(&close)
+                                ),
                             });
                         }
                     }
 
                     let Some(value) = self.top()? else {
                         let last = items.last().map(|ast| ast.span.end_pos).unwrap_or(span.end_pos);
+                        let message = format!(
+                            "unclosed delimiter: expected '{}' to end the list",
+                            delimiter_text(&close)
+                        );
                         return Err(ParseError::MissingToken {
                             expected: close,
                             span: Span::point(last),
-                            message: "expected a closing delimiter to end the list".to_string(),
+                            message,
                         });
                     };
                     items.push(value);
@@ -889,6 +909,15 @@ mod tests {
     fn mismatched_delimiters_are_errors() {
         assert!(parse_all("(a]").is_err());
         assert!(parse_all("[a)").is_err());
+    }
+
+    #[test]
+    fn mismatched_delimiters_name_the_expected_closer() {
+        // The diagnostic spells the delimiter, never the Rust enum variant.
+        let err = parse_all("[a)").unwrap_err();
+        let text = format!("{err:?}");
+        assert!(text.contains("mismatched delimiter: expected ']'"), "{text}");
+        assert!(!text.contains("RBracket"), "{text}");
     }
 
     #[test]
