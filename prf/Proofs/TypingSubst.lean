@@ -1,1830 +1,9 @@
 import Init.Omega
-import Proofs.TypingMorph
-
-/-!
-# Modality Morphism Transport & Substitution Scaffolding
-
-This module splits `typing_modMorphism` and `typing_subst` into small, single-purpose,
-independently provable helper theorems:
-
-* **Section 0 — Context & value-typing plumbing** (proved): `ctx_shiftR_popLocal`,
-  `ctx_addLoan_shiftR_popLocal`, `ty_wfAt_topReg_any`, `typing_val_loans`, `canBorrow_of_val`.
-* **Section 1 (Part A) — Modality morphism transport (`typing_modMorphism`)**:
-  Extends `invD` / `CtxInvD` from `Proofs.TypingMorph` to `invAbs` / `CtxInvAbs` so that
-  `tAbsurd`'s `Upper.le` relaxation and dropped `loans` equality are handled soundly (using the
-  `{id, use, closureArmOut, tSub, tAbsurd}` reachability tables `reachAbsL0` / `reachAbsL1`,
-  verified by `decide`).  Factors `typing_modMorphism_gen` into small per-family helpers.
-* **Section 2 (Part B) — Gap / `SubstInvGen` transport lemmas**:
-  Bridges `SubstInv` across `extend`, `shiftR`, `popLocal`, `addLoan` (unused), and `tail`.
-* **Section 3 (Part C) — Generalized substitution (`typing_subst_gen`)**:
-  Factors substitution over `gapσ` / `Ctx.ins` into small per-family helpers under
-  `noAbsurdTerm t = true`, plus `typing_subst_noAbsurd` and the `typing_subst` wrapper.
-
-## Mathematical soundness note on `Theorems.typing_subst` vs `tAbsurd`
-
-`Theorems.typing_subst` (`prf/Theorems.lean`) is **not** provable as stated when `t` contains
-`tAbsurd`, because `tAbsurd` relaxes `loans` and `lower` on unreachable leftovers: for
-`Γ_in = [z : ⟨.unit, ⟨.l0, .u1⟩, []⟩, w : ⟨.bot, ⟨.l1, .u1⟩, []⟩]`, `v = .var 0`,
-`t = .letIn (.absurd .unit (.var 2)) (.val (.var 1))`, `m = ⟨.l1, .u1⟩`, `m_out = ⟨.l0, .u0⟩`,
-`ht` can fabricate `z : ⟨.unit, ⟨.l1, .u0⟩, [⟨.topReg, .shared⟩]⟩` in `Γ_out` via `e₁ = absurd`,
-whereas `subTerm0 (.var 0) t` evaluates `.var z` in `e₂`, forcing `(Γ_out.get z).loans = []` and
-`(Γ_out.get z).mod = ⟨.l0, .u0⟩`.  Accordingly, `typing_subst_gen` and `typing_subst_noAbsurd`
-carry `noAbsurdTerm t = true`, while `typing_subst` retains the exact `Theorems.typing_subst`
-signature as an explicit documented `sorry`.
--/
+import Proofs.TypingSubstInv
 
 namespace Irinquia.Proofs
 
 attribute [local semireducible] Ty.strengthen
-
-/-! ## Section 0 — Context, `wfAt`, `loans`, and `canBorrow` plumbing -/
-
-/-- `popLocal` is a left inverse of `shiftR` on contexts. -/
-theorem ctx_shiftR_popLocal {tv d n : Nat} (Γ : Ctx tv d n) :
-    Γ.shiftR.popLocal = Γ := by
-  induction Γ with
-  | empty => rfl
-  | extend b Γ ih =>
-      show Ctx.extend
-        { ty := b.ty.shiftR.strengthen.getD .unit
-        , mod := b.mod
-        , loans := (b.loans.map Loan.shiftR).filterMap Loan.strengthen }
-        Γ.shiftR.popLocal = Ctx.extend b Γ
-      rw [ty_strengthen_shiftR, filterMap_strengthen_map_shiftR, ih]
-      rfl
-
-/-- `popLocal` cancels `shiftR` even after recording a depth-`0` local loan. -/
-theorem ctx_addLoan_shiftR_popLocal {tv d n : Nat} (Γ : Ctx tv d n)
-    (x : Fin n) (bk : BorrowKind) :
-    (Ctx.addLoan Γ.shiftR x ⟨.local 0, bk⟩).popLocal = Γ := by
-  apply Ctx.ext
-  intro z
-  rw [ctx_popLocal_get]
-  by_cases hxz : x = z
-  · subst hxz
-    rw [ctx_addLoan_get_self, ctx_shiftR_get]
-    simp only [entryPop, entryShiftR, List.filterMap_cons, loan_strengthen_local_zero,
-      ty_strengthen_shiftR, filterMap_strengthen_map_shiftR]
-    rfl
-  · rw [ctx_addLoan_get_ne _ _ hxz, ctx_shiftR_get]
-    simp only [entryPop, entryShiftR, ty_strengthen_shiftR, filterMap_strengthen_map_shiftR]
-    rfl
-
-/-- A region well-formed at `.topReg` is `.topReg`, hence well-formed at any region `r`. -/
-theorem reg_wfAt_topReg_any {d : Nat} (r0 r : Reg d) (h : r0.wfAt .topReg = true) :
-    r0.wfAt r = true := by
-  cases r0 with
-  | topReg => cases r <;> rfl
-  | «local» i =>
-      exfalso
-      simp only [Reg.wfAt, Reg.le] at h
-      exact Bool.noConfusion h
-
-/-- A type well-formed at `.topReg` is well-formed at any region `r : Reg d`. -/
-theorem ty_wfAt_topReg_any {tv d : Nat} (r : Reg d) (a : Ty tv d)
-    (h : a.wfAt .topReg = true) : a.wfAt r = true := by
-  induction a with
-  | var _ | unit | bot => rfl
-  | prod a b iha ihb =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨iha r h.1, ihb r h.2⟩
-  | sum a b iha ihb =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨iha r h.1, ihb r h.2⟩
-  | mu body ih => exact ih r h
-  | arrow ra _ a b iha ihb =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨⟨reg_wfAt_topReg_any ra r h.1.1, iha r h.1.2⟩, ihb r h.2⟩
-  | forallTy _ body ih => exact ih r h
-  | forallReg ra _ bd a iha =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨⟨reg_wfAt_topReg_any ra r h.1.1, reg_wfAt_topReg_any bd r h.1.2⟩, iha r h.2⟩
-  | forallMod _ _ a ih | forallSig _ a ih | dyn _ a ih => exact ih r h
-  | algPass ra _ _ _ => exact reg_wfAt_topReg_any ra r h
-  | algAct ra _ _ b _ ih =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨reg_wfAt_topReg_any ra r h.1, ih r h.2⟩
-  | ref ra _ a ih =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨reg_wfAt_topReg_any ra r h.1, ih r h.2⟩
-  | contP ra _ _ _ => exact reg_wfAt_topReg_any ra r h
-  | contD ra _ _ _ b ih =>
-      simp only [Ty.wfAt, Bool.and_eq_true] at h ⊢
-      exact ⟨reg_wfAt_topReg_any ra r h.1, ih r h.2⟩
-
-/-- `Ty.shiftR` preserves `wfAt .topReg`. -/
-theorem ty_wfAt_shiftR_topReg {tv d : Nat} (a : Ty tv d) (h : a.wfAt .topReg = true) :
-    a.shiftR.wfAt .topReg = true := by
-  have h1 := ty_wfAt_ren (regRen_succ d) .topReg a h
-  rw [ty_renR_succ] at h1
-  exact h1
-
-/-- Every value typing preserves active loan lists at every index. -/
-theorem typing_val_loans {tv : Nat} {Δ : TyEnv tv} :
-    ∀ {s : TermSort} {d n : Nat} {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d},
-      s = .val → Typing Δ Γ_in t a Γ_out → ∀ z : Fin n, (Γ_out.get z).loans = (Γ_in.get z).loans := by
-  intro s d n Γ_in Γ_out t a hs ht
-  induction ht with
-  | vVar hl hu =>
-      intro z
-      exact ctx_setMod_loans _ _ _ z
-  | vUnit | vAlgAct _ | vAlgPass => intro z; rfl
-  | vPair _ _ ih1 ih2 => intro z; exact (ih2 rfl z).trans (ih1 rfl z)
-  | vInl _ _ ih | vInr _ _ ih | vRoll _ ih => intro z; exact ih rfl z
-  | vLam _ hcl _ _ _ _ _ =>
-      intro z
-      obtain ⟨-, -, -, -, -, h6, -⟩ := hcl z
-      exact h6
-  | tSub _ hle ih => intro z; exact (hle z).2.1.trans (ih hs z)
-  | _ => intro z; cases hs
-
-/-- `modWk` preserves `Modality.discharged`. -/
-theorem modWk_discharged {m₁ m : Modality} (hwk : modWk m₁ m = true)
-    (hdis : m.discharged = true) : m₁.discharged = true := by
-  obtain ⟨l₁, u₁⟩ := m₁
-  obtain ⟨l, u⟩ := m
-  revert hwk hdis
-  cases l₁ <;> cases u₁ <;> cases l <;> cases u <;> decide
-
-/-- `modWk` never lowers the source upper bound (`m.upper ≤ m₁.upper`). -/
-theorem modWk_upper_le {m₁ m : Modality} (hwk : modWk m₁ m = true) :
-    Upper.le m.upper m₁.upper = true := by
-  obtain ⟨l₁, u₁⟩ := m₁
-  obtain ⟨l, u⟩ := m
-  revert hwk
-  cases l₁ <;> cases u₁ <;> cases l <;> cases u <;> decide
-
-/-- `canBorrow` is preserved backwards along `modWk` (with matching loans). -/
-theorem canBorrow_of_modWk {d : Nat} {bk : BorrowKind} {m₁ m : Modality}
-    {l₁ l : List (Loan d)} (hwk : modWk m₁ m = true) (hl : l₁ = l)
-    (hcan : canBorrow bk m l = true) : canBorrow bk m₁ l₁ = true := by
-  rw [hl]
-  simp only [canBorrow, Bool.and_eq_true] at hcan ⊢
-  refine ⟨?_, hcan.2⟩
-  have hup := modWk_upper_le hwk
-  cases hu₁ : m₁.upper <;> cases hu : m.upper <;> simp_all [Upper.le] <;>
-    first | decide | exact absurd hcan.1 (by decide)
-
-/-- `canBorrow` in the output context of a value typing implies `canBorrow` in its input. -/
-theorem canBorrow_of_val {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_mid : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
-    (hv : Typing Δ Γ_in v a Γ_mid) (z : Fin n) (bk : BorrowKind)
-    (hcan : canBorrow bk (Γ_mid.get z).mod (Γ_mid.get z).loans = true) :
-    canBorrow bk (Γ_in.get z).mod (Γ_in.get z).loans = true := by
-  have hlo : (Γ_mid.get z).loans = (Γ_in.get z).loans := typing_val_loans rfl hv z
-  have hup : Upper.le (Γ_mid.get z).mod.upper (Γ_in.get z).mod.upper = true :=
-    typing_val_upper_mono rfl hv z
-  rw [← hlo]
-  simp only [canBorrow, Bool.and_eq_true] at hcan ⊢
-  refine ⟨?_, hcan.2⟩
-  cases hu₁ : (Γ_in.get z).mod.upper <;> cases hu₂ : (Γ_mid.get z).mod.upper <;>
-    simp_all [Upper.le] <;>
-    first | decide | exact absurd hcan.1 (by decide)
-
-/-- Equality-based `CtxLe` when two contexts match entrywise on `ty` and `loans` and satisfy
-    pointwise `Modality.le`. -/
-theorem ctxLe_of_pointwise {tv d n : Nat} {Γ₁ Γ₂ : Ctx tv d n}
-    (hty : ∀ z : Fin n, (Γ₂.get z).ty = (Γ₁.get z).ty)
-    (hlo : ∀ z : Fin n, (Γ₂.get z).loans = (Γ₁.get z).loans)
-    (hmod : ∀ z : Fin n, Modality.le (Γ₁.get z).mod (Γ₂.get z).mod = true) :
-    CtxLe Γ₁ Γ₂ :=
-  fun z => ⟨hty z, hlo z, hmod z⟩
-
-/-- `Ctx.popLocal` preserves `CtxLe`. -/
-theorem ctxLe_popLocal {tv d n : Nat} {Γ₁ Γ₂ : Ctx tv (d+1) n} (h : CtxLe Γ₁ Γ₂) :
-    CtxLe Γ₁.popLocal Γ₂.popLocal := by
-  intro z
-  obtain ⟨hty, hlo, hmod⟩ := h z
-  rw [ctx_popLocal_get, ctx_popLocal_get]
-  refine ⟨?_, ?_, hmod⟩
-  · simp only [entryPop]; rw [hty]
-  · simp only [entryPop]; rw [hlo]
-
-/-- `Ctx.addLoan` preserves `CtxLe`. -/
-theorem ctxLe_addLoan {tv d n : Nat} {Γ₁ Γ₂ : Ctx tv d n} (h : CtxLe Γ₁ Γ₂)
-    (x : Fin n) (l : Loan d) : CtxLe (Γ₁.addLoan x l) (Γ₂.addLoan x l) := by
-  intro z
-  obtain ⟨hty, hlo, hmod⟩ := h z
-  by_cases hxz : x = z
-  · subst hxz
-    rw [ctx_addLoan_get_self, ctx_addLoan_get_self]
-    exact ⟨hty, congrArg (List.cons l) hlo, hmod⟩
-  · rw [ctx_addLoan_get_ne _ _ hxz, ctx_addLoan_get_ne _ _ hxz]
-    exact ⟨hty, hlo, hmod⟩
-
-/-! ## Section 1 (Part A) — `invAbs`, `CtxInvAbs`, and `typing_modMorphism` -/
-
-private theorem mem_mods6_subst (m : Modality) : m ∈ mods6 := by
-  obtain ⟨l, u⟩ := m
-  cases l <;> cases u <;> simp [mods6]
-
-private theorem modIdx_lt_subst (m : Modality) : modIdx m < 6 := by
-  obtain ⟨l, u⟩ := m
-  cases l <;> cases u <;> decide
-
-private theorem pairIdx_lt_subst (a b : Modality) : pairIdx a b < 36 := by
-  have h1 := modIdx_lt_subst a
-  have h2 := modIdx_lt_subst b
-  simp only [pairIdx]
-  omega
-
-/-- Precomputed reachability table for `{id, use, closureArmOut, tSub, tAbsurd}` on the
-    `P`-channel when the initial transported lower preference is `.l0`. -/
-def reachAbsL0 : List (List Nat) :=
-[
-  [0, 18],
-  [0, 1, 18],
-  [2, 20],
-  [3],
-  [4],
-  [5],
-  [6],
-  [7],
-  [2, 8, 20, 26],
-  [9],
-  [10],
-  [11],
-  [12],
-  [13],
-  [2, 8, 14, 20, 26, 32],
-  [15],
-  [16],
-  [17],
-  [0, 18],
-  [0, 18, 19],
-  [2, 20],
-  [21],
-  [22],
-  [2, 20, 23],
-  [24],
-  [25],
-  [2, 8, 20, 26],
-  [27],
-  [28],
-  [2, 8, 20, 23, 26, 29],
-  [30],
-  [31],
-  [2, 8, 14, 20, 26, 32],
-  [33],
-  [34],
-  [35],
-]
-
-/-- Precomputed reachability table for `{id, use, closureArmOut, tSub, tAbsurd}` on the
-    `P`-channel when the initial transported lower preference is `.l1`. -/
-def reachAbsL1 : List (List Nat) :=
-[
-  [0, 21],
-  [1],
-  [2, 23],
-  [3],
-  [4],
-  [5],
-  [6],
-  [7],
-  [2, 8, 20, 23, 26],
-  [9],
-  [10],
-  [11],
-  [12],
-  [13],
-  [2, 8, 14, 20, 23, 26, 32],
-  [15],
-  [16],
-  [17],
-  [18],
-  [19],
-  [2, 20, 23],
-  [0, 21],
-  [0, 21, 22],
-  [2, 23],
-  [24],
-  [25],
-  [2, 8, 20, 23, 26],
-  [27],
-  [28],
-  [2, 8, 20, 23, 26, 29],
-  [30],
-  [31],
-  [2, 8, 14, 20, 23, 26, 32],
-  [33],
-  [34],
-  [35],
-]
-
-/-- `tAbsurd`-closed `P`-channel reachability, parameterized by the lower-bound preference. -/
-def reachAbs (pref : Lower) (m1 mIn mOut m2 : Modality) : Bool :=
-  let rows := match pref with | .l0 => reachAbsL0 | .l1 => reachAbsL1
-  (rows.getD (pairIdx mIn m1) []).contains (pairIdx mOut m2)
-
-/-- Input precondition for `invAbs` (preserved along every step including `comp`). -/
-def invAbsPre (d : Bool) (pref : Lower) (m1 mIn : Modality) : Bool :=
-  if d then m1 == mIn
-  else P mIn m1 && modWk m1 mIn &&
-       ((m1.lower == pref) || (m1.upper == .uomega) ||
-        (m1 == Modality.zero && mIn == Modality.zero)) &&
-       ((m1 != mIn) || (m1.upper != .u1))
-
-/-- Output invariant for `typing_modMorphism`, supporting `tAbsurd` as well as `tSub`/`tCase`. -/
-def invAbs (d : Bool) (pref : Lower) (m1 mIn mOut m2 : Modality) : Bool :=
-  if d then (m1 == mIn && m2 == mOut) else (P mIn m1 && reachAbs pref m1 mIn mOut m2)
-
-/-- Closed-form `tAbsurd` witness for the transported modality. -/
-def absWit (d : Bool) (pref : Lower) (m2Mid mOut : Modality) : Modality :=
-  if d then mOut
-  else if mOut.upper == .u0 then
-    let l := if mOut.lower == .l1 then pref else .l0
-    if m2Mid.upper == .uomega then ⟨l, .uomega⟩ else ⟨l, .u0⟩
-  else if mOut.lower == .l0 then ⟨.l0, .uomega⟩
-  else m2Mid
-
-private theorem reachAbsL0_trans :
-    (List.range 36).all (fun i => (reachAbsL0.getD i []).all (fun j =>
-      (reachAbsL0.getD j []).all (fun k => (reachAbsL0.getD i []).contains k))) = true := by decide
-
-private theorem reachAbsL1_trans :
-    (List.range 36).all (fun i => (reachAbsL1.getD i []).all (fun j =>
-      (reachAbsL1.getD j []).all (fun k => (reachAbsL1.getD i []).contains k))) = true := by decide
-
-/-- Transitivity of `reachAbs`. -/
-theorem reachAbs_trans {pref : Lower} {m1 mIn mMid mA mOut m2 : Modality}
-    (h1 : reachAbs pref m1 mIn mMid mA = true)
-    (h2 : reachAbs pref mA mMid mOut m2 = true) :
-    reachAbs pref m1 mIn mOut m2 = true := by
-  cases pref with
-  | l0 =>
-      simp only [reachAbs] at h1 h2 ⊢
-      have hall : ∀ i < 36, ∀ j ∈ reachAbsL0.getD i [], ∀ k ∈ reachAbsL0.getD j [],
-          k ∈ reachAbsL0.getD i [] := by
-        intro i hi j hj k hk
-        have h3 := List.all_eq_true.mp reachAbsL0_trans i (List.mem_range.mpr hi)
-        have h4 := List.all_eq_true.mp h3 j hj
-        exact List.contains_iff_mem.mp (List.all_eq_true.mp h4 k hk)
-      exact List.contains_iff_mem.mpr
-        (hall _ (pairIdx_lt_subst _ _) _ (List.contains_iff_mem.mp h1) _
-          (List.contains_iff_mem.mp h2))
-  | l1 =>
-      simp only [reachAbs] at h1 h2 ⊢
-      have hall : ∀ i < 36, ∀ j ∈ reachAbsL1.getD i [], ∀ k ∈ reachAbsL1.getD j [],
-          k ∈ reachAbsL1.getD i [] := by
-        intro i hi j hj k hk
-        have h3 := List.all_eq_true.mp reachAbsL1_trans i (List.mem_range.mpr hi)
-        have h4 := List.all_eq_true.mp h3 j hj
-        exact List.contains_iff_mem.mp (List.all_eq_true.mp h4 k hk)
-      exact List.contains_iff_mem.mpr
-        (hall _ (pairIdx_lt_subst _ _) _ (List.contains_iff_mem.mp h1) _
-          (List.contains_iff_mem.mp h2))
-
-private theorem invAbs_wk_all :
-    [false, true].all (fun d => [Lower.l0, Lower.l1].all (fun pref =>
-      mods6.all (fun m1 => mods6.all (fun mIn => mods6.all (fun mOut => mods6.all (fun m2 =>
-        !(invAbsPre d pref m1 mIn && invAbs d pref m1 mIn mOut m2) ||
-        (modWk m2 mOut && invAbsPre d pref m2 mOut))))))) = true := by decide
-
-/-- `invAbs` implies output `modWk` and preserves the precondition `invAbsPre`. -/
-theorem invAbs_wk {d : Bool} {pref : Lower} {m1 mIn mOut m2 : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true) (hi : invAbs d pref m1 mIn mOut m2 = true) :
-    modWk m2 mOut = true ∧ invAbsPre d pref m2 mOut = true := by
-  have h0 := List.all_eq_true.mp invAbs_wk_all d (by cases d <;> simp)
-  have h1 := List.all_eq_true.mp h0 pref (by cases pref <;> simp)
-  have h2 := List.all_eq_true.mp h1 m1 (mem_mods6_subst m1)
-  have h3 := List.all_eq_true.mp h2 mIn (mem_mods6_subst mIn)
-  have h4 := List.all_eq_true.mp h3 mOut (mem_mods6_subst mOut)
-  have h5 := List.all_eq_true.mp h4 m2 (mem_mods6_subst m2)
-  rw [hpre, hi] at h5
-  simp only [Bool.and_self, Bool.not_true, Bool.false_or, Bool.and_eq_true] at h5
-  exact h5
-
-/-- Untouched entries satisfy `invAbs`. -/
-theorem invAbs_untouched {d : Bool} {pref : Lower} {m1 mIn : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true) :
-    invAbs d pref m1 mIn mIn m1 = true := by
-  obtain ⟨la, ua⟩ := m1
-  obtain ⟨lb, ub⟩ := mIn
-  revert hpre
-  cases d <;> cases pref <;> cases la <;> cases ua <;> cases lb <;> cases ub <;> decide
-
-/-- `vVar` action satisfies `invAbs`. -/
-theorem invAbs_use {d : Bool} {pref : Lower} {m1 mIn mOut m2 : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true)
-    (h1 : Modality.use m1 = some m2) (h2 : Modality.use mIn = some mOut) :
-    invAbs d pref m1 mIn mOut m2 = true := by
-  obtain ⟨la, ua⟩ := m1; obtain ⟨lb, ub⟩ := mIn
-  obtain ⟨lc, uc⟩ := mOut; obtain ⟨ld, ud⟩ := m2
-  revert hpre h1 h2
-  cases d <;> cases pref <;> cases la <;> cases ua <;> cases lb <;> cases ub <;>
-    cases lc <;> cases uc <;> cases ld <;> cases ud <;> decide
-
-/-- Diagonal entries satisfy `invAbs`. -/
-theorem invAbs_diag (pref : Lower) (m : Modality) : invAbs true pref m m m m = true := by
-  obtain ⟨l, u⟩ := m
-  cases pref <;> cases l <;> cases u <;> decide
-
-/-- Diagonal entries force equality on both sides. -/
-theorem invAbs_true_eq {pref : Lower} {m1 mIn mOut m2 : Modality}
-    (h : invAbs true pref m1 mIn mOut m2 = true) : m1 = mIn ∧ m2 = mOut := by
-  obtain ⟨la, ua⟩ := m1; obtain ⟨lb, ub⟩ := mIn
-  obtain ⟨lc, uc⟩ := mOut; obtain ⟨ld, ud⟩ := m2
-  revert h
-  cases pref <;> cases la <;> cases ua <;> cases lb <;> cases ub <;>
-    cases lc <;> cases uc <;> cases ld <;> cases ud <;> decide
-
-/-- Composition of `invAbs` steps. -/
-theorem invAbs_comp {d : Bool} {pref : Lower} {m1 mIn mMid mA mOut m2 : Modality}
-    (h1 : invAbs d pref m1 mIn mMid mA = true)
-    (h2 : invAbs d pref mA mMid mOut m2 = true) :
-    invAbs d pref m1 mIn mOut m2 = true := by
-  cases d with
-  | true =>
-      simp only [invAbs, ↓reduceIte, Bool.and_eq_true] at h1 h2 ⊢
-      exact ⟨h1.1, h2.2⟩
-  | false =>
-      simp only [invAbs, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h1 h2 ⊢
-      exact ⟨h1.1, reachAbs_trans h1.2 h2.2⟩
-
-set_option maxHeartbeats 8000000 in
-/-- Closure-arm action satisfies `invAbs`. -/
-theorem invAbs_arm {d : Bool} {pref : Lower} {mC mIn m1 : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true) (hmu : mC.upper ≠ .u0)
-    (harm : closureArmIn mC mIn ≠ Modality.zero) :
-    invAbs d pref m1 mIn (closureArmOut mC mIn) (closureArmOut mC m1) = true := by
-  obtain ⟨lM, uM⟩ := mC; obtain ⟨lb, ub⟩ := mIn; obtain ⟨la, ua⟩ := m1
-  revert hpre hmu harm
-  cases d <;> cases pref <;> cases lM <;> cases uM <;> cases lb <;> cases ub <;>
-    cases la <;> cases ua <;> decide
-
-set_option maxHeartbeats 4000000 in
-/-- `tSub` witness step for `invAbs`. -/
-private theorem invAbs_tSub_all :
-    [false, true].all (fun d => [Lower.l0, Lower.l1].all (fun pref =>
-      mods6.all (fun m1 => mods6.all (fun mIn => mods6.all (fun mMid =>
-        mods6.all (fun m2 => mods6.all (fun mOut =>
-          !(invAbsPre d pref m1 mIn && invAbs d pref m1 mIn mMid m2 && Modality.le mMid mOut) ||
-          (Modality.le m2 (if d then mOut else m2) &&
-           invAbs d pref m1 mIn mOut (if d then mOut else m2))))))))) = true := by decide
-
-/-- `tSub` step for `invAbs`. -/
-theorem invAbs_tSub_wit {d : Bool} {pref : Lower} {m1 mIn mMid mOut m2 : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true)
-    (hi : invAbs d pref m1 mIn mMid m2 = true) (hle : Modality.le mMid mOut = true) :
-    Modality.le m2 (if d then mOut else m2) = true ∧
-      invAbs d pref m1 mIn mOut (if d then mOut else m2) = true := by
-  have h0 := List.all_eq_true.mp invAbs_tSub_all d (by cases d <;> simp)
-  have h1 := List.all_eq_true.mp h0 pref (by cases pref <;> simp)
-  have h2 := List.all_eq_true.mp h1 m1 (mem_mods6_subst m1)
-  have h3 := List.all_eq_true.mp h2 mIn (mem_mods6_subst mIn)
-  have h4 := List.all_eq_true.mp h3 mMid (mem_mods6_subst mMid)
-  have h5 := List.all_eq_true.mp h4 m2 (mem_mods6_subst m2)
-  have h6 := List.all_eq_true.mp h5 mOut (mem_mods6_subst mOut)
-  rw [hpre, hi, hle] at h6
-  simp only [Bool.and_self, Bool.not_true, Bool.false_or, Bool.and_eq_true] at h6
-  exact h6
-
-set_option maxHeartbeats 4000000 in
-private theorem invAbs_join_all :
-    [false, true].all (fun d => [Lower.l0, Lower.l1].all (fun pref =>
-      mods6.all (fun m1 => mods6.all (fun mIn => mods6.all (fun mOut =>
-        mods6.all (fun a => mods6.all (fun b =>
-          !(invAbsPre d pref m1 mIn && invAbs d pref m1 mIn mOut a &&
-            invAbs d pref m1 mIn mOut b) ||
-          (Modality.le a (joinWit a b) && Modality.le b (joinWit a b) &&
-           invAbs d pref m1 mIn mOut (joinWit a b))))))))) = true := by decide
-
-/-- `tCase`-family join for `invAbs`. -/
-theorem invAbs_joinWit {d : Bool} {pref : Lower} {m1 mIn mOut a b : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true)
-    (ha : invAbs d pref m1 mIn mOut a = true)
-    (hb : invAbs d pref m1 mIn mOut b = true) :
-    Modality.le a (joinWit a b) = true ∧ Modality.le b (joinWit a b) = true ∧
-      invAbs d pref m1 mIn mOut (joinWit a b) = true := by
-  have h0 := List.all_eq_true.mp invAbs_join_all d (by cases d <;> simp)
-  have h1 := List.all_eq_true.mp h0 pref (by cases pref <;> simp)
-  have h2 := List.all_eq_true.mp h1 m1 (mem_mods6_subst m1)
-  have h3 := List.all_eq_true.mp h2 mIn (mem_mods6_subst mIn)
-  have h4 := List.all_eq_true.mp h3 mOut (mem_mods6_subst mOut)
-  have h5 := List.all_eq_true.mp h4 a (mem_mods6_subst a)
-  have h6 := List.all_eq_true.mp h5 b (mem_mods6_subst b)
-  rw [hpre, ha, hb] at h6
-  simp only [Bool.and_self, Bool.not_true, Bool.false_or, Bool.and_eq_true] at h6
-  exact ⟨h6.1.1, h6.1.2, h6.2⟩
-
-set_option maxHeartbeats 4000000 in
-private theorem invAbs_tAbsurd_all :
-    [false, true].all (fun d => [Lower.l0, Lower.l1].all (fun pref =>
-      mods6.all (fun m1 => mods6.all (fun mIn => mods6.all (fun mMid =>
-        mods6.all (fun m2Mid => mods6.all (fun mOut =>
-          !(invAbsPre d pref m1 mIn && invAbs d pref m1 mIn mMid m2Mid &&
-            Upper.le mOut.upper mMid.upper) ||
-          (Upper.le (absWit d pref m2Mid mOut).upper m2Mid.upper &&
-           invAbs d pref m1 mIn mOut (absWit d pref m2Mid mOut))))))))) = true := by decide
-
-/-- `tAbsurd` witness step for `invAbs`. -/
-theorem invAbs_tAbsurd_wit {d : Bool} {pref : Lower} {m1 mIn mMid mOut m2Mid : Modality}
-    (hpre : invAbsPre d pref m1 mIn = true)
-    (hi : invAbs d pref m1 mIn mMid m2Mid = true)
-    (hu : Upper.le mOut.upper mMid.upper = true) :
-    Upper.le (absWit d pref m2Mid mOut).upper m2Mid.upper = true ∧
-      invAbs d pref m1 mIn mOut (absWit d pref m2Mid mOut) = true := by
-  have h0 := List.all_eq_true.mp invAbs_tAbsurd_all d (by cases d <;> simp)
-  have h1 := List.all_eq_true.mp h0 pref (by cases pref <;> simp)
-  have h2 := List.all_eq_true.mp h1 m1 (mem_mods6_subst m1)
-  have h3 := List.all_eq_true.mp h2 mIn (mem_mods6_subst mIn)
-  have h4 := List.all_eq_true.mp h3 mMid (mem_mods6_subst mMid)
-  have h5 := List.all_eq_true.mp h4 m2Mid (mem_mods6_subst m2Mid)
-  have h6 := List.all_eq_true.mp h5 mOut (mem_mods6_subst mOut)
-  rw [hpre, hi, hu] at h6
-  simp only [Bool.and_self, Bool.not_true, Bool.false_or, Bool.and_eq_true] at h6
-  exact h6
-
-/-- Input precondition for `typing_modMorphism_gen`. -/
-structure CtxModPrem {tv d n : Nat} (fl : Fin n → Bool) (pref : Fin n → Lower)
-    (Γ₁ Γ_in : Ctx tv d n) : Prop where
-  ty : ∀ z : Fin n, (Γ₁.get z).ty = (Γ_in.get z).ty
-  loans : ∀ z : Fin n, (Γ₁.get z).loans = (Γ_in.get z).loans
-  wk : ∀ z : Fin n, modWk (Γ₁.get z).mod (Γ_in.get z).mod = true
-  pre : ∀ z : Fin n, invAbsPre (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod = true
-
-/-- Four-context output invariant for `typing_modMorphism_gen` (with `tAbsurd` support). -/
-structure CtxInvAbs {tv d n : Nat} (fl : Fin n → Bool) (pref : Fin n → Lower)
-    (Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n) : Prop where
-  ty : ∀ z : Fin n, (Γ₁.get z).ty = (Γ_in.get z).ty
-  loans : ∀ z : Fin n, (Γ₁.get z).loans = (Γ_in.get z).loans
-  tyOut : ∀ z : Fin n, (Γ_out.get z).ty = (Γ₂.get z).ty
-  loansOut : ∀ z : Fin n, (Γ_out.get z).loans = (Γ₂.get z).loans
-  wk : ∀ z : Fin n, modWk (Γ₁.get z).mod (Γ_in.get z).mod = true
-  pre : ∀ z : Fin n, invAbsPre (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod = true
-  inv : ∀ z : Fin n,
-    invAbs (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod
-      (Γ_out.get z).mod (Γ₂.get z).mod = true
-
-/-- Output input-precondition (`CtxModPrem`) derived from `CtxInvAbs`. -/
-theorem CtxInvAbs.outPrem {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n} (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂) :
-    CtxModPrem fl pref Γ₂ Γ_out :=
-  ⟨fun z => (h.tyOut z).symm, fun z => (h.loansOut z).symm,
-   fun z => (invAbs_wk (h.pre z) (h.inv z)).1,
-   fun z => (invAbs_wk (h.pre z) (h.inv z)).2⟩
-
-/-- Output modality morphism (`modWk`) derived from `CtxInvAbs`. -/
-theorem CtxInvAbs.outWk {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n} (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂) :
-    ∀ z : Fin n, modWk (Γ₂.get z).mod (Γ_out.get z).mod = true :=
-  fun z => (invAbs_wk (h.pre z) (h.inv z)).1
-
-/-- Output `CtxWkMod` extracted from `CtxInvAbs`. -/
-theorem CtxInvAbs.toCtxWkMod {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n} (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂) :
-    CtxWkMod Γ₂ Γ_out :=
-  ⟨fun z => (h.tyOut z).symm, fun z => (h.loansOut z).symm, h.outWk⟩
-
-/-- `CtxInvAbs` for identical input/output (untouched contexts). -/
-theorem CtxInvAbs.untouched {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in : Ctx tv d n} (h : CtxModPrem fl pref Γ₁ Γ_in) :
-    CtxInvAbs fl pref Γ₁ Γ_in Γ_in Γ₁ :=
-  ⟨h.ty, h.loans, fun z => (h.ty z).symm, fun z => (h.loans z).symm, h.wk, h.pre,
-   fun z => invAbs_untouched (h.pre z)⟩
-
-private theorem modality_beq_refl (m : Modality) : (m == m) = true := by
-  obtain ⟨l, u⟩ := m
-  cases l <;> cases u <;> decide
-
-private theorem modality_beq_iff (a b : Modality) : (a == b) = true ↔ a = b := by
-  obtain ⟨la, ua⟩ := a
-  obtain ⟨lb, ub⟩ := b
-  cases la <;> cases ua <;> cases lb <;> cases ub <;> decide
-
-private theorem modality_bne_iff (a b : Modality) : (a != b) = true ↔ a ≠ b := by
-  obtain ⟨la, ua⟩ := a
-  obtain ⟨lb, ub⟩ := b
-  cases la <;> cases ua <;> cases lb <;> cases ub <;> decide
-
-/-- Extending `CtxModPrem` with a common head entry on the diagonal channel. -/
-theorem CtxModPrem.cons {tv d n : Nat} {fl : Fin (n+1) → Bool} {pref : Fin (n+1) → Lower}
-    {Γ₁ Γ_in : Ctx tv d n} (h : CtxModPrem (fun z => fl z.succ) (fun z => pref z.succ) Γ₁ Γ_in)
-    (bIn : CtxEntry tv d) (hfl0 : fl 0 = true) :
-    CtxModPrem fl pref (Ctx.extend bIn Γ₁) (Ctx.extend bIn Γ_in) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro z; cases z using Fin.cases with | zero => rfl | succ j => exact h.ty j
-  · intro z; cases z using Fin.cases with | zero => rfl | succ j => exact h.loans j
-  · intro z; cases z using Fin.cases with | zero => exact mod_wk_refl _ | succ j => exact h.wk j
-  · intro z
-    cases z using Fin.cases with
-    | zero =>
-        rw [ctx_get_zero, ctx_get_zero]
-        simp only [invAbsPre, hfl0, ↓reduceIte]
-        exact modality_beq_refl _
-    | succ j => exact h.pre j
-
-/-- Extending `CtxModPrem` with head entries that agree up to an explicit equation. -/
-theorem CtxModPrem.cons_head {tv d n : Nat} {fl : Fin (n+1) → Bool} {pref : Fin (n+1) → Lower}
-    {Γ₁ Γ_in : Ctx tv d n} (h : CtxModPrem (fun z => fl z.succ) (fun z => pref z.succ) Γ₁ Γ_in)
-    (bIn₁ bIn : CtxEntry tv d) (hb : bIn₁ = bIn) (hfl0 : fl 0 = true) :
-    CtxModPrem fl pref (Ctx.extend bIn₁ Γ₁) (Ctx.extend bIn Γ_in) := by
-  subst hb
-  exact CtxModPrem.cons h _ hfl0
-
-/-- Region shifting preserves `CtxModPrem`. -/
-theorem CtxModPrem.shiftR {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in : Ctx tv d n} (h : CtxModPrem fl pref Γ₁ Γ_in) :
-    CtxModPrem fl pref Γ₁.shiftR Γ_in.shiftR := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro z; rw [ctx_shiftR_get, ctx_shiftR_get, entryShiftR, entryShiftR, h.ty z]
-  · intro z; rw [ctx_shiftR_get, ctx_shiftR_get, entryShiftR, entryShiftR, h.loans z]
-  · intro z; rw [ctx_shiftR_get, ctx_shiftR_get]; exact h.wk z
-  · intro z; rw [ctx_shiftR_get, ctx_shiftR_get]; exact h.pre z
-
-/-- Recording the same loan on both sides preserves `CtxModPrem`. -/
-theorem CtxModPrem.addLoan {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in : Ctx tv d n} (h : CtxModPrem fl pref Γ₁ Γ_in) (x : Fin n) (l : Loan d) :
-    CtxModPrem fl pref (Γ₁.addLoan x l) (Γ_in.addLoan x l) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro z; rw [addLoan_ty, addLoan_ty]; exact h.ty z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact congrArg (List.cons l) (h.loans x)
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.loans z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.wk x
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.wk z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.pre x
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.pre z
-
-/-- Region-`0` exit preserves `CtxInvAbs`. -/
-theorem CtxInvAbs.popLocal {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv (d+1) n} (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂) :
-    CtxInvAbs fl pref Γ₁.popLocal Γ_in.popLocal Γ_out.popLocal Γ₂.popLocal := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro z; rw [ctx_popLocal_get, ctx_popLocal_get, entryPop, entryPop, h.ty z]
-  · intro z; rw [ctx_popLocal_get, ctx_popLocal_get, entryPop, entryPop, h.loans z]
-  · intro z; rw [ctx_popLocal_get, ctx_popLocal_get, entryPop, entryPop, h.tyOut z]
-  · intro z; rw [ctx_popLocal_get, ctx_popLocal_get, entryPop, entryPop, h.loansOut z]
-  · intro z; rw [ctx_popLocal_get, ctx_popLocal_get]; exact h.wk z
-  · intro z; rw [ctx_popLocal_get, ctx_popLocal_get]; exact h.pre z
-  · intro z
-    rw [ctx_popLocal_get, ctx_popLocal_get, ctx_popLocal_get, ctx_popLocal_get]
-    exact h.inv z
-
-/-- Dropping common head entries (`tail`) preserves `CtxInvAbs`. -/
-theorem CtxInvAbs.tail {tv d n : Nat} {fl : Fin (n+1) → Bool} {pref : Fin (n+1) → Lower}
-    {bIn₁ bIn bOut bOut₂ : CtxEntry tv d} {A B C D : Ctx tv d n}
-    (h : CtxInvAbs fl pref (Ctx.extend bIn₁ A) (Ctx.extend bIn B)
-      (Ctx.extend bOut C) (Ctx.extend bOut₂ D)) :
-    CtxInvAbs (fun z => fl z.succ) (fun z => pref z.succ) A B C D :=
-  ⟨fun z => by have hh := h.ty z.succ; rwa [ctx_get_succ, ctx_get_succ] at hh,
-   fun z => by have hh := h.loans z.succ; rwa [ctx_get_succ, ctx_get_succ] at hh,
-   fun z => by have hh := h.tyOut z.succ; rwa [ctx_get_succ, ctx_get_succ] at hh,
-   fun z => by have hh := h.loansOut z.succ; rwa [ctx_get_succ, ctx_get_succ] at hh,
-   fun z => by have hh := h.wk z.succ; rwa [ctx_get_succ, ctx_get_succ] at hh,
-   fun z => by have hh := h.pre z.succ; rwa [ctx_get_succ, ctx_get_succ] at hh,
-   fun z => by
-     have hh := h.inv z.succ
-     rwa [ctx_get_succ, ctx_get_succ, ctx_get_succ, ctx_get_succ] at hh⟩
-
-/-- `setMod` on all four contexts (`vVar`). -/
-theorem CtxInvAbs.setMod {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in : Ctx tv d n} (h : CtxModPrem fl pref Γ₁ Γ_in) (x : Fin n)
-    {mOut m₂ : Modality} (hinv : invAbs (fl x) (pref x) (Γ₁.get x).mod (Γ_in.get x).mod mOut m₂ = true) :
-    CtxInvAbs fl pref Γ₁ Γ_in (Ctx.setMod Γ_in x mOut) (Ctx.setMod Γ₁ x m₂) := by
-  refine ⟨h.ty, h.loans, ?_, ?_, h.wk, h.pre, ?_⟩
-  · intro z; rw [ctx_setMod_ty, ctx_setMod_ty, h.ty z]
-  · intro z; rw [ctx_setMod_loans, ctx_setMod_loans, h.loans z]
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_setMod_get_self, ctx_setMod_get_self]; exact hinv
-    · rw [ctx_setMod_get_ne _ Γ_in hz, ctx_setMod_get_ne _ Γ₁ hz]
-      exact invAbs_untouched (h.pre z)
-
-/-- Sequential composition of `CtxInvAbs`. -/
-theorem CtxInvAbs.comp {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ A B : Ctx tv d n}
-    (h1 : CtxInvAbs fl pref Γ₁ Γ_in A B) (h2 : CtxInvAbs fl pref B A Γ_out Γ₂) :
-    CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂ :=
-  ⟨h1.ty, h1.loans, h2.tyOut, h2.loansOut, h1.wk, h1.pre,
-   fun z => invAbs_comp (h1.inv z) (h2.inv z)⟩
-
-/-- `Ctx.joinMod` on `CtxInvAbs` (`tCase` / `tCaseRef`). -/
-theorem CtxInvAbs.join {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂A Γ₂B : Ctx tv d n}
-    (hA : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂A) (hB : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂B) :
-    CtxInvAbs fl pref Γ₁ Γ_in Γ_out (Ctx.joinMod Γ₂A Γ₂B) ∧
-      CtxLe Γ₂A (Ctx.joinMod Γ₂A Γ₂B) ∧
-      CtxLe Γ₂B (Ctx.joinMod Γ₂A Γ₂B) := by
-  have hj : ∀ z : Fin n,
-      Modality.le (Γ₂A.get z).mod ((Ctx.joinMod Γ₂A Γ₂B).get z).mod = true ∧
-      Modality.le (Γ₂B.get z).mod ((Ctx.joinMod Γ₂A Γ₂B).get z).mod = true ∧
-      invAbs (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod (Γ_out.get z).mod
-        ((Ctx.joinMod Γ₂A Γ₂B).get z).mod = true := by
-    intro z
-    rw [ctx_joinMod_get]
-    exact invAbs_joinWit (hA.pre z) (hA.inv z) (hB.inv z)
-  refine ⟨⟨hA.ty, hA.loans, ?_, ?_, hA.wk, hA.pre, ?_⟩, ?_, ?_⟩
-  · intro z; rw [ctx_joinMod_get]; exact hA.tyOut z
-  · intro z; rw [ctx_joinMod_get]; exact hA.loansOut z
-  · intro z; exact (hj z).2.2
-  · intro z
-    have h := (hj z).1
-    rw [ctx_joinMod_get] at h ⊢
-    exact ⟨rfl, rfl, h⟩
-  · intro z
-    have h := (hj z).2.1
-    rw [ctx_joinMod_get] at h ⊢
-    exact ⟨((hB.tyOut z).symm.trans (hA.tyOut z)).symm,
-      ((hB.loansOut z).symm.trans (hA.loansOut z)).symm, h⟩
-
-/-- `tSub` witness step for `CtxInvAbs`. -/
-theorem CtxInvAbs.tSub_step {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_mid Γ_out Γ₂ : Ctx tv d n}
-    (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_mid Γ₂) (hle : CtxLe Γ_mid Γ_out) :
-    CtxInvAbs fl pref Γ₁ Γ_in Γ_out (Ctx.subMod fl Γ_out Γ₂) ∧
-      CtxLe Γ₂ (Ctx.subMod fl Γ_out Γ₂) := by
-  have hw : ∀ z : Fin n,
-      Modality.le (Γ₂.get z).mod ((Ctx.subMod fl Γ_out Γ₂).get z).mod = true ∧
-      invAbs (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod (Γ_out.get z).mod
-        ((Ctx.subMod fl Γ_out Γ₂).get z).mod = true := by
-    intro z
-    rw [ctx_subMod_get]
-    exact invAbs_tSub_wit (h.pre z) (h.inv z) (hle z).2.2
-  refine ⟨⟨h.ty, h.loans, ?_, ?_, h.wk, h.pre, ?_⟩, ?_⟩
-  · intro z; rw [ctx_subMod_get]; exact (hle z).1.trans (h.tyOut z)
-  · intro z; rw [ctx_subMod_get]; exact (hle z).2.1.trans (h.loansOut z)
-  · intro z; exact (hw z).2
-  · intro z
-    rw [ctx_subMod_get]
-    exact ⟨rfl, rfl, by have hx := (hw z).1; rwa [ctx_subMod_get] at hx⟩
-
-/-- Transported output context for `Typing.tAbsurd`. -/
-def Ctx.absurdMod {tv d n : Nat} (fl : Fin n → Bool) (pref : Fin n → Lower)
-    (Γ_out Γ₂mid : Ctx tv d n) : Ctx tv d n :=
-  Ctx.ofFn n (fun z =>
-    ⟨(Γ_out.get z).ty, absWit (fl z) (pref z) (Γ₂mid.get z).mod (Γ_out.get z).mod,
-     (Γ_out.get z).loans⟩)
-
-theorem ctx_absurdMod_get {tv d n : Nat} (fl : Fin n → Bool) (pref : Fin n → Lower)
-    (Γ_out Γ₂mid : Ctx tv d n) (z : Fin n) :
-    (Ctx.absurdMod fl pref Γ_out Γ₂mid).get z =
-      ⟨(Γ_out.get z).ty, absWit (fl z) (pref z) (Γ₂mid.get z).mod (Γ_out.get z).mod,
-       (Γ_out.get z).loans⟩ :=
-  Ctx.ofFn_get n _ z
-
-/-- `tAbsurd` witness step for `CtxInvAbs`. -/
-theorem CtxInvAbs.tAbsurd_step {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_mid Γ_out Γ₂mid : Ctx tv d n}
-    (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_mid Γ₂mid)
-    (hs : ∀ z : Fin n, (Γ_out.get z).ty = (Γ_mid.get z).ty)
-    (hu : ∀ z : Fin n, Upper.le (Γ_out.get z).mod.upper (Γ_mid.get z).mod.upper = true) :
-    CtxInvAbs fl pref Γ₁ Γ_in Γ_out (Ctx.absurdMod fl pref Γ_out Γ₂mid) ∧
-      (∀ z : Fin n, ((Ctx.absurdMod fl pref Γ_out Γ₂mid).get z).ty = (Γ₂mid.get z).ty) ∧
-      (∀ z : Fin n, Upper.le ((Ctx.absurdMod fl pref Γ_out Γ₂mid).get z).mod.upper
-        (Γ₂mid.get z).mod.upper = true) := by
-  have ha : ∀ z : Fin n,
-      Upper.le ((Ctx.absurdMod fl pref Γ_out Γ₂mid).get z).mod.upper
-        (Γ₂mid.get z).mod.upper = true ∧
-      invAbs (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod (Γ_out.get z).mod
-        ((Ctx.absurdMod fl pref Γ_out Γ₂mid).get z).mod = true := by
-    intro z
-    rw [ctx_absurdMod_get]
-    exact invAbs_tAbsurd_wit (h.pre z) (h.inv z) (hu z)
-  refine ⟨⟨h.ty, h.loans, ?_, ?_, h.wk, h.pre, ?_⟩, ?_, ?_⟩
-  · intro z; rw [ctx_absurdMod_get]
-  · intro z; rw [ctx_absurdMod_get]
-  · intro z; exact (ha z).2
-  · intro z; rw [ctx_absurdMod_get]; exact (hs z).trans (h.tyOut z)
-  · intro z; exact (ha z).1
-
-/-- Transported body-in context of a closure (`vLam`): each entry's body-side modality is decided
-    by `closureBodyIn`. -/
-def closureBodyCtx {tv d n : Nat} (mC : Modality) (Γ₁ Γ_bodyIn : Ctx tv d n) : Ctx tv d n :=
-  Ctx.ofFn n (fun z =>
-    ⟨(Γ₁.get z).ty, closureBodyIn mC (Γ₁.get z).mod (Γ_bodyIn.get z).mod, (Γ₁.get z).loans⟩)
-
-theorem closureBodyCtx_get {tv d n : Nat} (mC : Modality) (Γ₁ Γ_bodyIn : Ctx tv d n)
-    (z : Fin n) :
-    (closureBodyCtx mC Γ₁ Γ_bodyIn).get z =
-      ⟨(Γ₁.get z).ty, closureBodyIn mC (Γ₁.get z).mod (Γ_bodyIn.get z).mod,
-        (Γ₁.get z).loans⟩ :=
-  Ctx.ofFn_get n _ z
-
-/-- Transported leftover entry of a closure (`vLam`): a dead body entry keeps the earlier input
-    modality, a captured one moves to the earlier `closureArmOut` normal form. -/
-def closureOut {tv d : Nat} (mC : Modality) (bIn₁ bBodyIn : CtxEntry tv d) : CtxEntry tv d :=
-  ⟨bIn₁.ty,
-   (match bBodyIn.mod with
-    | ⟨_, .u0⟩ => bIn₁.mod
-    | _ => closureArmOut mC bIn₁.mod),
-   bIn₁.loans⟩
-
-theorem closureOut_dead {tv d : Nat} {mC : Modality} {bIn₁ bBodyIn : CtxEntry tv d}
-    (h : bBodyIn.mod.upper = .u0) : closureOut mC bIn₁ bBodyIn = bIn₁ := by
-  obtain ⟨ty₁, md₁, ls₁⟩ := bIn₁
-  obtain ⟨tyB, mdB, lsB⟩ := bBodyIn
-  obtain ⟨li, ui⟩ := mdB
-  revert h
-  cases ui
-  · intro _; rfl
-  · intro h; cases h
-  · intro h; cases h
-
-theorem closureOut_arm {tv d : Nat} {mC : Modality} {bIn₁ bBodyIn : CtxEntry tv d}
-    (h : bBodyIn.mod.upper ≠ .u0) :
-    closureOut mC bIn₁ bBodyIn = ⟨bIn₁.ty, closureArmOut mC bIn₁.mod, bIn₁.loans⟩ := by
-  obtain ⟨ty₁, md₁, ls₁⟩ := bIn₁
-  obtain ⟨tyB, mdB, lsB⟩ := bBodyIn
-  obtain ⟨li, ui⟩ := mdB
-  revert h
-  cases ui
-  · intro h; exact absurd rfl h
-  · intro _; rfl
-  · intro _; rfl
-
-/-- A dead body entry keeps the earlier input modality (`vLam`). -/
-theorem modWk_closureBodyIn_dead (mC m₁ : Modality) :
-    modWk (closureBodyIn mC m₁ Modality.zero) Modality.zero = true := by
-  rw [closureBodyIn_mod_zero (mC := mC) (mIn := m₁)]
-  exact mod_wk_refl _
-
-/-- A captured body entry lands on the earlier arm normal form (`vLam`). -/
-theorem modWk_closureBodyIn_arm {mC m₁ mIn mBodyIn : Modality}
-    (hm : modWk m₁ mIn = true) (hbody : mBodyIn = closureArmIn mC mIn)
-    (hlive : mBodyIn.upper ≠ .u0) (hmu : mC.upper ≠ .u0)
-    (harm : closureArmIn mC mIn ≠ Modality.zero) :
-    modWk (closureBodyIn mC m₁ mBodyIn) mBodyIn = true := by
-  subst hbody
-  rw [closureBodyIn_live hlive]
-  exact (closureArm_transport hmu hm harm).1
-
-/-- The preserved precondition of a dead body entry (`vLam`). -/
-theorem invAbsPre_closureBodyIn_dead (d : Bool) (pref : Lower) (mC m₁ : Modality) :
-    invAbsPre d pref (closureBodyIn mC m₁ Modality.zero) Modality.zero = true := by
-  rw [closureBodyIn_mod_zero (mC := mC) (mIn := m₁)]
-  cases d <;> cases pref <;> decide
-
-set_option maxHeartbeats 8000000 in
-/-- The preserved precondition of a captured body entry (`vLam`). -/
-theorem invAbsPre_closureBodyIn_arm {d : Bool} {pref : Lower} {mC m₁ mIn mBodyIn : Modality}
-    (hpre : invAbsPre d pref m₁ mIn = true) (hm : modWk m₁ mIn = true)
-    (hbody : mBodyIn = closureArmIn mC mIn) (hlive : mBodyIn.upper ≠ .u0)
-    (hmu : mC.upper ≠ .u0) (harm : closureArmIn mC mIn ≠ Modality.zero) :
-    invAbsPre d pref (closureBodyIn mC m₁ mBodyIn) mBodyIn = true := by
-  subst hbody
-  rw [closureBodyIn_live hlive]
-  obtain ⟨ml, mu⟩ := mC
-  obtain ⟨l₁, u₁⟩ := m₁
-  obtain ⟨lI, uI⟩ := mIn
-  revert hmu harm hm hpre
-  cases d <;> cases pref <;> cases ml <;> cases mu <;> cases lI <;> cases uI <;>
-    cases l₁ <;> cases u₁ <;>
-    (intro hmu harm hm hpre; first
-      | (exfalso; exact hmu rfl)
-      | (exact absurd hpre (by decide))
-      | (exact absurd hm (by decide))
-      | (exact absurd harm (by decide))
-      | decide)
-
-/-- **Closure-entry transport (`vLam`)** with a computable leftover entry: the transported body-in
-    entry, the leftover entry, its `modWk` relation to the source leftover and its `invAbs` witness. -/
-theorem closureEntry_transport {tv d : Nat} {r : Reg d} {mC : Modality} {fl : Bool}
-    {pref : Lower} {bIn bBodyIn bBodyOut bOut bIn₁ bBodyOut₁ : CtxEntry tv d}
-    (h : ClosureEntry r mC bIn bBodyIn bBodyOut bOut)
-    (hty : bIn₁.ty = bIn.ty) (hlo : bIn₁.loans = bIn.loans)
-    (hm : modWk bIn₁.mod bIn.mod = true)
-    (hpre : invAbsPre fl pref bIn₁.mod bIn.mod = true)
-    (hBOty : bBodyOut₁.ty = bIn.ty) (hBOlo : bBodyOut₁.loans = bIn.loans)
-    (hBOdis : bBodyOut₁.mod.discharged = true) :
-    ClosureEntry r mC bIn₁ ⟨bIn₁.ty, closureBodyIn mC bIn₁.mod bBodyIn.mod, bIn₁.loans⟩
-        bBodyOut₁ (closureOut mC bIn₁ bBodyIn) ∧
-      modWk (closureOut mC bIn₁ bBodyIn).mod bOut.mod = true ∧
-      (closureOut mC bIn₁ bBodyIn).ty = bIn.ty ∧
-      (closureOut mC bIn₁ bBodyIn).loans = bIn.loans ∧
-      invAbs fl pref bIn₁.mod bIn.mod bOut.mod (closureOut mC bIn₁ bBodyIn).mod = true := by
-  by_cases hdead : bBodyIn.mod.upper = .u0
-  · obtain ⟨hzero, hout⟩ := closureEntry_dead h hdead
-    have hout₁ : closureOut mC bIn₁ bBodyIn = bIn₁ := closureOut_dead hdead
-    refine ⟨?_, ?_, ?_, ?_, ?_⟩
-    · refine ⟨rfl, hBOty.trans hty.symm, rfl, rfl, hBOlo.trans hlo.symm, rfl, hBOdis,
-        Or.inl ⟨?_, ?_⟩⟩
-      · rw [hzero]
-        exact closureBodyIn_mod_zero (mC := mC) (mIn := bIn₁.mod)
-      · rw [hout₁]
-    · rw [hout₁, hout]
-      exact hm
-    · rw [hout₁]
-      exact hty
-    · rw [hout₁]
-      exact hlo
-    · rw [hout₁, hout]
-      exact invAbs_untouched hpre
-  · obtain ⟨hwf, hmu, hlive, hbodyEq, houtEq⟩ := closureEntry_captured h hdead
-    have harm : closureArmIn mC bIn.mod ≠ Modality.zero := by
-      intro hc
-      exact hdead (by rw [hbodyEq, hc]; rfl)
-    obtain ⟨-, hwkOut, -⟩ := closureArm_transport hmu hm harm
-    have hout₁ : closureOut mC bIn₁ bBodyIn = ⟨bIn₁.ty, closureArmOut mC bIn₁.mod, bIn₁.loans⟩ :=
-      closureOut_arm hdead
-    refine ⟨?_, ?_, ?_, ?_, ?_⟩
-    · rw [hout₁, closureBodyIn_live hdead]
-      exact closureEntry_arm_entry hty hlo hwf hmu hm harm hBOty hBOlo hBOdis
-    · rw [hout₁, houtEq]
-      exact hwkOut
-    · rw [hout₁]
-      exact hty
-    · rw [hout₁]
-      exact hlo
-    · rw [hout₁, houtEq]
-      exact invAbs_arm hpre hmu harm
-
-/-- Recording a common loan preserves `CtxInvAbs`. -/
-theorem CtxInvAbs.addLoan {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n} (h : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂)
-    (x : Fin n) (l : Loan d) :
-    CtxInvAbs fl pref (Γ₁.addLoan x l) (Γ_in.addLoan x l) Γ_out Γ₂ := by
-  refine ⟨?_, ?_, h.tyOut, h.loansOut, ?_, ?_, ?_⟩
-  · intro z; rw [addLoan_ty, addLoan_ty]; exact h.ty z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; simpa using h.loans x
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.loans z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.wk x
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.wk z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.pre x
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.pre z
-  · intro z
-    by_cases hz : x = z
-    · subst hz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.inv x
-    · rw [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz]; exact h.inv z
-
-/-- Forgetting a loan that was recorded on both sides preserves `CtxInvAbs`. -/
-theorem CtxInvAbs.addLoan_elim {tv d n : Nat} {fl : Fin n → Bool} {pref : Fin n → Lower}
-    {Γ₁ Γ_in Γ_out Γ₂ : Ctx tv d n} (x : Fin n) (l : Loan d)
-    (h : CtxInvAbs fl pref (Γ₁.addLoan x l) (Γ_in.addLoan x l) Γ_out Γ₂) :
-    CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂ := by
-  refine ⟨?_, ?_, h.tyOut, h.loansOut, ?_, ?_, ?_⟩
-  · intro z
-    exact ((addLoan_ty n Γ₁ x l z).symm.trans (h.ty z)).trans (addLoan_ty n Γ_in x l z)
-  · intro z
-    by_cases hz : x = z
-    · subst hz
-      have h1 : l :: (Γ₁.get x).loans = l :: (Γ_in.get x).loans := by
-        have h2 := h.loans x
-        rwa [ctx_addLoan_get_self, ctx_addLoan_get_self] at h2
-      injection h1 with _ h2
-    · have h1 := h.loans z
-      rwa [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz] at h1
-  · intro z
-    by_cases hz : x = z
-    · subst hz
-      have h1 := h.wk x
-      rwa [ctx_addLoan_get_self, ctx_addLoan_get_self] at h1
-    · have h1 := h.wk z
-      rwa [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz] at h1
-  · intro z
-    by_cases hz : x = z
-    · subst hz
-      have h1 := h.pre x
-      rwa [ctx_addLoan_get_self, ctx_addLoan_get_self] at h1
-    · have h1 := h.pre z
-      rwa [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz] at h1
-  · intro z
-    by_cases hz : x = z
-    · subst hz
-      have h1 := h.inv x
-      rwa [ctx_addLoan_get_self, ctx_addLoan_get_self] at h1
-    · have h1 := h.inv z
-      rwa [ctx_addLoan_get_ne _ _ hz, ctx_addLoan_get_ne _ _ hz] at h1
-
-/-- Inductive target of `typing_modMorphism_gen`. -/
-def ModMorphismGoal {tv : Nat} (Δ : TyEnv tv) {s : TermSort} {d n : Nat}
-    (Γ_in : Ctx tv d n) (t : Term s tv d n) (a : Ty tv d) (Γ_out : Ctx tv d n) : Prop :=
-  ∀ (fl : Fin n → Bool) (pref : Fin n → Lower) (Γ₁ : Ctx tv d n),
-    CtxModPrem fl pref Γ₁ Γ_in →
-    ∃ Γ₂ : Ctx tv d n, Typing Δ Γ₁ t a Γ₂ ∧ CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂
-
-/-! ### Per-family helpers for `typing_modMorphism_gen` -/
-
-theorem modMorph_vVar {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
-    {x : Fin n} {m' : Modality}
-    (hl : (Γ.get x).loans = []) (hu : Modality.use (Γ.get x).mod = some m') :
-    ModMorphismGoal Δ Γ (.var x) (Γ.get x).ty (Γ.setMod x m') := by
-  intro fl pref Γ₁ hp
-  obtain ⟨m₂, hu₁, -, -⟩ := use_of_modWk (hp.wk x) hu
-  refine ⟨Ctx.setMod Γ₁ x m₂, ?_, ?_⟩
-  · rw [← hp.ty x]
-    exact Typing.vVar (by rw [hp.loans x]; exact hl) hu₁
-  · exact CtxInvAbs.setMod hp x (invAbs_use (hp.pre x) hu₁ hu)
-
-theorem modMorph_vUnit {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n} :
-    ModMorphismGoal Δ Γ .unit .unit Γ :=
-  fun _ _ Γ₁ hp => ⟨Γ₁, Typing.vUnit, CtxInvAbs.untouched hp⟩
-
-theorem modMorph_vPair {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {v1 v2 : Val tv d n} {a b : Ty tv d}
-    (ih1 : ModMorphismGoal Δ Γ0 v1 a Γ1) (ih2 : ModMorphismGoal Δ Γ1 v2 b Γ2) :
-    ModMorphismGoal Δ Γ0 (.pair v1 v2) (.prod a b) Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  obtain ⟨Γ₂', h2, inv2⟩ := ih2 fl pref Γ₁' inv1.outPrem
-  exact ⟨Γ₂', Typing.vPair h1 h2, inv1.comp inv2⟩
-
-theorem modMorph_vInl {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d}
-    (hk : Kinding Δ b .type) (ih : ModMorphismGoal Δ Γ_in v a Γ_out) :
-    ModMorphismGoal Δ Γ_in (.inl v b) (.sum a b) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, h1, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.vInl h1 hk, inv1⟩
-
-theorem modMorph_vInr {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {v : Val tv d n} {a b : Ty tv d}
-    (hk : Kinding Δ a .type) (ih : ModMorphismGoal Δ Γ_in v b Γ_out) :
-    ModMorphismGoal Δ Γ_in (.inr a v) (.sum a b) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, h1, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.vInr h1 hk, inv1⟩
-
-theorem modMorph_vRoll {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {v : Val tv d n} {body : Ty (tv + 1) d}
-    (ih : ModMorphismGoal Δ Γ_in v (body.instTV (.mu body)) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.roll body v) (.mu body) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, h1, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.vRoll h1, inv1⟩
-
-theorem modMorph_vAlgAct {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
-    {r : Reg d} {m : Modality} {g : ProtoId} {ret : Ty tv d} {aid : AlgId}
-    (hk : Kinding Δ ret .type) :
-    ModMorphismGoal Δ Γ (.algAct r m g ret aid) (.algAct r m g ret aid) Γ :=
-  fun _ _ Γ₁ hp => ⟨Γ₁, Typing.vAlgAct hk, CtxInvAbs.untouched hp⟩
-
-theorem modMorph_vAlgPass {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {Γ : Ctx tv d n}
-    {r : Reg d} {m : Modality} {sig : SigId} {aid : AlgId} :
-    ModMorphismGoal Δ Γ (.algPass r m sig aid) (.algPass r m sig aid) Γ :=
-  fun _ _ Γ₁ hp => ⟨Γ₁, Typing.vAlgPass, CtxInvAbs.untouched hp⟩
-
-/-- `vLam` case of `typing_modMorphism_gen`. -/
-theorem modMorph_vLam {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_bodyIn Γ_bodyOut Γ_out : Ctx tv d n}
-    {r : Reg d} {m : Modality} {a b : Ty tv d} {e : Expr tv d (n + 1)} {m_arg_out : Modality}
-    (hk : Kinding Δ a .type) (hcl : ClosureCtx r m Γ_in Γ_bodyIn Γ_bodyOut Γ_out)
-    (hdis : m_arg_out.discharged = true) (hwa : a.wfAt r = true) (hwb : b.wfAt r = true)
-    (ih : ModMorphismGoal Δ (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ_bodyIn) e b
-      (Ctx.extend ⟨a, m_arg_out, []⟩ Γ_bodyOut)) :
-    ModMorphismGoal Δ Γ_in (.lam r m a e) (.arrow r m a b) Γ_out := by
-  intro fl pref Γ₁ hp
-  let Γ₁bodyIn : Ctx tv d n := closureBodyCtx m Γ₁ Γ_bodyIn
-  have hΓ₁bodyIn : ∀ z : Fin n,
-      Γ₁bodyIn.get z =
-        ⟨(Γ₁.get z).ty, closureBodyIn m (Γ₁.get z).mod (Γ_bodyIn.get z).mod, (Γ₁.get z).loans⟩ :=
-    fun z => closureBodyCtx_get m Γ₁ Γ_bodyIn z
-  have hbodyPrem : CtxModPrem fl pref Γ₁bodyIn Γ_bodyIn := by
-    refine ⟨?_, ?_, ?_, ?_⟩
-    · intro z
-      obtain ⟨hBty, -, -, -, -, -, -, -⟩ := hcl z
-      show (Γ₁bodyIn.get z).ty = (Γ_bodyIn.get z).ty
-      rw [hΓ₁bodyIn z]
-      exact (hp.ty z).trans hBty.symm
-    · intro z
-      obtain ⟨-, -, -, hBlo, -, -, -, -⟩ := hcl z
-      show (Γ₁bodyIn.get z).loans = (Γ_bodyIn.get z).loans
-      rw [hΓ₁bodyIn z]
-      exact (hp.loans z).trans hBlo.symm
-    · intro z
-      show modWk (Γ₁bodyIn.get z).mod (Γ_bodyIn.get z).mod = true
-      rw [hΓ₁bodyIn z]
-      by_cases hdead : (Γ_bodyIn.get z).mod.upper = .u0
-      · obtain ⟨hzero, -⟩ := closureEntry_dead (hcl z) hdead
-        rw [hzero]
-        exact modWk_closureBodyIn_dead m (Γ₁.get z).mod
-      · obtain ⟨-, hmu, -, hbodyEq, -⟩ := closureEntry_captured (hcl z) hdead
-        have harm : closureArmIn m (Γ_in.get z).mod ≠ Modality.zero := by
-          intro hc
-          exact hdead (by rw [hbodyEq, hc]; rfl)
-        exact modWk_closureBodyIn_arm (hp.wk z) hbodyEq hdead hmu harm
-    · intro z
-      show invAbsPre (fl z) (pref z) (Γ₁bodyIn.get z).mod (Γ_bodyIn.get z).mod = true
-      rw [hΓ₁bodyIn z]
-      by_cases hdead : (Γ_bodyIn.get z).mod.upper = .u0
-      · obtain ⟨hzero, -⟩ := closureEntry_dead (hcl z) hdead
-        rw [hzero]
-        exact invAbsPre_closureBodyIn_dead (fl z) (pref z) m (Γ₁.get z).mod
-      · obtain ⟨-, hmu, -, hbodyEq, -⟩ := closureEntry_captured (hcl z) hdead
-        have harm : closureArmIn m (Γ_in.get z).mod ≠ Modality.zero := by
-          intro hc
-          exact hdead (by rw [hbodyEq, hc]; rfl)
-        exact invAbsPre_closureBodyIn_arm (hp.pre z) (hp.wk z) hbodyEq hdead hmu harm
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ₁bodyIn)
-      (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ_bodyIn) :=
-    CtxModPrem.cons hbodyPrem ⟨a, Modality.meet (tyMod Δ a) m, []⟩ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih _ _ _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂res =>
-    have hty2 : b2.ty = a := (inv2.tyOut 0).symm
-    have hmd2 : b2.mod = m_arg_out := (invAbs_true_eq (inv2.inv 0)).2
-    have hls2 : b2.loans = [] := (inv2.loansOut 0).symm
-    have hb2 : b2 = ⟨a, m_arg_out, []⟩ := by
-      obtain ⟨ty2, md2, ls2⟩ := b2
-      simp only at hty2 hmd2 hls2
-      rw [hty2, hmd2, hls2]
-    subst hb2
-    have invTail : CtxInvAbs fl pref Γ₁bodyIn Γ_bodyIn Γ_bodyOut Γ₂res := inv2.tail
-    have hpack : ∀ z : Fin n,
-        ClosureEntry r m (Γ₁.get z)
-            ⟨(Γ₁.get z).ty, closureBodyIn m (Γ₁.get z).mod (Γ_bodyIn.get z).mod,
-              (Γ₁.get z).loans⟩
-            (Γ₂res.get z) (closureOut m (Γ₁.get z) (Γ_bodyIn.get z)) ∧
-          (closureOut m (Γ₁.get z) (Γ_bodyIn.get z)).ty = (Γ_in.get z).ty ∧
-          (closureOut m (Γ₁.get z) (Γ_bodyIn.get z)).loans = (Γ_in.get z).loans ∧
-          invAbs (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod (Γ_out.get z).mod
-            (closureOut m (Γ₁.get z) (Γ_bodyIn.get z)).mod = true := by
-      intro z
-      obtain ⟨-, hBOty0, -, -, hBOlo0, -, hOutDis, -⟩ := hcl z
-      have hBOty : (Γ₂res.get z).ty = (Γ_in.get z).ty := (invTail.tyOut z).symm.trans hBOty0
-      have hBOlo : (Γ₂res.get z).loans = (Γ_in.get z).loans :=
-        (invTail.loansOut z).symm.trans hBOlo0
-      have hBOdis : (Γ₂res.get z).mod.discharged = true :=
-        modWk_discharged (invTail.outWk z) hOutDis
-      obtain ⟨hEntry, -, hTy, hLo, hInv⟩ := closureEntry_transport (mC := m) (hcl z)
-        (hp.ty z) (hp.loans z) (hp.wk z) (hp.pre z) hBOty hBOlo hBOdis
-      exact ⟨hEntry, hTy, hLo, hInv⟩
-    let Γ₂outer : Ctx tv d n := Ctx.ofFn n (fun z => closureOut m (Γ₁.get z) (Γ_bodyIn.get z))
-    have hΓ₂outer : ∀ z : Fin n,
-        Γ₂outer.get z = closureOut m (Γ₁.get z) (Γ_bodyIn.get z) :=
-      fun z => Ctx.ofFn_get n _ z
-    have hclT : ClosureCtx r m Γ₁ Γ₁bodyIn Γ₂res Γ₂outer := by
-      intro z
-      show ClosureEntry r m (Γ₁.get z) (Γ₁bodyIn.get z) (Γ₂res.get z) (Γ₂outer.get z)
-      rw [hΓ₁bodyIn z, hΓ₂outer z]
-      exact (hpack z).1
-    refine ⟨Γ₂outer, Typing.vLam hk hclT h2 hdis hwa hwb, ?_⟩
-    refine ⟨hp.ty, hp.loans, ?_, ?_, hp.wk, hp.pre, ?_⟩
-    · intro z
-      obtain ⟨-, -, hOutTy, -, -, -, -, -⟩ := hcl z
-      show (Γ_out.get z).ty = (Γ₂outer.get z).ty
-      rw [hΓ₂outer z]
-      exact hOutTy.trans (hpack z).2.1.symm
-    · intro z
-      obtain ⟨-, -, -, -, -, hOutLo, -, -⟩ := hcl z
-      show (Γ_out.get z).loans = (Γ₂outer.get z).loans
-      rw [hΓ₂outer z]
-      exact hOutLo.trans (hpack z).2.2.1.symm
-    · intro z
-      show invAbs (fl z) (pref z) (Γ₁.get z).mod (Γ_in.get z).mod (Γ_out.get z).mod
-        (Γ₂outer.get z).mod = true
-      rw [hΓ₂outer z]
-      exact (hpack z).2.2.2
-
-theorem modMorph_tVal {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
-    (ih : ModMorphismGoal Δ Γ_in v a Γ_out) :
-    ModMorphismGoal Δ Γ_in (.val v) a Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, h1, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tVal h1, inv1⟩
-
-theorem modMorph_tApp {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {v1 v2 : Val tv d n} {r : Reg d} {m : Modality} {a b : Ty tv d}
-    (hle : Upper.le .u1 m.upper = true)
-    (ih1 : ModMorphismGoal Δ Γ0 v1 (.arrow r m a b) Γ1)
-    (ih2 : ModMorphismGoal Δ Γ1 v2 a Γ2) :
-    ModMorphismGoal Δ Γ0 (.app v1 v2) b Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  obtain ⟨Γ₂', h2, inv2⟩ := ih2 fl pref Γ₁' inv1.outPrem
-  exact ⟨Γ₂', Typing.tApp h1 h2 hle, inv1.comp inv2⟩
-
-theorem modMorph_tFix {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {v : Val tv d n} {r : Reg d} {a : Ty tv d}
-    (ih : ModMorphismGoal Δ Γ_in v (.arrow r Modality.any a a) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.fix v) a Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, h1, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tFix h1, inv1⟩
-
-/-- `tLet` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tLet {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 : Ctx tv d n} {Γ2 : Ctx tv (d + 1) n}
-    {e1 : Expr tv d n} {e2 : Expr tv (d + 1) (n + 1)}
-    {a : Ty tv d} {bBody : Ty tv (d + 1)} {b : Ty tv d}
-    {m_x_out : Modality} {ls_x_out : List (Loan (d + 1))}
-    (hk : Kinding Δ a .type) (hdis : m_x_out.discharged = true)
-    (hls : ls_x_out.filterMap Loan.strengthen = []) (hstr : bBody.strengthen = some b)
-    (ih1 : ModMorphismGoal Δ Γ0 e1 a Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ Γ1.shiftR) e2 bBody
-      (Ctx.extend ⟨a.shiftR, m_x_out, ls_x_out⟩ Γ2)) :
-    ModMorphismGoal Δ Γ0 (.letIn e1 e2) b Γ2.popLocal := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ Γ₁'.shiftR)
-      (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ Γ1.shiftR) :=
-    CtxModPrem.cons inv1.outPrem.shiftR _ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih2 (Fin.cases true fl) (Fin.cases .l0 pref) _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂body =>
-      have hdis2 : b2.mod.discharged = true :=
-        modWk_discharged (inv2.outWk 0) hdis
-      have hty2 : b2.ty = a.shiftR := (inv2.tyOut 0).symm
-      have hls' : ls_x_out = b2.loans := inv2.loansOut 0
-      have hls2 : b2.loans.filterMap Loan.strengthen = [] := by
-        rw [← hls', hls]
-      have h2' : Typing Δ (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ Γ₁'.shiftR) e2 bBody
-          (Ctx.extend ⟨a.shiftR, b2.mod, b2.loans⟩ Γ₂body) := by
-        cases b2; simp only at hty2; subst hty2; exact h2
-      refine ⟨Γ₂body.popLocal, Typing.tLet h1 hk h2' hdis2 hls2 hstr, ?_⟩
-      have invTail := inv2.tail
-      have invPop := invTail.popLocal
-      rw [ctx_shiftR_popLocal, ctx_shiftR_popLocal] at invPop
-      exact inv1.comp invPop
-
-/-- `tSplit` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tSplit {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {v : Val tv d n} {a1 a2 b : Ty tv d}
-    {e : Expr tv d (n + 2)} {m1_out m2_out : Modality}
-    (hdis2 : m2_out.discharged = true) (hdis1 : m1_out.discharged = true)
-    (ih1 : ModMorphismGoal Δ Γ0 v (.prod a1 a2) Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1))
-      e b (Ctx.extend ⟨a2, m2_out, []⟩ (Ctx.extend ⟨a1, m1_out, []⟩ Γ2))) :
-    ModMorphismGoal Δ Γ0 (.split v e) b Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', hv, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true (Fin.cases true fl))
-      (Fin.cases .l0 (Fin.cases .l0 pref))
-      (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ₁'))
-      (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1)) :=
-    CtxModPrem.cons (CtxModPrem.cons inv1.outPrem ⟨a1, tyMod Δ a1, []⟩ rfl)
-      ⟨a2, tyMod Δ a2, []⟩ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih2 (Fin.cases true (Fin.cases true fl))
-    (Fin.cases .l0 (Fin.cases .l0 pref)) _ hp2
-  cases Γ₂full with
-  | extend b2 rest =>
-    cases rest with
-    | extend b2' Γ₂res =>
-      have hty2 : b2.ty = a2 := (inv2.tyOut 0).symm
-      have hls2 : b2.loans = [] := (inv2.loansOut 0).symm
-      have hmd2 : b2.mod = m2_out := (invAbs_true_eq (inv2.inv 0)).2
-      have hty1 : b2'.ty = a1 := (inv2.tyOut (Fin.succ 0)).symm
-      have hls1 : b2'.loans = [] := (inv2.loansOut (Fin.succ 0)).symm
-      have hmd1 : b2'.mod = m1_out := (invAbs_true_eq (inv2.inv (Fin.succ 0))).2
-      have hb2 : b2 = ⟨a2, m2_out, []⟩ := by
-        obtain ⟨ty2, md2, ls2⟩ := b2
-        simp only at hty2 hmd2 hls2
-        rw [hty2, hmd2, hls2]
-      have hb2' : b2' = ⟨a1, m1_out, []⟩ := by
-        obtain ⟨ty1, md1, ls1⟩ := b2'
-        simp only at hty1 hmd1 hls1
-        rw [hty1, hmd1, hls1]
-      subst hb2
-      subst hb2'
-      have invT1 : CtxInvAbs (Fin.cases true fl) (Fin.cases .l0 pref)
-          (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ₁') (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1)
-          (Ctx.extend ⟨a1, m1_out, []⟩ Γ2) (Ctx.extend ⟨a1, m1_out, []⟩ Γ₂res) := inv2.tail
-      have invT : CtxInvAbs fl pref Γ₁' Γ1 Γ2 Γ₂res := invT1.tail
-      exact ⟨Γ₂res, Typing.tSplit hv h2 hdis2 hdis1, inv1.comp invT⟩
-
-/-- `tCase` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tCase {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ_out : Ctx tv d n} {v : Val tv d n} {a1 a2 b : Ty tv d}
-    {e1 e2 : Expr tv d (n + 1)} {m1_out m2_out : Modality}
-    (hdis1 : m1_out.discharged = true) (hdis2 : m2_out.discharged = true)
-    (ih1 : ModMorphismGoal Δ Γ0 v (.sum a1 a2) Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1) e1 b (Ctx.extend ⟨a1, m1_out, []⟩ Γ_out))
-    (ih3 : ModMorphismGoal Δ (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1) e2 b (Ctx.extend ⟨a2, m2_out, []⟩ Γ_out)) :
-    ModMorphismGoal Δ Γ0 (.case v e1 e2) b Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', hv, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ₁') (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1) :=
-    CtxModPrem.cons inv1.outPrem ⟨a1, tyMod Δ a1, []⟩ rfl
-  have hp3 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ₁') (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1) :=
-    CtxModPrem.cons inv1.outPrem ⟨a2, tyMod Δ a2, []⟩ rfl
-  obtain ⟨Γ₂Afull, hA, invA⟩ := ih2 _ _ _ hp2
-  obtain ⟨Γ₂Bfull, hB, invB⟩ := ih3 _ _ _ hp3
-  cases Γ₂Afull with
-  | extend bA Γ₂A =>
-    cases Γ₂Bfull with
-    | extend bB Γ₂B =>
-      have htyA : bA.ty = a1 := (invA.tyOut 0).symm
-      have hlsA : bA.loans = [] := (invA.loansOut 0).symm
-      have hmdA : bA.mod = m1_out := (invAbs_true_eq (invA.inv 0)).2
-      have htyB : bB.ty = a2 := (invB.tyOut 0).symm
-      have hlsB : bB.loans = [] := (invB.loansOut 0).symm
-      have hmdB : bB.mod = m2_out := (invAbs_true_eq (invB.inv 0)).2
-      have hbA : bA = ⟨a1, m1_out, []⟩ := by
-        obtain ⟨tyA, mdA, lsA⟩ := bA
-        simp only at htyA hmdA hlsA
-        rw [htyA, hmdA, hlsA]
-      have hbB : bB = ⟨a2, m2_out, []⟩ := by
-        obtain ⟨tyB, mdB, lsB⟩ := bB
-        simp only at htyB hmdB hlsB
-        rw [htyB, hmdB, hlsB]
-      subst hbA
-      subst hbB
-      have invA' : CtxInvAbs fl pref Γ₁' Γ1 Γ_out Γ₂A := invA.tail
-      have invB' : CtxInvAbs fl pref Γ₁' Γ1 Γ_out Γ₂B := invB.tail
-      obtain ⟨invJ, hleA, hleB⟩ := CtxInvAbs.join invA' invB'
-      refine ⟨Ctx.joinMod Γ₂A Γ₂B, Typing.tCase hv ?_ ?_ hdis1 hdis2, inv1.comp invJ⟩
-      · exact Typing.tSub hA (ctxLe_extend_cons hleA ⟨a1, m1_out, []⟩)
-      · exact Typing.tSub hB (ctxLe_extend_cons hleB ⟨a2, m2_out, []⟩)
-
-/-- `tAbsurd` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tAbsurd {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_mid Γ_out : Ctx tv d n} {v : Val tv d n} {a : Ty tv d}
-    (hs : ∀ z : Fin n, (Γ_out.get z).ty = (Γ_mid.get z).ty)
-    (hu : ∀ z : Fin n, Upper.le (Γ_out.get z).mod.upper (Γ_mid.get z).mod.upper = true)
-    (ih : ModMorphismGoal Δ Γ_in v .bot Γ_mid) :
-    ModMorphismGoal Δ Γ_in (.absurd a v) a Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂mid, h1, inv1⟩ := ih fl pref Γ₁ hp
-  obtain ⟨invOut, hty, hup⟩ := inv1.tAbsurd_step hs hu
-  exact ⟨Ctx.absurdMod fl pref Γ_out Γ₂mid, Typing.tAbsurd h1 hty hup, invOut⟩
-
-/-- `tBorrowLocal` case of `typing_modMorphism_gen`. -/
-theorem modMorph_borrowLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in : Ctx tv d n} {Γ_mid : Ctx tv (d + 1) n}
-    {x : Fin n} {bk : BorrowKind} {e : Expr tv (d + 1) (n + 1)}
-    {bBody : Ty tv (d + 1)} {b : Ty tv d}
-    {m_ref_out : Modality} {ls_ref_out : List (Loan (d + 1))}
-    (hcan : canBorrow bk (Γ_in.get x).mod (Γ_in.get x).loans = true)
-    (hdis : m_ref_out.discharged = true)
-    (hls : ls_ref_out.filterMap Loan.strengthen = []) (hstr : bBody.strengthen = some b)
-    (ih : ModMorphismGoal Δ
-      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ_in.shiftR x ⟨.local 0, bk⟩))
-      e bBody
-      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, m_ref_out, ls_ref_out⟩ Γ_mid)) :
-    ModMorphismGoal Δ Γ_in (.borrowLocal bk x e) b Γ_mid.popLocal := by
-  intro fl pref Γ₁ hp
-  have hcan₁ : canBorrow bk (Γ₁.get x).mod (Γ₁.get x).loans = true :=
-    canBorrow_of_modWk (hp.wk x) (hp.loans x) hcan
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ₁.get x).ty.shiftR, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ₁.shiftR x ⟨.local 0, bk⟩))
-      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ_in.shiftR x ⟨.local 0, bk⟩)) :=
-    CtxModPrem.cons_head (hp.shiftR.addLoan x ⟨.local 0, bk⟩)
-      ⟨.ref (.local 0) bk.toRefMod (Γ₁.get x).ty.shiftR, bk.toRefMod, []⟩
-      ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, bk.toRefMod, []⟩
-      (by rw [hp.ty x]) rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih _ _ _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂res =>
-    have hty2 : b2.ty = .ref (.local 0) bk.toRefMod (Γ₁.get x).ty.shiftR := by
-      rw [hp.ty x]
-      exact (inv2.tyOut 0).symm
-    have hmd2 : b2.mod = m_ref_out := (invAbs_true_eq (inv2.inv 0)).2
-    have hls2 : b2.loans.filterMap Loan.strengthen = [] := by
-      have hbb : b2.loans = ls_ref_out := (inv2.loansOut 0).symm
-      rw [hbb]
-      exact hls
-    have h2' : Typing Δ (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ₁.get x).ty.shiftR,
-        bk.toRefMod, []⟩ (Ctx.addLoan Γ₁.shiftR x ⟨.local 0, bk⟩)) e bBody
-        (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ₁.get x).ty.shiftR, m_ref_out, b2.loans⟩
-          Γ₂res) := by
-      cases b2
-      simp only at hty2 hmd2
-      subst hty2
-      subst hmd2
-      exact h2
-    have invTail : CtxInvAbs fl pref (Ctx.addLoan Γ₁.shiftR x ⟨.local 0, bk⟩)
-        (Ctx.addLoan Γ_in.shiftR x ⟨.local 0, bk⟩) Γ_mid Γ₂res := inv2.tail
-    have invShift : CtxInvAbs fl pref Γ₁.shiftR Γ_in.shiftR Γ_mid Γ₂res :=
-      invTail.addLoan_elim x ⟨.local 0, bk⟩
-    have invPop := invShift.popLocal
-    rw [ctx_shiftR_popLocal, ctx_shiftR_popLocal] at invPop
-    exact ⟨Γ₂res.popLocal, Typing.tBorrowLocal hcan₁ h2' hdis hls2 hstr, invPop⟩
-
-/-- `tBorrowOuter` case of `typing_modMorphism_gen`. -/
-theorem modMorph_borrowOuter {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r : Fin d} {x : Fin n} {bk : BorrowKind}
-    {e : Expr tv d (n + 1)} {b : Ty tv d} {m_ref_out : Modality}
-    (hwf : (Γ_in.get x).ty.wfAt (.local r) = true)
-    (hcan : canBorrow bk (Γ_in.get x).mod (Γ_in.get x).loans = true)
-    (hdis : m_ref_out.discharged = true)
-    (ih : ModMorphismGoal Δ
-      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ_in x ⟨.local r, bk⟩))
-      e b
-      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, m_ref_out, []⟩ Γ_out)) :
-    ModMorphismGoal Δ Γ_in (.borrowOuter r bk x e) b Γ_out := by
-  intro fl pref Γ₁ hp
-  have hcan₁ : canBorrow bk (Γ₁.get x).mod (Γ₁.get x).loans = true :=
-    canBorrow_of_modWk (hp.wk x) (hp.loans x) hcan
-  have hwf₁ : (Γ₁.get x).ty.wfAt (.local r) = true := by
-    rw [hp.ty x]
-    exact hwf
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ₁.get x).ty, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ₁ x ⟨.local r, bk⟩))
-      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ_in x ⟨.local r, bk⟩)) :=
-    CtxModPrem.cons_head (hp.addLoan x ⟨.local r, bk⟩)
-      ⟨.ref (.local r) bk.toRefMod (Γ₁.get x).ty, bk.toRefMod, []⟩
-      ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, bk.toRefMod, []⟩
-      (by rw [hp.ty x]) rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih _ _ _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂res =>
-    have hty2 : b2.ty = .ref (.local r) bk.toRefMod (Γ₁.get x).ty := by
-      rw [hp.ty x]
-      exact (inv2.tyOut 0).symm
-    have hls2 : b2.loans = [] := (inv2.loansOut 0).symm
-    have hmd2 : b2.mod = m_ref_out := (invAbs_true_eq (inv2.inv 0)).2
-    have h2' : Typing Δ (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ₁.get x).ty, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ₁ x ⟨.local r, bk⟩)) e b
-        (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ₁.get x).ty, m_ref_out, []⟩ Γ₂res) := by
-      cases b2
-      simp only at hty2 hls2 hmd2
-      subst hty2
-      subst hls2
-      subst hmd2
-      exact h2
-    have invTail : CtxInvAbs fl pref (Ctx.addLoan Γ₁ x ⟨.local r, bk⟩)
-        (Ctx.addLoan Γ_in x ⟨.local r, bk⟩) Γ_out Γ₂res := inv2.tail
-    have invIn : CtxInvAbs fl pref Γ₁ Γ_in Γ_out Γ₂res :=
-      invTail.addLoan_elim x ⟨.local r, bk⟩
-    exact ⟨Γ₂res, Typing.tBorrowOuter hwf₁ hcan₁ h2' hdis, invIn⟩
-
-theorem modMorph_tNew {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r : Reg d} {v : Val tv d n} {a : Ty tv d}
-    (hlow : (tyMod Δ a).lower = .l0) (hk : Kinding Δ a .type) (hwa : a.wfAt r = true)
-    (ih : ModMorphismGoal Δ Γ_in v a Γ_out) :
-    ModMorphismGoal Δ Γ_in (.refNew r v) (.ref r Modality.aff a) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, h1, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tNew hlow hk hwa h1, inv1⟩
-
-theorem modMorph_tGet {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r : Reg d} {mRef : Modality} {v : Val tv d n} {a : Ty tv d}
-    (h1 : Upper.le .u1 mRef.upper = true) (h2 : Upper.le .uomega (tyMod Δ a).upper = true)
-    (hk : Kinding Δ a .type) (ih : ModMorphismGoal Δ Γ_in v (.ref r mRef a) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.get v) a Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, hv, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tGet h1 h2 hk hv, inv1⟩
-
-theorem modMorph_tReplace {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {r : Reg d} {v1 v2 : Val tv d n} {a : Ty tv d}
-    (hk : Kinding Δ a .type)
-    (ih1 : ModMorphismGoal Δ Γ0 v1 (.ref r Modality.aff a) Γ1)
-    (ih2 : ModMorphismGoal Δ Γ1 v2 a Γ2) :
-    ModMorphismGoal Δ Γ0 (.replace v1 v2) a Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  obtain ⟨Γ₂', h2, inv2⟩ := ih2 fl pref Γ₁' inv1.outPrem
-  exact ⟨Γ₂', Typing.tReplace hk h1 h2, inv1.comp inv2⟩
-
-theorem modMorph_tReborrow {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r r' : Reg d} {m m' : Modality} {v : Val tv d n} {a : Ty tv d}
-    (h1 : Reg.le r' r = true) (h2 : Modality.sat m m' = true)
-    (h3 : Upper.le .u1 m.upper = true) (hk : Kinding Δ a .unsized)
-    (ih : ModMorphismGoal Δ Γ_in v (.ref r m a) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.reborrow r' m' v) (.ref r' m' a) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, hv, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tReborrow h1 h2 h3 hk hv, inv1⟩
-
-theorem modMorph_tReborrowNested {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r1 r2 r' : Reg d} {m1 m2 m' : Modality}
-    {v : Val tv d n} {a : Ty tv d}
-    (h1 : Reg.le r' r1 = true) (h2 : Reg.le r' r2 = true)
-    (h3 : Upper.le .u1 m1.upper = true) (h4 : Upper.le .u1 m2.upper = true)
-    (hsat : Modality.sat ⟨.l0, Upper.join m1.upper m2.upper⟩ m' = true)
-    (hk : Kinding Δ a .unsized)
-    (ih : ModMorphismGoal Δ Γ_in v (.ref r1 m1 (.ref r2 m2 a)) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.reborrowNested r' m' v) (.ref r' m' a) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, hv, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tReborrowNested h1 h2 h3 h4 hsat hk hv, inv1⟩
-
-theorem modMorph_tToDyn {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r : Reg d} {m : Modality} {sig : SigId} {aid : AlgId}
-    {v : Val tv d n} {bRet : Ty tv d}
-    (ih : ModMorphismGoal Δ Γ_in v (.ref r m (.algPass r m sig aid)) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.toDyn sig v) (.ref r m (.dyn sig bRet)) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, hv, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tToDyn hv, inv1⟩
-
-theorem modMorph_tProjRefFst {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r : Reg d} {m : Modality} {v : Val tv d n} {a1 a2 : Ty tv d}
-    (ih : ModMorphismGoal Δ Γ_in v (.ref r m (.prod a1 a2)) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.projRef true v) (.ref r m a1) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, hv, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tProjRefFst hv, inv1⟩
-
-theorem modMorph_tProjRefSnd {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {r : Reg d} {m : Modality} {v : Val tv d n} {a1 a2 : Ty tv d}
-    (ih : ModMorphismGoal Δ Γ_in v (.ref r m (.prod a1 a2)) Γ_out) :
-    ModMorphismGoal Δ Γ_in (.projRef false v) (.ref r m a2) Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂, hv, inv1⟩ := ih fl pref Γ₁ hp
-  exact ⟨Γ₂, Typing.tProjRefSnd hv, inv1⟩
-
-/-- `tSplitRef` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tSplitRef {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {r : Reg d} {m : Modality} {v : Val tv d n}
-    {a1 a2 b : Ty tv d} {e : Expr tv d (n + 2)} {m1_out m2_out : Modality}
-    (hdis2 : m2_out.discharged = true) (hdis1 : m1_out.discharged = true)
-    (ih1 : ModMorphismGoal Δ Γ0 v (.ref r m (.prod a1 a2)) Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1))
-      e b (Ctx.extend ⟨.ref r m a2, m2_out, []⟩ (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ2))) :
-    ModMorphismGoal Δ Γ0 (.splitRef v e) b Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', hv, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true (Fin.cases true fl))
-      (Fin.cases .l0 (Fin.cases .l0 pref))
-      (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ₁'))
-      (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1)) :=
-    CtxModPrem.cons (CtxModPrem.cons inv1.outPrem ⟨.ref r m a1, m, []⟩ rfl)
-      ⟨.ref r m a2, m, []⟩ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih2 (Fin.cases true (Fin.cases true fl))
-    (Fin.cases .l0 (Fin.cases .l0 pref)) _ hp2
-  cases Γ₂full with
-  | extend b2 rest =>
-    cases rest with
-    | extend b2' Γ₂res =>
-      have hty2 : b2.ty = .ref r m a2 := (inv2.tyOut 0).symm
-      have hls2 : b2.loans = [] := (inv2.loansOut 0).symm
-      have hmd2 : b2.mod = m2_out := (invAbs_true_eq (inv2.inv 0)).2
-      have hty1 : b2'.ty = .ref r m a1 := (inv2.tyOut (Fin.succ 0)).symm
-      have hls1 : b2'.loans = [] := (inv2.loansOut (Fin.succ 0)).symm
-      have hmd1 : b2'.mod = m1_out := (invAbs_true_eq (inv2.inv (Fin.succ 0))).2
-      have hb2 : b2 = ⟨.ref r m a2, m2_out, []⟩ := by
-        obtain ⟨ty2, md2, ls2⟩ := b2
-        simp only at hty2 hmd2 hls2
-        rw [hty2, hmd2, hls2]
-      have hb2' : b2' = ⟨.ref r m a1, m1_out, []⟩ := by
-        obtain ⟨ty1, md1, ls1⟩ := b2'
-        simp only at hty1 hmd1 hls1
-        rw [hty1, hmd1, hls1]
-      subst hb2
-      subst hb2'
-      have invT1 : CtxInvAbs (Fin.cases true fl) (Fin.cases .l0 pref)
-          (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ₁') (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1)
-          (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ2)
-          (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ₂res) := inv2.tail
-      have invT : CtxInvAbs fl pref Γ₁' Γ1 Γ2 Γ₂res := invT1.tail
-      exact ⟨Γ₂res, Typing.tSplitRef hv h2 hdis2 hdis1, inv1.comp invT⟩
-
-/-- `tCaseRef` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tCaseRef {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ_out : Ctx tv d n} {r : Reg d} {m : Modality} {v : Val tv d n}
-    {a1 a2 b : Ty tv d} {e1 e2 : Expr tv d (n + 1)} {m1_out m2_out : Modality}
-    (hdis1 : m1_out.discharged = true) (hdis2 : m2_out.discharged = true)
-    (ih1 : ModMorphismGoal Δ Γ0 v (.ref r m (.sum a1 a2)) Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1) e1 b
-      (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ_out))
-    (ih3 : ModMorphismGoal Δ (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1) e2 b
-      (Ctx.extend ⟨.ref r m a2, m2_out, []⟩ Γ_out)) :
-    ModMorphismGoal Δ Γ0 (.caseRef v e1 e2) b Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', hv, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ₁') (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1) :=
-    CtxModPrem.cons inv1.outPrem ⟨.ref r m a1, m, []⟩ rfl
-  have hp3 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ₁') (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1) :=
-    CtxModPrem.cons inv1.outPrem ⟨.ref r m a2, m, []⟩ rfl
-  obtain ⟨Γ₂Afull, hA, invA⟩ := ih2 _ _ _ hp2
-  obtain ⟨Γ₂Bfull, hB, invB⟩ := ih3 _ _ _ hp3
-  cases Γ₂Afull with
-  | extend bA Γ₂A =>
-    cases Γ₂Bfull with
-    | extend bB Γ₂B =>
-      have htyA : bA.ty = .ref r m a1 := (invA.tyOut 0).symm
-      have hlsA : bA.loans = [] := (invA.loansOut 0).symm
-      have hmdA : bA.mod = m1_out := (invAbs_true_eq (invA.inv 0)).2
-      have htyB : bB.ty = .ref r m a2 := (invB.tyOut 0).symm
-      have hlsB : bB.loans = [] := (invB.loansOut 0).symm
-      have hmdB : bB.mod = m2_out := (invAbs_true_eq (invB.inv 0)).2
-      have hbA : bA = ⟨.ref r m a1, m1_out, []⟩ := by
-        obtain ⟨tyA, mdA, lsA⟩ := bA
-        simp only at htyA hmdA hlsA
-        rw [htyA, hmdA, hlsA]
-      have hbB : bB = ⟨.ref r m a2, m2_out, []⟩ := by
-        obtain ⟨tyB, mdB, lsB⟩ := bB
-        simp only at htyB hmdB hlsB
-        rw [htyB, hmdB, hlsB]
-      subst hbA
-      subst hbB
-      have invA' : CtxInvAbs fl pref Γ₁' Γ1 Γ_out Γ₂A := invA.tail
-      have invB' : CtxInvAbs fl pref Γ₁' Γ1 Γ_out Γ₂B := invB.tail
-      obtain ⟨invJ, hleA, hleB⟩ := CtxInvAbs.join invA' invB'
-      refine ⟨Ctx.joinMod Γ₂A Γ₂B, Typing.tCaseRef hv ?_ ?_ hdis1 hdis2, inv1.comp invJ⟩
-      · exact Typing.tSub hA (ctxLe_extend_cons hleA ⟨.ref r m a1, m1_out, []⟩)
-      · exact Typing.tSub hB (ctxLe_extend_cons hleB ⟨.ref r m a2, m2_out, []⟩)
-
-/-- `tWithAlgPass` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tWithAlgPass {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {r rAlg : Reg d} {m0 : Modality} {sig : SigId} {aid : AlgId}
-    {vAlg : Val tv d n} {e : Expr tv d (n + 1)} {bRet : Ty tv d} {m0_out : Modality}
-    (hle : Reg.le r rAlg = true) (hdis : m0_out.discharged = true)
-    (ih1 : ModMorphismGoal Δ Γ0 vAlg (.algPass rAlg m0 sig aid) Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ1) e bRet
-      (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0_out, []⟩ Γ2)) :
-    ModMorphismGoal Δ Γ0 (.withAlgPass r vAlg e) bRet Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ₁')
-      (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ1) :=
-    CtxModPrem.cons inv1.outPrem ⟨.algPass rAlg m0 sig aid, m0, []⟩ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih2 _ _ _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂res =>
-    have hty2 : b2.ty = .algPass rAlg m0 sig aid := (inv2.tyOut 0).symm
-    have hmd2 : b2.mod = m0_out := (invAbs_true_eq (inv2.inv 0)).2
-    have hls2 : b2.loans = [] := (inv2.loansOut 0).symm
-    have hb2 : b2 = ⟨.algPass rAlg m0 sig aid, m0_out, []⟩ := by
-      obtain ⟨ty2, md2, ls2⟩ := b2
-      simp only at hty2 hmd2 hls2
-      rw [hty2, hmd2, hls2]
-    subst hb2
-    have invT : CtxInvAbs fl pref Γ₁' Γ1 Γ2 Γ₂res := inv2.tail
-    exact ⟨Γ₂res, Typing.tWithAlgPass h1 hle h2 hdis, inv1.comp invT⟩
-
-/-- `tWithAlgAct` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tWithAlgAct {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 : Ctx tv d n} {Γ2 : Ctx tv (d + 1) n}
-    {r rAlg : Reg d} {m0 : Modality} {g : ProtoId} {proto : ProtoSchema (Ty 0 0)} {aid : AlgId}
-    {vAlg : Val tv d n} {e : Expr tv (d + 1) (n + 1)} {bBody : Ty tv (d + 1)} {bRet : Ty tv d}
-    {m0_out : Modality} {ls0_out : List (Loan (d + 1))}
-    (hproto : Δ.protos g = some proto) (hle : Reg.le r rAlg = true) (hup : Upper.le .u1 m0.upper = true)
-    (hdis : m0_out.discharged = true) (hls : ls0_out.filterMap Loan.strengthen = [])
-    (hstr : bBody.strengthen = some bRet)
-    (ih1 : ModMorphismGoal Δ Γ0 vAlg (.algAct rAlg m0 g bRet aid) Γ1)
-    (ih2 : ModMorphismGoal Δ (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ Γ1.shiftR) e bBody
-      (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0_out, ls0_out⟩ Γ2)) :
-    ModMorphismGoal Δ Γ0 (.withAlgAct r vAlg e) bRet Γ2.popLocal := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ Γ₁'.shiftR)
-      (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ Γ1.shiftR) :=
-    CtxModPrem.cons inv1.outPrem.shiftR ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih2 _ _ _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂res =>
-    have hty2 : b2.ty = .contP (.local 0) m0 g proto.q0.val := (inv2.tyOut 0).symm
-    have hmd2 : b2.mod = m0_out := (invAbs_true_eq (inv2.inv 0)).2
-    have hls2 : b2.loans.filterMap Loan.strengthen = [] := by
-      have hbb : b2.loans = ls0_out := (inv2.loansOut 0).symm
-      rw [hbb]
-      exact hls
-    have h2' : Typing Δ (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ Γ₁'.shiftR)
-        e bBody (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0_out, b2.loans⟩ Γ₂res) := by
-      cases b2
-      simp only at hty2 hmd2
-      subst hty2
-      subst hmd2
-      exact h2
-    have invT : CtxInvAbs fl pref Γ₁'.shiftR Γ1.shiftR Γ2 Γ₂res := inv2.tail
-    have invPop := invT.popLocal
-    rw [ctx_shiftR_popLocal, ctx_shiftR_popLocal] at invPop
-    exact ⟨Γ₂res.popLocal,
-      Typing.tWithAlgAct hproto h1 hle hup h2' hdis hls2 hstr, inv1.comp invPop⟩
-
-/-- `tUnroll` case of `typing_modMorphism_gen`. -/
-theorem modMorph_tUnroll {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {v : Val tv d n} {body : Ty (tv + 1) d}
-    {e : Expr tv d (n + 1)} {b : Ty tv d} {m_out : Modality}
-    (hdis : m_out.discharged = true)
-    (ih1 : ModMorphismGoal Δ Γ0 v (.mu body) Γ1)
-    (ih2 : ModMorphismGoal Δ
-      (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ1)
-      e b (Ctx.extend ⟨body.instTV (.mu body), m_out, []⟩ Γ2)) :
-    ModMorphismGoal Δ Γ0 (.unroll v e) b Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  have hp2 : CtxModPrem (Fin.cases true fl) (Fin.cases .l0 pref)
-      (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ₁')
-      (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ1) :=
-    CtxModPrem.cons inv1.outPrem ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ rfl
-  obtain ⟨Γ₂full, h2, inv2⟩ := ih2 _ _ _ hp2
-  cases Γ₂full with
-  | extend b2 Γ₂res =>
-    have hty2 : b2.ty = body.instTV (.mu body) := (inv2.tyOut 0).symm
-    have hmd2 : b2.mod = m_out := (invAbs_true_eq (inv2.inv 0)).2
-    have hls2 : b2.loans = [] := (inv2.loansOut 0).symm
-    have hb2 : b2 = ⟨body.instTV (.mu body), m_out, []⟩ := by
-      obtain ⟨ty2, md2, ls2⟩ := b2
-      simp only at hty2 hmd2 hls2
-      rw [hty2, hmd2, hls2]
-    subst hb2
-    have invT : CtxInvAbs fl pref Γ₁' Γ1 Γ2 Γ₂res := inv2.tail
-    exact ⟨Γ₂res, Typing.tUnroll h1 h2 hdis, inv1.comp invT⟩
-
-theorem modMorph_tResume {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ0 Γ1 Γ2 : Ctx tv d n} {r : Reg d} {g : ProtoId} {proto : ProtoSchema (Ty 0 0)}
-    {qD : Fin proto.nD} {beta : Fin (proto.nActD qD)} {qP : Fin proto.nP}
-    {mK : Modality} {vK v : Val tv d n} {bRet : Ty tv d}
-    (hproto : Δ.protos g = some proto) (hres : proto.isResuming qD = true)
-    (hdelta : proto.deltaD qD beta = .inl qP)
-    (hobl : proto.obligD qD = .mustCleanup → mK.lower = .l1)
-    (hup : Upper.le .u1 mK.upper = true)
-    (ih1 : ModMorphismGoal Δ Γ0 vK (.contD r mK g qD.val bRet) Γ1)
-    (ih2 : ModMorphismGoal Δ Γ1 v (Ty.liftClosed tv d (proto.payloadD qD beta)) Γ2) :
-    ModMorphismGoal Δ Γ0 (.resume vK beta.val v) bRet Γ2 := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₁', h1, inv1⟩ := ih1 fl pref Γ₁ hp
-  obtain ⟨Γ₂', h2, inv2⟩ := ih2 fl pref Γ₁' inv1.outPrem
-  exact ⟨Γ₂', Typing.tResume hproto hres hdelta hobl hup h1 h2, inv1.comp inv2⟩
-
-theorem modMorph_tSub {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    {Γ_in Γ_mid Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
-    (hle : CtxLe Γ_mid Γ_out)
-    (ih : ModMorphismGoal Δ Γ_in t a Γ_mid) :
-    ModMorphismGoal Δ Γ_in t a Γ_out := by
-  intro fl pref Γ₁ hp
-  obtain ⟨Γ₂mid, h1, inv1⟩ := ih fl pref Γ₁ hp
-  obtain ⟨invOut, hle2⟩ := inv1.tSub_step hle
-  exact ⟨Ctx.subMod fl Γ_out Γ₂mid, Typing.tSub h1 hle2, invOut⟩
-
-/-- Generalized modality-morphism transport over `CtxInvAbs`. -/
-theorem typing_modMorphism_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
-    (ht : Typing Δ Γ_in t a Γ_out) :
-    ModMorphismGoal Δ Γ_in t a Γ_out := by
-  induction ht with
-  | vVar hl hu => exact modMorph_vVar hl hu
-  | vUnit => exact modMorph_vUnit
-  | vPair _ _ ih1 ih2 => exact modMorph_vPair ih1 ih2
-  | vInl _ hk ih => exact modMorph_vInl hk ih
-  | vInr _ hk ih => exact modMorph_vInr hk ih
-  | vLam hk hcl _ hdis hwa hwb ih => exact modMorph_vLam hk hcl hdis hwa hwb ih
-  | tVal _ ih => exact modMorph_tVal ih
-  | tApp _ _ hle ih1 ih2 => exact modMorph_tApp hle ih1 ih2
-  | tLet _ hk _ hdis hls hstr ih1 ih2 => exact modMorph_tLet hk hdis hls hstr ih1 ih2
-  | tSplit _ _ hdis2 hdis1 ih1 ih2 => exact modMorph_tSplit hdis2 hdis1 ih1 ih2
-  | tCase _ _ _ hdis1 hdis2 ih1 ih2 ih3 => exact modMorph_tCase hdis1 hdis2 ih1 ih2 ih3
-  | tFix _ ih => exact modMorph_tFix ih
-  | tAbsurd _ hs hu ih => exact modMorph_tAbsurd hs hu ih
-  | tBorrowLocal hcan _ hdis hls hstr ih => exact modMorph_borrowLocal hcan hdis hls hstr ih
-  | tBorrowOuter hwf hcan _ hdis ih => exact modMorph_borrowOuter hwf hcan hdis ih
-  | tNew hlow hk hwa _ ih => exact modMorph_tNew hlow hk hwa ih
-  | tGet h1 h2 hk _ ih => exact modMorph_tGet h1 h2 hk ih
-  | tReplace hk _ _ ih1 ih2 => exact modMorph_tReplace hk ih1 ih2
-  | tReborrow h1 h2 h3 hk _ ih => exact modMorph_tReborrow h1 h2 h3 hk ih
-  | tReborrowNested h1 h2 h3 h4 hsat hk _ ih => exact modMorph_tReborrowNested h1 h2 h3 h4 hsat hk ih
-  | tToDyn _ ih => exact modMorph_tToDyn ih
-  | tProjRefFst _ ih => exact modMorph_tProjRefFst ih
-  | tProjRefSnd _ ih => exact modMorph_tProjRefSnd ih
-  | tSplitRef _ _ hdis2 hdis1 ih1 ih2 => exact modMorph_tSplitRef hdis2 hdis1 ih1 ih2
-  | tCaseRef _ _ _ hdis1 hdis2 ih1 ih2 ih3 => exact modMorph_tCaseRef hdis1 hdis2 ih1 ih2 ih3
-  | tWithAlgPass _ hle _ hdis ih1 ih2 => exact modMorph_tWithAlgPass hle hdis ih1 ih2
-  | tWithAlgAct hproto _ hle hup _ hdis hls hstr ih1 ih2 =>
-      exact modMorph_tWithAlgAct hproto hle hup hdis hls hstr ih1 ih2
-  | vRoll _ ih => exact modMorph_vRoll ih
-  | tUnroll _ _ hdis ih1 ih2 => exact modMorph_tUnroll hdis ih1 ih2
-  | vAlgAct hk => exact modMorph_vAlgAct hk
-  | vAlgPass => exact modMorph_vAlgPass
-  | tResume hproto hres hdelta hobl hup _ _ ih1 ih2 =>
-      exact modMorph_tResume hproto hres hdelta hobl hup ih1 ih2
-  | tSub _ hle ih => exact modMorph_tSub hle ih
-
-/-- **Modality morphism transport (`typing_modMorphism`).**  Any typing derivation transports
-    along `CtxWkMod Γ₁ Γ_in`, yielding a `CtxWkMod`-related output context `Γ₂`. -/
-theorem typing_modMorphism {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    {Γ_in Γ_out : Ctx tv d n} {t : Term s tv d n} {a : Ty tv d}
-    (ht : Typing Δ Γ_in t a Γ_out) (Γ₁ : Ctx tv d n) (hwk : CtxWkMod Γ₁ Γ_in) :
-    ∃ Γ₂ : Ctx tv d n, Typing Δ Γ₁ t a Γ₂ ∧ CtxWkMod Γ₂ Γ_out := by
-  let fl : Fin n → Bool := fun z => ((Γ₁.get z).mod == (Γ_in.get z).mod)
-  let pref : Fin n → Lower := fun z => (Γ₁.get z).mod.lower
-  have hp : CtxModPrem fl pref Γ₁ Γ_in := by
-    refine ⟨hwk.ty, hwk.loans, hwk.mod, ?_⟩
-    intro z
-    rcases modWk_dich (hwk.mod z) with heq | hP
-    · have hfl : fl z = true := (modality_beq_iff _ _).mpr heq
-      simp only [invAbsPre, hfl, ↓reduceIte]
-      exact (modality_beq_iff _ _).mpr heq
-    · cases hfl : fl z with
-      | true =>
-          have heq : (Γ₁.get z).mod = (Γ_in.get z).mod := (modality_beq_iff _ _).mp hfl
-          simp only [invAbsPre, ↓reduceIte]
-          exact (modality_beq_iff _ _).mpr heq
-      | false =>
-          have hne : (Γ₁.get z).mod ≠ (Γ_in.get z).mod := by
-            intro hc
-            have h1 : fl z = true := (modality_beq_iff _ _).mpr hc
-            rw [h1] at hfl
-            exact Bool.noConfusion hfl
-          have hneB : ((Γ₁.get z).mod != (Γ_in.get z).mod) = true :=
-            (modality_bne_iff _ _).mpr hne
-          simp only [invAbsPre, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, Bool.or_eq_true]
-          refine ⟨⟨⟨hP, hwk.mod z⟩, Or.inl (Or.inl ?_)⟩, Or.inl hneB⟩
-          show ((Γ₁.get z).mod.lower == (Γ₁.get z).mod.lower) = true
-          cases (Γ₁.get z).mod.lower <;> rfl
-  obtain ⟨Γ₂, ht', inv⟩ := typing_modMorphism_gen ht fl pref Γ₁ hp
-  exact ⟨Γ₂, ht', inv.toCtxWkMod⟩
-
 
 /-! ## Section 2 (Part B) — Context Gap & `SubstInvGen` Transport Lemmas -/
 
@@ -1844,84 +23,6 @@ theorem gapPos_succ (n j : Nat) : (gapPos n j).succ = gapPos n (j + 1) := rfl
 /-- `Lower.le` is reflexive. -/
 theorem lower_le_self (l : Lower) : Lower.le l l = true := by
   cases l <;> rfl
-
-/-- `SubstInvGen` relaxes `SubstInv.hzero` from `m.upper = .u0` to `m = Modality.zero` so that
-    an intermediate `tSub` weakening `⟨.l1, .u1⟩ ↦ ⟨.l1, .u0⟩` stays valid until ruled out by
-    `hdis : m_out.discharged = true` at the root.
-
-    `hv` is guarded by `m.upper ≠ .u0` (rather than `m ≠ Modality.zero`): an erased target
-    modality `⟨_, .u0⟩` means "no residual obligation at all", and demanding a typing of a rigid
-    value there is unsatisfiable (see `substGen_vVar`). -/
-structure SubstInvGen {tv : Nat} (Δ : TyEnv tv) {d n : Nat} (v : Val tv d n) (a : Ty tv d)
-    (m : Modality) (Γ_in Γ_mid : Ctx tv d n) : Prop where
-  hv : m.upper ≠ .u0 → Typing Δ Γ_in v a Γ_mid
-  /-- Monotone replacement for the old (refutable) lower *equality*: a value typing never
-      *raises* an entry's lower obligation (`Lower.le` is `l0 < l1`), i.e. `Γ_mid` keeps at most
-      the obligations of `Γ_in`.  The `l0`-guard keeps it derivable from `typing_subst_noAbsurd`'s
-      `hlower` hypothesis (which is an equality in that case, hence both directions). -/
-  hlowerMono : m.lower = .l0 → ∀ z : Fin n, Lower.le (Γ_mid.get z).mod.lower (Γ_in.get z).mod.lower = true
-  /-- Lower *equality* at a discharged gap.  This is the form in which the root step
-      (`typing_subst_noAbsurd`) consumes the invariant to build its `CtxLe`, and it is exactly the
-      `hlower` hypothesis available at the entry point.  It is not preserved by an unrestricted
-      `CtxWkMod`-transport (a value typing may still *consume* an `uomega` entry, dropping its
-      lower obligation), which is why `SubstInvGen.modMorphism_uomega` below is stated for the
-      linear (`m.lower = .l1`) gap modality, where the field is vacuous. -/
-  hlower : m.lower = .l0 → ∀ z : Fin n, (Γ_in.get z).mod.lower = (Γ_mid.get z).mod.lower
-  hupper : m.upper = .uomega → ∀ z : Fin n, (Γ_mid.get z).mod.upper = (Γ_in.get z).mod.upper
-  hzero : m = Modality.zero → Γ_mid = Γ_in
-
-/-- Convert `SubstInv` to `SubstInvGen`. -/
-theorem SubstInvGen.ofSubstInv {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv d n}
-    (h : SubstInv Δ v a m Γ_in Γ_mid) : SubstInvGen Δ v a m Γ_in Γ_mid where
-  hv := fun _ => h.hv
-  hlowerMono := fun hl z => by rw [h.hlower hl z]; exact lower_le_self _
-  hlower := h.hlower
-  hupper := h.hupper
-  hzero := fun hm => h.hzero (by rw [hm]; rfl)
-
-/-- `SubstInvGen` survives consing a loan-free binder entry at the head. -/
-theorem SubstInvGen.extend {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv d n}
-    (h : SubstInvGen Δ v a m Γ_in Γ_mid) (e : CtxEntry tv d) (he : e.loans = []) :
-    SubstInvGen Δ (shiftVTerm v) a m (Ctx.extend e Γ_in) (Ctx.extend e Γ_mid) where
-  hv := fun hnz => typing_val_cons_weakening (h.hv hnz) e he
-  hlowerMono := by
-    intro hl z
-    cases z using Fin.cases with
-    | zero => exact lower_le_self _
-    | succ j => exact h.hlowerMono hl j
-  hlower := by
-    intro hl z
-    cases z using Fin.cases with
-    | zero => rfl
-    | succ j => exact h.hlower hl j
-  hupper := by
-    intro hu z
-    cases z using Fin.cases with
-    | zero => rfl
-    | succ j => exact h.hupper hu j
-  hzero := fun hm => by rw [h.hzero hm]
-
-/-- `SubstInvGen` survives a lexical region shift. -/
-theorem SubstInvGen.shiftR {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv d n}
-    (h : SubstInvGen Δ v a m Γ_in Γ_mid) :
-    SubstInvGen Δ (shiftRTerm v) a.shiftR m (Ctx.shiftR Γ_in) (Ctx.shiftR Γ_mid) where
-  hv := fun hnz => typing_shiftReg (h.hv hnz)
-  hlowerMono := by
-    intro hl z
-    rw [ctx_shiftR_get, ctx_shiftR_get, entryShiftR_lower, entryShiftR_lower]
-    exact h.hlowerMono hl z
-  hlower := by
-    intro hl z
-    rw [ctx_shiftR_get, ctx_shiftR_get, entryShiftR_lower, entryShiftR_lower]
-    exact h.hlower hl z
-  hupper := by
-    intro hu z
-    rw [ctx_shiftR_get, ctx_shiftR_get]
-    exact h.hupper hu z
-  hzero := fun hm => by rw [h.hzero hm]
 
 /-- Recording a loan leaves every entry's modality untouched. -/
 theorem addLoan_mod {tv d n : Nat} (Γ : Ctx tv d n) (x : Fin n) (l : Loan d) (z : Fin n) :
@@ -2229,30 +330,6 @@ theorem typing_val_addLoan_unused {tv : Nat} {Δ : TyEnv tv} :
       Typing Δ (Γ_in.addLoan x l) t a (Γ_out.addLoan x l) := by
   intro s d n Γ₁ Γ₂ t a _ hv x l hfree
   exact typing_addLoan_unused_gen hv x l hfree
-
-/-- `SubstInvGen` survives recording a loan on an unused variable. -/
-theorem SubstInvGen.addLoan_unused {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv d n}
-    (h : SubstInvGen Δ v a m Γ_in Γ_mid) (x : Fin n) (l : Loan d)
-    (hfree : hasFreeVar x v = false) :
-    SubstInvGen Δ v a m (Γ_in.addLoan x l) (Γ_mid.addLoan x l) where
-  hv := fun hnz => typing_val_addLoan_unused rfl (h.hv hnz) x l hfree
-  hlowerMono := by
-    intro hl z
-    by_cases hxz : x = z
-    · subst hxz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.hlowerMono hl x
-    · rw [ctx_addLoan_get_ne _ _ hxz, ctx_addLoan_get_ne _ _ hxz]; exact h.hlowerMono hl z
-  hlower := by
-    intro hl z
-    by_cases hxz : x = z
-    · subst hxz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.hlower hl x
-    · rw [ctx_addLoan_get_ne _ _ hxz, ctx_addLoan_get_ne _ _ hxz]; exact h.hlower hl z
-  hupper := by
-    intro hu z
-    by_cases hxz : x = z
-    · subst hxz; rw [ctx_addLoan_get_self, ctx_addLoan_get_self]; exact h.hupper hu x
-    · rw [ctx_addLoan_get_ne _ _ hxz, ctx_addLoan_get_ne _ _ hxz]; exact h.hupper hu z
-  hzero := fun hm => by rw [h.hzero hm]
 
 def ctxPull {tv d : Nat} {n m : Nat} (ρ : Fin n → Fin m) (Γ : Ctx tv d m) : Ctx tv d n :=
   Ctx.ofFn n (fun x => Γ.get (ρ x))
@@ -2654,74 +731,6 @@ theorem typing_val_unextend {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
   rw [ctxPull_succ_extend, ctxPull_succ_extend] at h
   exact h
 
-/-- Dropping an unused head entry from `SubstInvGen` (`tail`). -/
-theorem SubstInvGen.tail {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {bIn bMid : CtxEntry tv d} {Γ_in Γ_mid : Ctx tv d n}
-    (h : SubstInvGen Δ (shiftVTerm v) a m (Ctx.extend bIn Γ_in) (Ctx.extend bMid Γ_mid)) :
-    SubstInvGen Δ v a m Γ_in Γ_mid where
-  hv := fun hnz => typing_val_unextend (h.hv hnz)
-  hlowerMono := fun hl z => h.hlowerMono hl z.succ
-  hlower := fun hl z => h.hlower hl z.succ
-  hupper := fun hu z => h.hupper hu z.succ
-  hzero := fun hm => by
-    have heq := h.hzero hm
-    apply Ctx.ext
-    intro z
-    have hz := congrArg (fun Γ => Γ.get z.succ) heq
-    exact hz
-
-/-- Strengthening a region-shifted value typing along `popLocal`. -/
-theorem typing_val_popLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {Γ_in Γ_mid : Ctx tv (d + 1) n} {v : Val tv d n} {a : Ty tv d}
-    (hv : Typing Δ Γ_in (shiftRTerm v) a.shiftR Γ_mid)
-    (hty : ∀ z : Fin n, ∃ ty' : Ty tv d, (Γ_in.get z).ty = ty'.shiftR) :
-    Typing Δ Γ_in.popLocal v a Γ_mid.popLocal := by
-  -- **Not provable as stated** (hence the `sorry`): `tToDyn`'s return type `.ref r m (.dyn sig bRet)`
-  -- has a *free* `bRet` which does not occur in the term, so a source typing of a
-  -- `renTermR (skipAt sv)`-image value can carry a non-image *type* into an intermediate context.
-  -- Concretely (see `tToDyn` in `Typing.lean`), `.toDyn sig (.algPass topReg m sig aid)` inhabits
-  -- `.ref topReg m (.dyn sig bRet)` for *every* `bRet`; taking `bRet := .ref (.local sv) lin .unit`
-  -- gives an intermediate context entry `a1 := .ref topReg m (.dyn sig (.ref (.local sv) lin .unit))`
-  -- (e.g. under a `.split` inside a `vLam` body).  The conclusion then has to be built by `tSplit`,
-  -- whose body context forces `a1 = a1'.renR (skipAt sv)`, impossible because
-  --   `reg_ren_ne_skipped : (r : Reg d) → Reg.ren (skipAt sv) r ≠ Reg.local sv`
-  -- (immediate from `skipAt_ne_val`).  Same obstruction for `tResume`'s free `bRet`.
-  -- A provable replacement is the *image form*
-  --   `Typing Δ (Ctx.renR ρ Λ_in) (renTermR ρ t) (a.renR ρ) (Ctx.renR ρ Λ_out) → Typing Δ Λ_in t a Λ_out`
-  -- (`ρ` a variable renaming, contexts literal `Ctx.renR` images), where `Ctx.renR`-shape inversion
-  -- supplies every preimage; that changes the `SubstInvGen.popLocal`/Section 3 interface.
-  sorry
-
-/-- `SubstInvGen` survives region-`0` exit (`popLocal`). -/
-theorem SubstInvGen.popLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv (d + 1) n}
-    (h : SubstInvGen Δ (shiftRTerm v) a.shiftR m Γ_in Γ_mid)
-    (hty : ∀ z : Fin n, ∃ ty' : Ty tv d, (Γ_in.get z).ty = ty'.shiftR) :
-    SubstInvGen Δ v a m Γ_in.popLocal Γ_mid.popLocal where
-  hv := fun hnz => typing_val_popLocal (h.hv hnz) hty
-  hlowerMono := fun hl z => by
-    rw [ctx_popLocal_get, ctx_popLocal_get]
-    exact h.hlowerMono hl z
-  hlower := fun hl z => by
-    rw [ctx_popLocal_get, ctx_popLocal_get]
-    exact h.hlower hl z
-  hupper := fun hu z => by
-    rw [ctx_popLocal_get, ctx_popLocal_get]
-    exact h.hupper hu z
-  hzero := fun hm => by rw [h.hzero hm]
-
-/-- `SubstInvGen` preserves `loans` and `ty` between `Γ_in` and `Γ_mid`. -/
-theorem SubstInvGen.sameShape {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
-    {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv d n}
-    (h : SubstInvGen Δ v a m Γ_in Γ_mid) (z : Fin n)
-    (hm : m = Modality.zero ∨ m.upper ≠ .u0) :
-    (Γ_mid.get z).ty = (Γ_in.get z).ty ∧ (Γ_mid.get z).loans = (Γ_in.get z).loans := by
-  rcases hm with hm | hu
-  · have heq := h.hzero hm
-    rw [heq]
-    exact ⟨rfl, rfl⟩
-  · exact ⟨typing_out_ty (h.hv hu) z, typing_val_loans rfl (h.hv hu) z⟩
-
 /-- `modWk` never raises an entry's `Lower` obligation (`Lower.le` is `l0 < l1`). -/
 theorem modWk_lower_le {m₁ m : Modality} (h : modWk m₁ m = true) :
     Lower.le m₁.lower m.lower = true := by
@@ -2729,63 +738,6 @@ theorem modWk_lower_le {m₁ m : Modality} (h : modWk m₁ m = true) :
   obtain ⟨l, u⟩ := m
   revert h
   cases l₁ <;> cases u₁ <;> cases l <;> cases u <;> decide
-
-/-- **`upper`-preservation table for `SubstInvGen.modMorphism_uomega`.**  A `CtxWkMod` morphism
-    followed by a single `modStep` step keeps an entry's permission bound exactly, provided the two
-    `CtxWkMod` endpoints agree on `upper` with `Γ_in`/`Γ_mid` and those agree with each other.
-    Exhaustive over the 6 × 6 × 6 × 6 modality lattice: no exception. -/
-theorem modWk_step_upper_eq {m₁ m_in m_mid m₂ : Modality}
-    (h1 : modWk m₁ m_in = true) (h2 : modWk m₂ m_mid = true) (h3 : modStep m₁ m₂ = true)
-    (h4 : m_mid.upper = m_in.upper) (h5 : m₁.upper = m_in.upper) :
-    m₂.upper = m₁.upper := by
-  obtain ⟨a, b⟩ := m₁
-  obtain ⟨c, d⟩ := m_in
-  obtain ⟨e, f⟩ := m_mid
-  obtain ⟨g, h⟩ := m₂
-  revert h1 h2 h3 h4 h5
-  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;>
-    cases g <;> cases h <;> decide
-
-/-- **`SubstInvGen` transport along `typing_modMorphism` (`rel` gap modality).**
-
-    For the linear/live gap modality `⟨.l1, .uomega⟩` the two lower-bound fields of the invariant are
-    vacuous (`m.lower = .l1 ≠ .l0`), so a full `CtxWkMod Γ₁ Γ_in` transport can rebuild every field:
-
-    * `hv` — `typing_modMorphism` (the guard is on `m.upper`, untouched by the transport);
-    * `hlowerMono` — vacuous (`m.lower = .l1`);
-    * `hlower` — vacuous (same reason);
-    * `hupper` — the exhaustive table `modWk_step_upper_eq`, fed with `typing_val_mod_step` of the
-      transported typing plus `hup` and `h.hupper hu`;
-    * `hzero` — vacuous (`m.upper = .uomega` contradicts `m = Modality.zero`).
-
-    The restriction `hl : m.lower = .l1` is *not* cosmetic: with the lower-equality field present the
-    unrestricted statement (`hu` only) is refutable — `m = ⟨.l0, .uomega⟩`,
-    `Γ_in = Γ_mid = [⟨.unit, ⟨.l1, .uomega⟩, []⟩]`, `v = .var 0`, `Γ₁ = Γ_in` and the transported
-    output `Γ₂ = [⟨.unit, ⟨.l0, .uomega⟩, []⟩]` (the entry is *consumed*) satisfies every hypothesis
-    but violates `hlower`.  An exhaustive `decide` over the 6⁴ modality quadruples confirms that
-    `Lower.le`-monotonicity (not equality) is what survives an unrestricted transport, and the
-    monotone field `hlowerMono` records precisely that. -/
-theorem SubstInvGen.modMorphism_uomega {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    {v : Val tv d n} {a : Ty tv d} {m : Modality} {Γ_in Γ_mid Γ₁ : Ctx tv d n}
-    (h : SubstInvGen Δ v a m Γ_in Γ_mid) (hu : m.upper = .uomega) (hl : m.lower = .l1)
-    (hwk : CtxWkMod Γ₁ Γ_in)
-    (hup : ∀ z : Fin n, (Γ₁.get z).mod.upper = (Γ_in.get z).mod.upper) :
-    ∃ Γ₂, SubstInvGen Δ v a m Γ₁ Γ₂ ∧ CtxWkMod Γ₂ Γ_mid := by
-  obtain ⟨Γ₂, ht₂, hwk₂⟩ := typing_modMorphism (h.hv (by rw [hu]; decide)) Γ₁ hwk
-  have hne : m.lower ≠ .l0 := by rw [hl]; decide
-  refine ⟨Γ₂, ⟨fun _ => ht₂, ?_, ?_, ?_, ?_⟩, hwk₂⟩
-  · intro h0 z
-    exact absurd h0 hne
-  · intro h0 z
-    exact absurd h0 hne
-  · intro _ z
-    exact modWk_step_upper_eq (hwk.mod z) (hwk₂.mod z) (typing_val_mod_step rfl ht₂ z)
-      (h.hupper hu z) (hup z)
-  · intro hm
-    rw [hm] at hu
-    exact absurd hu (by decide)
-
-
 
 /-! ### Region-slot strengthening layer (`typing_strengthenAt` scaffolding)
 
@@ -4174,10 +2126,15 @@ theorem closureEntry_bodyIn_upper_u0 {tv d : Nat} {r : Reg d} {mC : Modality}
     {bIn bBodyIn bBodyOut bOut : CtxEntry tv d}
     (h : ClosureEntry r mC bIn bBodyIn bBodyOut bOut) (hz : bIn.mod.upper = .u0) :
     bBodyIn.mod.upper = .u0 := by
-  by_cases hd : bBodyIn.mod.upper = .u0
-  · exact hd
-  · obtain ⟨-, -, hlive, -⟩ := closureEntry_captured h hd
-    exact absurd hz hlive
+  rcases h.2.2.2.2.2.2.2 with ⟨hb, _⟩ | ⟨_, _, hm⟩
+  · rw [hb]; rfl
+  · cases hmC : mC with | mk ml mu =>
+    cases hbi : bIn.mod with | mk li ui =>
+    rw [hmC, hbi] at hm
+    rw [hbi] at hz
+    dsimp only at hz
+    subst hz
+    cases mu <;> cases ml <;> cases li <;> exact absurd hm False.elim
 
 /-- In a `tAbsurd`-free typing, an erased (`u0`) input variable cannot occur free in `t`. -/
 theorem typing_noAbsurd_u0_not_free {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
@@ -4413,595 +2370,6 @@ theorem ctxInsGap_get_self {tv d : Nat} (n : Nat) :
   | 0, _, _ => rfl
   | j + 1, .extend _ Γ, b => ctxInsGap_get_self n j Γ b
 
-/-- Inductive conclusion for generalized substitution over `gapσ n i j v` and `ctxInsGap`. -/
-def SubstGenGoal {tv : Nat} (Δ : TyEnv tv) {s : TermSort} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    (Γ_in_full Γ_out_full : Ctx tv (d + i) (n + 1 + j))
-    (t : Term s tv (d + i) (n + 1 + j)) (b : Ty tv (d + i)) : Prop :=
-  ∀ (Γ_in_base Γ_mid_base : Ctx tv (d + i) (n + j))
-    (m_gap : Modality) (ls_gap : List (Loan (d + i))),
-    noAbsurdTerm t = true →
-    notBorrowedTerm (gapPos n j) t = true →
-    Γ_in_full = ctxInsGap n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ →
-    SubstInvGen Δ (shiftVn j (shiftRn i v)) a_gap m_gap Γ_in_base Γ_mid_base →
-    SubstSafe i j v Γ_in_base t →
-    ∃ Γ_in_out : Ctx tv (d + i) (n + j),
-      Typing Δ Γ_in_base (subTerm (gapσ n i j v) t) b Γ_in_out ∧
-      SubstInvGen Δ (shiftVn j (shiftRn i v)) a_gap
-        (Γ_out_full.get (gapPos n j)).mod Γ_in_out (ctxDelGap n j Γ_out_full) ∧
-      (Γ_out_full.get (gapPos n j)).ty = a_gap
-
-/-! ### Per-family helpers for `typing_subst_gen` -/
-
-theorem substGen_vVar {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ : Ctx tv (d + i) (n + 1 + j)} {x : Fin (n + 1 + j)} {m' : Modality}
-    (hl : (Γ.get x).loans = []) (hu : Modality.use (Γ.get x).mod = some m') :
-    SubstGenGoal Δ i j v a_gap Γ (Γ.setMod x m') (.var x) (Γ.get x).ty := by
-  sorry -- BLOCKED: exactly one sub-case of the `x = gapPos n j` branch (detail below).
-    --
-    -- ## What is proved by the available machinery
-    --
-    -- Write `b := ⟨a_gap, m_gap, ls_gap⟩` for the gap entry, so `Γ = ctxInsGap n j Γ_mid_base b`
-    -- (`hΓ`) and `Γ.get (gapPos n j) = b` (`ctxInsGap_get_self`), and `m' = Modality.use m_gap`
-    -- (`hu`).  At `x = gapPos n j` the substituted value is `shiftVn j (shiftRn i v)` itself
-    -- (`gapσ_gapPos`), and `ctxDelGap n j (Γ.setMod x m') = Γ_mid_base`
-    -- (`ctxDelGap_setMod_gap`).  So the only sensible witness is `Γ_in_out := Γ_mid_base`,
-    -- the typing being `hinv.hv` (its guard holds: `use m_gap = some m'` forces `m_gap.upper ≠ .u0`),
-    -- and the residual invariant is `SubstInvGen Δ v' a_gap m' Γ_mid_base Γ_mid_base`, whose
-    -- *contextual* fields are all `rfl` (`Lower.le`/lower/upper equality on a context with itself,
-    -- and `hzero` needs `Γ_mid_base = Γ_mid_base`; note `m'.lower = .l0` always, so `hlowerMono`
-    -- and `hlower` are both *active* there).  The whole branch therefore reduces to the single
-    -- obligation
-    --   `m'.upper ≠ .u0 → Typing Δ Γ_mid_base (shiftVn j (shiftRn i v)) a_gap Γ_mid_base`.
-    -- The `x ≠ gapPos n j` branch is *not* affected by this obstruction (it is a renaming/`setMod`
-    -- transport task, per the existing TODO: `use_of_modWk` + `typing_modMorphism`).
-    --
-    -- ## The obstruction: a self-typing of the value at its own leftover
-    --
-    -- `m'.upper = m_gap.upper` (that is what `Modality.use` does), so the obligation is live exactly
-    -- when `m_gap.upper = .uomega` (`m_gap.upper = .u1` gives `m' = Modality.zero`, hence a vacuous
-    -- guard).  Split on `m_gap.lower`:
-    --
-    -- * `m_gap.lower = .l0` (`m_gap = ⟨.l0, .uomega⟩`): *provable*.  `hinv.hupper`
-    --   (guard `m_gap.upper = .uomega`) gives upper equality, `hinv.hlower` (guard
-    --   `m_gap.lower = .l0`) gives lower equality, and `hinv.hv` (guard `m_gap.upper ≠ .u0`) plus
-    --   `typing_out_ty` / `typing_val_loans` give type and `loans` equality.  Hence
-    --   `Γ_in_base = Γ_mid_base` as *contexts* (`Ctx.ext`), so `hinv.hv` **is** the required
-    --   self-typing.
-    -- * `m_gap.lower = .l1` (`m_gap = ⟨.l1, .uomega⟩`): *blocked*.  Now only upper equality is
-    --   available (`hinv.hlower` is vacuous), so the route "transport `hinv.hv` from
-    --   `Γ_mid_base` and `Typing.tSub` back" needs the per-entry morphism
-    --   `modWk (Γ_mid_base z) (Γ_in_base z)`.  Machine-checked over the 6-element lattice, given
-    --   `modStep (Γ_in_base z) (Γ_mid_base z)` (from `typing_val_mod_step`) and upper equality,
-    --   that morphism holds **iff no entry's lower is raised**, and a raise
-    --   (`Γ_in_base z = ⟨.l0, .uomega⟩ ↦ Γ_mid_base z = ⟨.l1, .uomega⟩`) *is* reachable through a
-    --   trailing `Typing.tSub` of the value typing.  So the transport is unavailable, and what
-    --   remains is precisely a self-typing lemma
-    --     `Typing Δ Γ v a Γ'  →  equal uppers  →  Typing Δ Γ' v a Γ'`
-    --   which is not derivable from the present hypotheses (its `vLam` case would have to re-close
-    --   the closure at the *discharged* entry: `ClosureEntry`'s branch `m.upper = .uomega,
-    --   m.lower = .l1` forces the body-context modality to carry the *input* entry's lower while
-    --   `bOut.mod = ⟨.l0, .uomega⟩` is discharged, so the same body typing cannot be reused).
-    --   In other words: the failure is the absence of a left-inverse/self-typing property of value
-    --   typings at their own leftover, not the design of `SubstInvGen` (that was repaired above:
-    --   `hlower` -> `hlowerMono`, and `SubstInvGen.modMorphism_uomega` is now proved for the
-    --   `⟨.l1, .uomega⟩` gap modality, where the lower fields are vacuous).
-
-theorem substGen_values_simple {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ Γ : Ctx tv (d + i) (n + 1 + j), SubstGenGoal Δ i j v a_gap Γ Γ .unit .unit) ∧
-    (∀ (Γ : Ctx tv (d + i) (n + 1 + j)) r m g ret aid,
-      Kinding Δ ret .type → SubstGenGoal Δ i j v a_gap Γ Γ (.algAct r m g ret aid) (.algAct r m g ret aid)) ∧
-    (∀ (Γ : Ctx tv (d + i) (n + 1 + j)) r m sig aid,
-      SubstGenGoal Δ i j v a_gap Γ Γ (.algPass r m sig aid) (.algPass r m sig aid)) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro Γ Γ_in Γ_mid m_gap ls_gap _ _ hΓ hinv _
-    subst hΓ
-    rw [ctxDelGap_insGap, ctxInsGap_get_self]
-    exact ⟨Γ_in, Typing.vUnit, hinv, rfl⟩
-  · intro Γ r m g ret aid hk Γ_in Γ_mid m_gap ls_gap _ _ hΓ hinv _
-    subst hΓ
-    rw [ctxDelGap_insGap, ctxInsGap_get_self]
-    exact ⟨Γ_in, Typing.vAlgAct hk, hinv, rfl⟩
-  · intro Γ r m sig aid Γ_in Γ_mid m_gap ls_gap _ _ hΓ hinv _
-    subst hΓ
-    rw [ctxDelGap_insGap, ctxInsGap_get_self]
-    exact ⟨Γ_in, Typing.vAlgPass, hinv, rfl⟩
-
-theorem substGen_vPair {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {v1 v2 : Val tv (d + i) (n + 1 + j)} {a b : Ty tv (d + i)}
-    (ih1 : SubstGenGoal Δ i j v a_gap Γ0 Γ1 v1 a)
-    (ih2 : SubstGenGoal Δ i j v a_gap Γ1 Γ2 v2 b) :
-    SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.pair v1 v2) (.prod a b) := by
-  intro Γ_in_base Γ_mid_base m_gap ls_gap hna hnb hΓ hinv hsafe
-  have hna' : noAbsurdTerm v1 && noAbsurdTerm v2 = true := hna
-  simp only [Bool.and_eq_true] at hna'
-  have hna1 : noAbsurdTerm v1 = true := hna'.1
-  have hna2 : noAbsurdTerm v2 = true := hna'.2
-  have hnb' : notBorrowedTerm (gapPos n j) v1 && notBorrowedTerm (gapPos n j) v2 = true := hnb
-  simp only [Bool.and_eq_true] at hnb'
-  have hnb1 : notBorrowedTerm (gapPos n j) v1 = true := hnb'.1
-  have hnb2 : notBorrowedTerm (gapPos n j) v2 = true := hnb'.2
-  have hsafe1 : SubstSafe i j v Γ_in_base v1 := by
-    intro z hz
-    obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-    have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v1 &&
-        notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v2 = true := hn
-    simp only [Bool.and_eq_true] at hn'
-    exact ⟨hwf, hlo, hn'.1⟩
-  obtain ⟨Γ_mid', h1, hinv1, hty1⟩ := ih1 Γ_in_base Γ_mid_base m_gap ls_gap hna1 hnb1 hΓ hinv hsafe1
-  have hsafe2 : SubstSafe i j v Γ_mid' v2 := by
-    intro z hz
-    obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-    have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v1 &&
-        notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v2 = true := hn
-    simp only [Bool.and_eq_true] at hn'
-    refine ⟨?_, ?_, hn'.2⟩
-    · rw [typing_out_ty h1]; exact hwf
-    · rw [typing_val_loans rfl h1]; exact hlo
-  have hgap : Γ1 = ctxInsGap n j (ctxDelGap n j Γ1)
-      ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ := by
-    rw [← hty1]
-    exact (ctxInsGap_delGap n j Γ1).symm
-  obtain ⟨Γ_out', h2, hinv2, hty2⟩ := ih2 Γ_mid' (ctxDelGap n j Γ1)
-    (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans hna2 hnb2 hgap hinv1 hsafe2
-  exact ⟨Γ_out', Typing.vPair h1 h2, hinv2, hty2⟩
-
-theorem substGen_vInl_vInr_vRoll {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)} {a b : Ty tv (d + i)},
-      Kinding Δ b .type → SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 a →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.inl v0 b) (.sum a b)) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)} {a b : Ty tv (d + i)},
-      Kinding Δ a .type → SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 b →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.inr a v0) (.sum a b)) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)} {body : Ty (tv + 1) (d + i)},
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (body.instTV (.mu body)) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.roll body v0) (.mu body)) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro _ _ _ _ _ hk ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', h1, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.vInl h1 hk, hinv', hty'⟩
-  · intro _ _ _ _ _ hk ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', h1, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.vInr h1 hk, hinv', hty'⟩
-  · intro _ _ _ _ ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', h1, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.vRoll h1, hinv', hty'⟩
-
-theorem substGen_vLam {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ_in Γ_bodyIn Γ_bodyOut Γ_out : Ctx tv (d + i) (n + 1 + j)}
-    {r : Reg (d + i)} {m : Modality} {a b : Ty tv (d + i)}
-    {e : Expr tv (d + i) (n + 1 + (j + 1))} {m_arg_out : Modality}
-    (hk : Kinding Δ a .type) (hcl : ClosureCtx r m Γ_in Γ_bodyIn Γ_bodyOut Γ_out)
-    (hdis : m_arg_out.discharged = true) (hwa : a.wfAt r = true) (hwb : b.wfAt r = true)
-    (ih : SubstGenGoal Δ i (j + 1) v a_gap
-      (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) m, []⟩ Γ_bodyIn)
-      (Ctx.extend ⟨a, m_arg_out, []⟩ Γ_bodyOut) e b) :
-    SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.lam r m a e) (.arrow r m a b) := by
-  sorry -- TODO(pi): split uncaptured (`typing_noAbsurd_u0_not_free` + `subTerm_congr` + `typing_modMorphism`) vs captured (`hsafe` + `ty_wfAt_topReg_any` + `ih` + `tSub`)
-
-theorem substGen_tVal_tApp_tFix {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)},
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 a →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.val v0) a) ∧
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {v1 v2 : Val tv (d + i) (n + 1 + j)}
-      {r : Reg (d + i)} {m : Modality} {a b : Ty tv (d + i)},
-      Upper.le .u1 m.upper = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v1 (.arrow r m a b) →
-      SubstGenGoal Δ i j v a_gap Γ1 Γ2 v2 a →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.app v1 v2) b) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)}
-      {r : Reg (d + i)} {a : Ty tv (d + i)},
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.arrow r Modality.any a a) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.fix v0) a) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro _ _ _ _ ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', h1, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tVal h1, hinv', hty'⟩
-  · intro Γ0 Γ1 Γ2 v1 v2 r m a b hle ih1 ih2 Γ_in_base Γ_mid_base m_gap ls_gap
-      hna hnb hΓ hinv hsafe
-    have hna' : noAbsurdTerm v1 && noAbsurdTerm v2 = true := hna
-    simp only [Bool.and_eq_true] at hna'
-    have hna1 : noAbsurdTerm v1 = true := hna'.1
-    have hna2 : noAbsurdTerm v2 = true := hna'.2
-    have hnb' : notBorrowedTerm (gapPos n j) v1 && notBorrowedTerm (gapPos n j) v2 = true := hnb
-    simp only [Bool.and_eq_true] at hnb'
-    have hnb1 : notBorrowedTerm (gapPos n j) v1 = true := hnb'.1
-    have hnb2 : notBorrowedTerm (gapPos n j) v2 = true := hnb'.2
-    have hsafe1 : SubstSafe i j v Γ_in_base v1 := by
-      intro z hz
-      obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-      have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v1 &&
-          notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v2 = true := hn
-      simp only [Bool.and_eq_true] at hn'
-      exact ⟨hwf, hlo, hn'.1⟩
-    obtain ⟨Γ_mid', h1, hinv1, hty1⟩ := ih1 Γ_in_base Γ_mid_base m_gap ls_gap hna1 hnb1 hΓ hinv hsafe1
-    have hsafe2 : SubstSafe i j v Γ_mid' v2 := by
-      intro z hz
-      obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-      have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v1 &&
-          notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v2 = true := hn
-      simp only [Bool.and_eq_true] at hn'
-      refine ⟨?_, ?_, hn'.2⟩
-      · rw [typing_out_ty h1]; exact hwf
-      · rw [typing_val_loans rfl h1]; exact hlo
-    have hgap : Γ1 = ctxInsGap n j (ctxDelGap n j Γ1)
-        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ := by
-      rw [← hty1]
-      exact (ctxInsGap_delGap n j Γ1).symm
-    obtain ⟨Γ_out', h2, hinv2, hty2⟩ := ih2 Γ_mid' (ctxDelGap n j Γ1)
-      (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans hna2 hnb2 hgap hinv1 hsafe2
-    exact ⟨Γ_out', Typing.tApp h1 h2 hle, hinv2, hty2⟩
-  · intro _ _ _ _ _ ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', h1, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tFix h1, hinv', hty'⟩
-
-theorem substGen_tLet {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ0 Γ1 : Ctx tv (d + i) (n + 1 + j)} {Γ2 : Ctx tv (d + i + 1) (n + 1 + j)}
-    {e1 : Expr tv (d + i) (n + 1 + j)} {e2 : Expr tv (d + i + 1) (n + 1 + (j + 1))}
-    {a : Ty tv (d + i)} {bBody : Ty tv (d + i + 1)} {b : Ty tv (d + i)}
-    {m_x_out : Modality} {ls_x_out : List (Loan (d + i + 1))}
-    (hk : Kinding Δ a .type) (hdis : m_x_out.discharged = true)
-    (hls : ls_x_out.filterMap Loan.strengthen = []) (hstr : bBody.strengthen = some b)
-    (ih1 : SubstGenGoal Δ i j v a_gap Γ0 Γ1 e1 a)
-    (ih2 : SubstGenGoal Δ (i + 1) (j + 1) v a_gap.shiftR
-      (Ctx.extend ⟨a.shiftR, tyMod Δ a, []⟩ Γ1.shiftR)
-      (Ctx.extend ⟨a.shiftR, m_x_out, ls_x_out⟩ Γ2) e2 bBody) :
-    SubstGenGoal Δ i j v a_gap Γ0 Γ2.popLocal (.letIn e1 e2) b := by
-  sorry -- TODO(pi): `ih1` → `SubstInvGen.shiftR` + `SubstInvGen.extend` → `ih2` → `SubstInvGen.tail` → `SubstInvGen.popLocal`
-
-theorem substGen_tSplit_tCase {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)}
-      {a1 a2 b : Ty tv (d + i)} {e : Expr tv (d + i) (n + 1 + (j + 2))} {m1_out m2_out : Modality},
-      m2_out.discharged = true → m1_out.discharged = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v0 (.prod a1 a2) →
-      SubstGenGoal Δ i (j + 2) v a_gap
-        (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1))
-        (Ctx.extend ⟨a2, m2_out, []⟩ (Ctx.extend ⟨a1, m1_out, []⟩ Γ2)) e b →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.split v0 e) b) ∧
-    (∀ {Γ0 Γ1 Γ_out : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)}
-      {a1 a2 b : Ty tv (d + i)} {e1 e2 : Expr tv (d + i) (n + 1 + (j + 1))} {m1_out m2_out : Modality},
-      m1_out.discharged = true → m2_out.discharged = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v0 (.sum a1 a2) →
-      SubstGenGoal Δ i (j + 1) v a_gap (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1)
-        (Ctx.extend ⟨a1, m1_out, []⟩ Γ_out) e1 b →
-      SubstGenGoal Δ i (j + 1) v a_gap (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1)
-        (Ctx.extend ⟨a2, m2_out, []⟩ Γ_out) e2 b →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ_out (.case v0 e1 e2) b) := by
-  sorry -- TODO(pi): `tSplit` via two `SubstInvGen.extend` + `tail`; `tCase` via branch join + `Typing.tSub`
-
-theorem substGen_borrowLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ_in : Ctx tv (d + i) (n + 1 + j)} {Γ_mid : Ctx tv (d + i + 1) (n + 1 + j)}
-    {x : Fin (n + 1 + j)} {bk : BorrowKind} {e : Expr tv (d + i + 1) (n + 1 + (j + 1))}
-    {bBody : Ty tv (d + i + 1)} {b : Ty tv (d + i)}
-    {m_ref_out : Modality} {ls_ref_out : List (Loan (d + i + 1))}
-    (hcan : canBorrow bk (Γ_in.get x).mod (Γ_in.get x).loans = true)
-    (hdis : m_ref_out.discharged = true)
-    (hls : ls_ref_out.filterMap Loan.strengthen = []) (hstr : bBody.strengthen = some b)
-    (ih : SubstGenGoal Δ (i + 1) (j + 1) v a_gap.shiftR
-      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ_in.shiftR x ⟨.local 0, bk⟩))
-      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, m_ref_out, ls_ref_out⟩ Γ_mid)
-      e bBody) :
-    SubstGenGoal Δ i j v a_gap Γ_in Γ_mid.popLocal (.borrowLocal bk x e) b := by
-  sorry -- TODO(pi): `hnb` excludes `x = gapPos n j`; `hsafe` + `canBorrow_of_val` + `SubstInvGen.addLoan_unused` + `SubstInvGen.popLocal`
-
-theorem substGen_borrowOuter {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)}
-    {r : Fin (d + i)} {x : Fin (n + 1 + j)} {bk : BorrowKind}
-    {e : Expr tv (d + i) (n + 1 + (j + 1))} {b : Ty tv (d + i)} {m_ref_out : Modality}
-    (hwf : (Γ_in.get x).ty.wfAt (.local r) = true)
-    (hcan : canBorrow bk (Γ_in.get x).mod (Γ_in.get x).loans = true)
-    (hdis : m_ref_out.discharged = true)
-    (ih : SubstGenGoal Δ i (j + 1) v a_gap
-      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, bk.toRefMod, []⟩
-        (Ctx.addLoan Γ_in x ⟨.local r, bk⟩))
-      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, m_ref_out, []⟩ Γ_out)
-      e b) :
-    SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.borrowOuter r bk x e) b := by
-  sorry -- TODO(pi): `hnb` forces `gapσ ... x = .var y'`; `hsafe` + `canBorrow_of_val` + `SubstInvGen.addLoan_unused` + `ih`
-
-theorem substGen_refs {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {v0 : Val tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)},
-      (tyMod Δ a).lower = .l0 → Kinding Δ a .type → a.wfAt r = true →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 a →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.refNew r v0) (.ref r Modality.aff a)) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {mRef : Modality} {v0 : Val tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)},
-      Upper.le .u1 mRef.upper = true → Upper.le .uomega (tyMod Δ a).upper = true → Kinding Δ a .type →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.ref r mRef a) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.get v0) a) ∧
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {v1 v2 : Val tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)},
-      Kinding Δ a .type →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v1 (.ref r Modality.aff a) →
-      SubstGenGoal Δ i j v a_gap Γ1 Γ2 v2 a →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.replace v1 v2) a) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r r' : Reg (d + i)} {m m' : Modality} {v0 : Val tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)},
-      Reg.le r' r = true → Modality.sat m m' = true → Upper.le .u1 m.upper = true → Kinding Δ a .unsized →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.ref r m a) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.reborrow r' m' v0) (.ref r' m' a)) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r1 r2 r' : Reg (d + i)} {m1 m2 m' : Modality} {v0 : Val tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)},
-      Reg.le r' r1 = true → Reg.le r' r2 = true → Upper.le .u1 m1.upper = true → Upper.le .u1 m2.upper = true →
-      Modality.sat ⟨.l0, Upper.join m1.upper m2.upper⟩ m' = true → Kinding Δ a .unsized →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.ref r1 m1 (.ref r2 m2 a)) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.reborrowNested r' m' v0) (.ref r' m' a)) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {m : Modality} {sig : SigId} {aid : AlgId} {v0 : Val tv (d + i) (n + 1 + j)} {bRet : Ty tv (d + i)},
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.ref r m (.algPass r m sig aid)) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.toDyn sig v0) (.ref r m (.dyn sig bRet))) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {m : Modality} {v0 : Val tv (d + i) (n + 1 + j)} {a1 a2 : Ty tv (d + i)},
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.ref r m (.prod a1 a2)) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.projRef true v0) (.ref r m a1)) ∧
-    (∀ {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {m : Modality} {v0 : Val tv (d + i) (n + 1 + j)} {a1 a2 : Ty tv (d + i)},
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out v0 (.ref r m (.prod a1 a2)) →
-      SubstGenGoal Δ i j v a_gap Γ_in Γ_out (.projRef false v0) (.ref r m a2)) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro _ _ _ _ _ hlow hk hwa ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', h1, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tNew hlow hk hwa h1, hinv', hty'⟩
-  · intro _ _ _ _ _ _ h1 h2 hk ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', hv, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tGet h1 h2 hk hv, hinv', hty'⟩
-  · intro Γ0 Γ1 Γ2 r v1 v2 a hk ih1 ih2 Γ_in_base Γ_mid_base m_gap ls_gap
-      hna hnb hΓ hinv hsafe
-    have hna' : noAbsurdTerm v1 && noAbsurdTerm v2 = true := hna
-    simp only [Bool.and_eq_true] at hna'
-    have hna1 : noAbsurdTerm v1 = true := hna'.1
-    have hna2 : noAbsurdTerm v2 = true := hna'.2
-    have hnb' : notBorrowedTerm (gapPos n j) v1 && notBorrowedTerm (gapPos n j) v2 = true := hnb
-    simp only [Bool.and_eq_true] at hnb'
-    have hnb1 : notBorrowedTerm (gapPos n j) v1 = true := hnb'.1
-    have hnb2 : notBorrowedTerm (gapPos n j) v2 = true := hnb'.2
-    have hsafe1 : SubstSafe i j v Γ_in_base v1 := by
-      intro z hz
-      obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-      have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v1 &&
-          notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v2 = true := hn
-      simp only [Bool.and_eq_true] at hn'
-      exact ⟨hwf, hlo, hn'.1⟩
-    obtain ⟨Γ_mid', h1, hinv1, hty1⟩ := ih1 Γ_in_base Γ_mid_base m_gap ls_gap hna1 hnb1 hΓ hinv hsafe1
-    have hsafe2 : SubstSafe i j v Γ_mid' v2 := by
-      intro z hz
-      obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-      have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v1 &&
-          notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v2 = true := hn
-      simp only [Bool.and_eq_true] at hn'
-      refine ⟨?_, ?_, hn'.2⟩
-      · rw [typing_out_ty h1]; exact hwf
-      · rw [typing_val_loans rfl h1]; exact hlo
-    have hgap : Γ1 = ctxInsGap n j (ctxDelGap n j Γ1)
-        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ := by
-      rw [← hty1]
-      exact (ctxInsGap_delGap n j Γ1).symm
-    obtain ⟨Γ_out', h2, hinv2, hty2⟩ := ih2 Γ_mid' (ctxDelGap n j Γ1)
-      (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans hna2 hnb2 hgap hinv1 hsafe2
-    exact ⟨Γ_out', Typing.tReplace hk h1 h2, hinv2, hty2⟩
-  · intro _ _ _ _ _ _ _ _ h1 h2 h3 hk ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', hv, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tReborrow h1 h2 h3 hk hv, hinv', hty'⟩
-  · intro _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 hsat hk ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', hv, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tReborrowNested h1 h2 h3 h4 hsat hk hv, hinv', hty'⟩
-  · intro _ _ _ _ _ _ _ _ ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', hv, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tToDyn hv, hinv', hty'⟩
-  · intro _ _ _ _ _ _ _ ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', hv, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tProjRefFst hv, hinv', hty'⟩
-  · intro _ _ _ _ _ _ _ ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    obtain ⟨Γ_out', hv, hinv', hty'⟩ := ih Γ_in Γ_mid m_gap ls_gap hna hnb hΓ hinv hsafe
-    exact ⟨Γ_out', Typing.tProjRefSnd hv, hinv', hty'⟩
-
-theorem substGen_refBinders {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {m : Modality}
-      {v0 : Val tv (d + i) (n + 1 + j)} {a1 a2 b : Ty tv (d + i)}
-      {e : Expr tv (d + i) (n + 1 + (j + 2))} {m1_out m2_out : Modality},
-      m2_out.discharged = true → m1_out.discharged = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v0 (.ref r m (.prod a1 a2)) →
-      SubstGenGoal Δ i (j + 2) v a_gap
-        (Ctx.extend ⟨.ref r m a2, m, []⟩ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1))
-        (Ctx.extend ⟨.ref r m a2, m2_out, []⟩ (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ2)) e b →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.splitRef v0 e) b) ∧
-    (∀ {Γ0 Γ1 Γ_out : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {m : Modality}
-      {v0 : Val tv (d + i) (n + 1 + j)} {a1 a2 b : Ty tv (d + i)}
-      {e1 e2 : Expr tv (d + i) (n + 1 + (j + 1))} {m1_out m2_out : Modality},
-      m1_out.discharged = true → m2_out.discharged = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v0 (.ref r m (.sum a1 a2)) →
-      SubstGenGoal Δ i (j + 1) v a_gap (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1)
-        (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ_out) e1 b →
-      SubstGenGoal Δ i (j + 1) v a_gap (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1)
-        (Ctx.extend ⟨.ref r m a2, m2_out, []⟩ Γ_out) e2 b →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ_out (.caseRef v0 e1 e2) b) := by
-  sorry -- TODO(pi): mirror `substGen_tSplit_tCase`
-
-theorem substGen_algProto {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i)) :
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {r rAlg : Reg (d + i)} {m0 : Modality}
-      {sig : SigId} {aid : AlgId} {vAlg : Val tv (d + i) (n + 1 + j)}
-      {e : Expr tv (d + i) (n + 1 + (j + 1))} {bRet : Ty tv (d + i)} {m0_out : Modality},
-      Reg.le r rAlg = true → m0_out.discharged = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 vAlg (.algPass rAlg m0 sig aid) →
-      SubstGenGoal Δ i (j + 1) v a_gap (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0, []⟩ Γ1)
-        (Ctx.extend ⟨.algPass rAlg m0 sig aid, m0_out, []⟩ Γ2) e bRet →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.withAlgPass r vAlg e) bRet) ∧
-    (∀ {Γ0 Γ1 : Ctx tv (d + i) (n + 1 + j)} {Γ2 : Ctx tv (d + i + 1) (n + 1 + j)}
-      {r rAlg : Reg (d + i)} {m0 : Modality} {g : ProtoId} {proto : ProtoSchema (Ty 0 0)} {aid : AlgId}
-      {vAlg : Val tv (d + i) (n + 1 + j)} {e : Expr tv (d + i + 1) (n + 1 + (j + 1))}
-      {bBody : Ty tv (d + i + 1)} {bRet : Ty tv (d + i)} {m0_out : Modality} {ls0_out : List (Loan (d + i + 1))},
-      Δ.protos g = some proto → Reg.le r rAlg = true → Upper.le .u1 m0.upper = true →
-      m0_out.discharged = true → ls0_out.filterMap Loan.strengthen = [] → bBody.strengthen = some bRet →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 vAlg (.algAct rAlg m0 g bRet aid) →
-      SubstGenGoal Δ (i + 1) (j + 1) v a_gap.shiftR
-        (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0, []⟩ Γ1.shiftR)
-        (Ctx.extend ⟨.contP (.local 0) m0 g proto.q0.val, m0_out, ls0_out⟩ Γ2) e bBody →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2.popLocal (.withAlgAct r vAlg e) bRet) ∧
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {v0 : Val tv (d + i) (n + 1 + j)}
-      {body : Ty (tv + 1) (d + i)} {e : Expr tv (d + i) (n + 1 + (j + 1))}
-      {b : Ty tv (d + i)} {m_out : Modality},
-      m_out.discharged = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 v0 (.mu body) →
-      SubstGenGoal Δ i (j + 1) v a_gap
-        (Ctx.extend ⟨body.instTV (.mu body), tyMod Δ (body.instTV (.mu body)), []⟩ Γ1)
-        (Ctx.extend ⟨body.instTV (.mu body), m_out, []⟩ Γ2) e b →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.unroll v0 e) b) ∧
-    (∀ {Γ0 Γ1 Γ2 : Ctx tv (d + i) (n + 1 + j)} {r : Reg (d + i)} {g : ProtoId}
-      {proto : ProtoSchema (Ty 0 0)} {qD : Fin proto.nD} {beta : Fin (proto.nActD qD)}
-      {qP : Fin proto.nP} {mK : Modality} {vK v0 : Val tv (d + i) (n + 1 + j)} {bRet : Ty tv (d + i)},
-      Δ.protos g = some proto → proto.isResuming qD = true → proto.deltaD qD beta = .inl qP →
-      (proto.obligD qD = .mustCleanup → mK.lower = .l1) → Upper.le .u1 mK.upper = true →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ1 vK (.contD r mK g qD.val bRet) →
-      SubstGenGoal Δ i j v a_gap Γ1 Γ2 v0 (Ty.liftClosed tv (d + i) (proto.payloadD qD beta)) →
-      SubstGenGoal Δ i j v a_gap Γ0 Γ2 (.resume vK beta.val v0) bRet) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · -- tWithAlgPass: BLOCKED — `Typing.tWithAlgPass` requires the body typing's output
-    -- head to be exactly `⟨algPass, m0_out, []⟩`, but `SubstGenGoal`'s existential output
-    -- head is only pinned in its *type* (`typing_out_ty`); `mod`/`loans` are free.
-    -- Counterexample shape: `m0 = ⟨l1, uω⟩`, `m0_out = ⟨l0, uω⟩` (discharged), unit body —
-    -- `ih2` holds (its `SubstInvGen.hv` is a `vVar` at the head, `use ⟨l1,uω⟩ = ⟨l0,uω⟩`),
-    -- but no `CtxLe` reshape `⟨l1,uω⟩ ⊑ ⟨l0,uω⟩` exists (`Lower.le l1 l0 = false`).
-    sorry
-  · -- tWithAlgAct: deferred to next turn.
-    sorry
-  · -- tUnroll: BLOCKED — same head-shape gap as `tWithAlgPass`
-    -- (`tyMod Δ (body.instTV (.mu body))` vs `m_out` are independent in `SubstGenGoal`).
-    sorry
-  · intro Γ0 Γ1 Γ2 r g proto qD beta qP mK vK v0 bRet hproto hisum hdelta hoblig hle ih1 ih2
-      Γ_in_base Γ_mid_base m_gap ls_gap hna hnb hΓ hinv hsafe
-    have hna' : noAbsurdTerm vK && noAbsurdTerm v0 = true := hna
-    simp only [Bool.and_eq_true] at hna'
-    have hnb' : notBorrowedTerm (gapPos n j) vK && notBorrowedTerm (gapPos n j) v0 = true := hnb
-    simp only [Bool.and_eq_true] at hnb'
-    have hsafe1 : SubstSafe i j v Γ_in_base vK := by
-      intro z hz
-      obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-      have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ vK &&
-          notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v0 = true := hn
-      simp only [Bool.and_eq_true] at hn'
-      exact ⟨hwf, hlo, hn'.1⟩
-    obtain ⟨Γ_mid', h1, hinv1, hty1⟩ := ih1 Γ_in_base Γ_mid_base m_gap ls_gap hna'.1 hnb'.1 hΓ hinv hsafe1
-    have hsafe2 : SubstSafe i j v Γ_mid' v0 := by
-      intro z hz
-      obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
-      have hn' : notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ vK &&
-          notBorrowedTerm ⟨j + 1 + z.val, by omega⟩ v0 = true := hn
-      simp only [Bool.and_eq_true] at hn'
-      refine ⟨?_, ?_, hn'.2⟩
-      · rw [typing_out_ty h1]; exact hwf
-      · rw [typing_val_loans rfl h1]; exact hlo
-    have hgap : Γ1 = ctxInsGap n j (ctxDelGap n j Γ1)
-        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ := by
-      rw [← hty1]
-      exact (ctxInsGap_delGap n j Γ1).symm
-    obtain ⟨Γ_out', h2, hinv2, hty2⟩ := ih2 Γ_mid' (ctxDelGap n j Γ1)
-      (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans hna'.2 hnb'.2 hgap hinv1 hsafe2
-    exact ⟨Γ_out', Typing.tResume hproto hisum hdelta hoblig hle h1 h2, hinv2, hty2⟩
-
-theorem substGen_tSub {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-    {Γ_in Γ_mid Γ_out : Ctx tv (d + i) (n + 1 + j)} {t : Term s tv (d + i) (n + 1 + j)} {b : Ty tv (d + i)}
-    (hle : CtxLe Γ_mid Γ_out)
-    (ih : SubstGenGoal Δ i j v a_gap Γ_in Γ_mid t b) :
-    SubstGenGoal Δ i j v a_gap Γ_in Γ_out t b := by
-  -- The typing part is free (`SubstGenGoal`'s output context is existential, so no `tSub` is
-  -- needed), and `hv` goes through: `CtxLe Γ_mid Γ_out` gives
-  -- `Upper.le (Γ_out.get x).mod.upper (Γ_mid.get x).mod.upper`, so `mOut.upper ≠ .u0 ⟹ mMid.upper ≠ .u0`.
-  -- **Blocked** on field `hlowerMono`: for an *outer* entry `z ≠ gapPos n j`, `CtxLe` may raise
-  -- the lower obligation `l0 ⇝ l1` (its `Modality.le` allows `Lower.le m1.lower m2.lower` when
-  -- `m1.upper = .uomega`), while the induction hypothesis only provides
-  -- `Lower.le (Γ_mid.get z).mod.lower (Γ_out'.get z).mod.lower`; `Lower.le l1 ·` is not implied by
-  -- `Lower.le l0 ·`.  So this helper needs `hlowerMono` strengthened (e.g. to a `Lower.le` already
-  -- stable under the `CtxLe` step, or `CtxLe` restricted to equal lowers on outer entries).
-  sorry
-
-/-- **Generalized substitution (`typing_subst_gen`)** for `noAbsurdTerm` source terms over
-    `gapσ` / `ctxInsGap`. -/
-theorem typing_subst_gen {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat} :
-    ∀ {d' m' : Nat} {Γ_in Γ_out : Ctx tv d' m'} {t : Term s tv d' m'} {b : Ty tv d'},
-      Typing Δ Γ_in t b Γ_out →
-      ∀ (i j : Nat) (v : Val tv d n) (a_gap : Ty tv (d + i))
-        (hd : d' = d + i) (hm : m' = n + 1 + j),
-        SubstGenGoal Δ i j v a_gap
-          (hd ▸ hm ▸ Γ_in) (hd ▸ hm ▸ Γ_out) (hd ▸ hm ▸ t) (hd ▸ b) := by
-  sorry -- TODO(pi): dispatch all 32 non-`tAbsurd` cases (`noAbsurdTerm t = true` excludes `tAbsurd`) to the `substGen_*` helpers above
-
-/-- **Single-variable substitution for `tAbsurd`-free terms (`typing_subst_noAbsurd`).** -/
-theorem typing_subst_noAbsurd {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
-    {Γ_in Γ_mid Γ_out : Ctx tv d n} {v : Val tv d n} {t : Term s tv d (n + 1)}
-    {a b : Ty tv d} {m m_out : Modality}
-    (hv : Typing Δ Γ_in v a Γ_mid)
-    (ht : Typing Δ (Ctx.extend ⟨a, m, []⟩ Γ_mid) t b (Ctx.extend ⟨a, m_out, []⟩ Γ_out))
-    (hna : noAbsurdTerm t = true)
-    (hdis : m_out.discharged = true)
-    (hlower : m.lower = .l0 → ∀ z : Fin n, (Γ_in.get z).mod.lower = (Γ_mid.get z).mod.lower)
-    (hupper : m.upper = .uomega → ∀ z : Fin n, (Γ_mid.get z).mod.upper = (Γ_in.get z).mod.upper)
-    (hzero : m.upper = .u0 → Γ_mid = Γ_in)
-    (hnb0 : notBorrowedTerm 0 t = true)
-    (hsafe : ∀ z : Fin n, hasFreeVar z v = true →
-      (Γ_in.get z).ty.wfAt .topReg = true ∧ (Γ_in.get z).loans = [] ∧
-      notBorrowedTerm z.succ t = true) :
-    Typing Δ Γ_in (subTerm0 v t) b Γ_out := by
-  have hgen := typing_subst_gen (d := d) (n := n) ht 0 0 v a rfl rfl
-  have hinv0 : SubstInvGen Δ (shiftVn 0 (shiftRn 0 v)) a m Γ_in Γ_mid :=
-    SubstInvGen.ofSubstInv ⟨hv, hlower, hupper, hzero⟩
-  have hsafe0 : SubstSafe 0 0 v Γ_in t := by
-    intro z hz
-    obtain ⟨hwf, hlo, hnbz⟩ := hsafe z hz
-    have hz0 : (⟨0 + z.val, by omega⟩ : Fin n) = z := Fin.ext (Nat.zero_add z.val)
-    have hz1 : (⟨0 + 1 + z.val, by omega⟩ : Fin (n + 1)) = z.succ :=
-      Fin.ext (by simp [Fin.val_succ]; omega)
-    rw [hz0, hz1]
-    exact ⟨hwf, hlo, hnbz⟩
-  obtain ⟨Γ_in_out, hsub, hinv_out, _⟩ :=
-    hgen Γ_in Γ_mid m [] hna hnb0 rfl hinv0 hsafe0
-  rw [subTerm_gapσ_zero] at hsub
-  change SubstInvGen Δ v a m_out Γ_in_out Γ_out at hinv_out
-  have hdis' : m_out.lower = .l0 := by
-    cases hm : m_out.lower
-    · rfl
-    · simp only [Modality.discharged, hm] at hdis
-      exact Bool.noConfusion hdis
-  have hcase : m_out = Modality.zero ∨ m_out.upper ≠ .u0 := by
-    by_cases hz : m_out = Modality.zero
-    · exact Or.inl hz
-    · refine Or.inr ?_
-      intro hu
-      exfalso
-      apply hz
-      obtain ⟨l, u⟩ := m_out
-      cases l
-      · cases u
-        · rfl
-        · exact absurd hu (by decide)
-        · exact absurd hu (by decide)
-      · simp only at hdis'
-        exact absurd hdis' (by decide)
-  have hle : CtxLe Γ_in_out Γ_out := by
-    intro z
-    obtain ⟨hty, hlo⟩ := hinv_out.sameShape z hcase
-    have hlow := hinv_out.hlower hdis' z
-    have hup : Upper.le (Γ_out.get z).mod.upper (Γ_in_out.get z).mod.upper = true := by
-      rcases hcase with hz | hu
-      · have heq := hinv_out.hzero hz
-        rw [heq]
-        cases (Γ_in_out.get z).mod.upper <;> rfl
-      · exact typing_val_upper_mono rfl (hinv_out.hv hu) z
-    refine ⟨hty, hlo, ?_⟩
-    simp only [Modality.le, Bool.and_eq_true, Bool.or_eq_true]
-    refine ⟨Or.inl ?_, hup⟩
-    rw [hlow]
-    cases (Γ_out.get z).mod.lower <;> rfl
-  exact Typing.tSub hsub hle
-
-
 /-! ## Section 2b — Base-anchored substitution invariant & exact local insertion
 
 The old `SubstInvGen` stores `hv : Typing Δ Γ_in v a Γ_mid` **at the current (already-shifted)
@@ -5121,39 +2489,28 @@ structure SubstInvBase {tv : Nat} (Δ : TyEnv tv) {d n : Nat} (v : Val tv d n) (
     {i j : Nat} (Γ_in_cur Γ_mid_cur : Ctx tv (d + i) (n + j)) : Prop where
   /-- The fixed base value typing (`v` at depth `d`; never shifted into the current contexts). -/
   hv₀ : Typing Δ Γ₀_in v a₀ Γ₀_mid
-  /-- The current input's outer slots are `modStep`-reachable from the base input. -/
-  hin : ∀ z : Fin n, modStep ((Γ₀_in.get z).mod) ((Γ_in_cur.get (outerPos n j z)).mod) = true
-  /-- The current mid's outer slots are `modStep`-reachable from the base mid. -/
-  hmid : ∀ z : Fin n, modStep ((Γ₀_mid.get z).mod) ((Γ_mid_cur.get (outerPos n j z)).mod) = true
   /-- Outer slots of the current input keep the `i`-shifted base input type. -/
   hty₀ : ∀ z : Fin n, (Γ_in_cur.get (outerPos n j z)).ty = tyShiftRn i (Γ₀_in.get z).ty
-  /-- An outer slot whose variable occurs free in `v` is loan-free (`SubstSafe`'s promise). -/
+  /-- An outer slot whose variable occurs free in `v` is loan-free in the current input. -/
   hloans₀ : ∀ z : Fin n, hasFreeVar z v = true → (Γ_in_cur.get (outerPos n j z)).loans = []
-  /-- **Low slots are literally identical in both current contexts.**  The `j` binders *below* the
-      gap are untouched by the substitution, so their whole entry (type, modality *and* loans)
-      agrees.  This is what lets a `SubstBaseGoal` residual recover the *head entries* of its output
-      context and hence discharge the binder rules (`tLet`/`tSplit`/`tWithAlg*`/`tUnroll`), whose
-      premises pin those entries exactly. -/
+  /-- An outer slot whose variable occurs free in `v` is loan-free at the base input. -/
+  hloansBase₀ : ∀ z : Fin n, hasFreeVar z v = true → (Γ₀_in.get z).loans = []
+  /-- **Low slots are literally identical in both current contexts.** -/
   hlowEq : ∀ k : Fin j, (Γ_in_cur.get (lowPos n j k)) = Γ_mid_cur.get (lowPos n j k)
-  /-- Current in/mid agree on types (needed for `sameShape` without the old `hv`). -/
+  /-- Current in/mid agree on types. -/
   hty : ∀ w : Fin (n + j), (Γ_mid_cur.get w).ty = (Γ_in_cur.get w).ty
   /-- Current in/mid agree on active loans. -/
   hloans : ∀ w : Fin (n + j), (Γ_mid_cur.get w).loans = (Γ_in_cur.get w).loans
-  /-- A discharged gap (`lower = l0`) only *keeps or drops* obligations. -/
-  hlowerMono : m.lower = .l0 → ∀ w : Fin (n + j),
-    Lower.le ((Γ_mid_cur.get w).mod.lower) ((Γ_in_cur.get w).mod.lower) = true
-  /-- A discharged gap keeps the outer lower obligations equal (`end-CtxLe`). -/
-  hlower : m.lower = .l0 → ∀ w : Fin (n + j),
-    (Γ_in_cur.get w).mod.lower = (Γ_mid_cur.get w).mod.lower
-  /-- A live `uomega` gap keeps the permission bounds equal. -/
-  hupper : m.upper = .uomega → ∀ w : Fin (n + j),
-    (Γ_mid_cur.get w).mod.upper = (Γ_in_cur.get w).mod.upper
-  /-- An erased gap leaves the context literally unchanged. -/
-  hzero : m = Modality.zero → Γ_mid_cur = Γ_in_cur
+  /-- Current mid never keeps a higher permission upper bound than current input. -/
+  hupperMono : ∀ w : Fin (n + j),
+    Upper.le ((Γ_mid_cur.get w).mod.upper) ((Γ_in_cur.get w).mod.upper) = true
+  /-- Exact 6-element lattice invariant linking base `(in, mid)`, current `(in, mid)`, and gap `m`. -/
+  hmodInv : ∀ z : Fin n,
+    substModInv (hasFreeVar z v) (Γ₀_in.get z).mod (Γ₀_mid.get z).mod
+      (Γ_in_cur.get (outerPos n j z)).mod (Γ_mid_cur.get (outerPos n j z)).mod m = true
 
 /-- `SubstInvBase` transport across inserting one more binder at the head of *both* current
-    contexts (`vLam`/`tLet`/`tSplit` step; the gap slides from `j` to `j + 1`).  The base and `hv₀`
-    are untouched. -/
+    contexts (`vLam`/`tLet`/`tSplit` step; the gap slides from `j` to `j + 1`). -/
 theorem SubstInvBase.extend {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n} {a₀ : Ty tv d}
     {m : Modality} {Γ₀_in Γ₀_mid : Ctx tv d n} {i j : Nat}
     {Γ_in_cur Γ_mid_cur : Ctx tv (d + i) (n + j)}
@@ -5162,22 +2519,9 @@ theorem SubstInvBase.extend {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d
     SubstInvBase Δ v a₀ m Γ₀_in Γ₀_mid (j := j + 1)
       (Ctx.extend e Γ_in_cur) (Ctx.extend e Γ_mid_cur) where
   hv₀ := h.hv₀
-  hin := by
-    intro z
-    rw [outerPos_succ, ctx_get_succ]
-    exact h.hin z
-  hmid := by
-    intro z
-    rw [outerPos_succ, ctx_get_succ]
-    exact h.hmid z
-  hty₀ := by
-    intro z
-    rw [outerPos_succ, ctx_get_succ]
-    exact h.hty₀ z
-  hloans₀ := by
-    intro z hz
-    rw [outerPos_succ, ctx_get_succ]
-    exact h.hloans₀ z hz
+  hty₀ := by intro z; rw [outerPos_succ, ctx_get_succ]; exact h.hty₀ z
+  hloans₀ := by intro z hz; rw [outerPos_succ, ctx_get_succ]; exact h.hloans₀ z hz
+  hloansBase₀ := h.hloansBase₀
   hlowEq := by
     intro k
     cases k using Fin.cases with
@@ -5193,26 +2537,17 @@ theorem SubstInvBase.extend {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d
     cases w using Fin.cases with
     | zero => rfl
     | succ k => rw [ctx_get_succ, ctx_get_succ]; exact h.hloans k
-  hlowerMono := by
-    intro hl w
+  hupperMono := by
+    intro w
     cases w using Fin.cases with
-    | zero => exact lower_le_self _
-    | succ k => rw [ctx_get_succ, ctx_get_succ]; exact h.hlowerMono hl k
-  hlower := by
-    intro hl w
-    cases w using Fin.cases with
-    | zero => rfl
-    | succ k => rw [ctx_get_succ, ctx_get_succ]; exact h.hlower hl k
-  hupper := by
-    intro hu w
-    cases w using Fin.cases with
-    | zero => rfl
-    | succ k => rw [ctx_get_succ, ctx_get_succ]; exact h.hupper hu k
-  hzero := by intro hm; rw [h.hzero hm]
+    | zero => rw [ctx_get_zero, ctx_get_zero]; exact upper_le_refl _
+    | succ k => rw [ctx_get_succ, ctx_get_succ]; exact h.hupperMono k
+  hmodInv := by
+    intro z
+    rw [outerPos_succ, ctx_get_succ, ctx_get_succ]
+    exact h.hmodInv z
 
-/-- `SubstInvBase` transport across a lexical region shift of both current contexts (the `tLet`
-    body step `i → i + 1`).  Regions shift in the entries but modalities are region-free, so every
-    field transports by reflexivity/congruence. -/
+/-- `SubstInvBase` transport across a lexical region shift of both current contexts. -/
 theorem SubstInvBase.shiftR {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n} {a₀ : Ty tv d}
     {m : Modality} {Γ₀_in Γ₀_mid : Ctx tv d n} {i j : Nat}
     {Γ_in_cur Γ_mid_cur : Ctx tv (d + i) (n + j)}
@@ -5220,71 +2555,39 @@ theorem SubstInvBase.shiftR {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d
     SubstInvBase Δ v a₀ m Γ₀_in Γ₀_mid (i := i + 1)
       (Ctx.shiftR Γ_in_cur) (Ctx.shiftR Γ_mid_cur) where
   hv₀ := h.hv₀
-  hin := by
-    intro z
-    simp only [ctx_shiftR_get, entryShiftR]
-    exact h.hin z
-  hmid := by
-    intro z
-    simp only [ctx_shiftR_get, entryShiftR]
-    exact h.hmid z
-  hty₀ := by
-    intro z
-    simp only [ctx_shiftR_get, entryShiftR]
-    exact congrArg Ty.shiftR (h.hty₀ z)
+  hty₀ := by intro z; simp only [ctx_shiftR_get, entryShiftR]; exact congrArg Ty.shiftR (h.hty₀ z)
   hloans₀ := by
     intro z hz
     simp only [ctx_shiftR_get, entryShiftR]
-    rw [h.hloans₀ z hz]
-    rfl
-  hlowEq := by
-    intro k
-    rw [ctx_shiftR_get, ctx_shiftR_get, h.hlowEq k]
-  hty := by
-    intro w
-    simp only [ctx_shiftR_get, entryShiftR]
-    rw [h.hty w]
-  hloans := by
-    intro w
-    simp only [ctx_shiftR_get, entryShiftR]
-    rw [h.hloans w]
-  hlowerMono := by
-    intro hl w
-    simp only [ctx_shiftR_get, entryShiftR]
-    exact h.hlowerMono hl w
-  hlower := by
-    intro hl w
-    simp only [ctx_shiftR_get, entryShiftR]
-    exact h.hlower hl w
-  hupper := by
-    intro hu w
-    simp only [ctx_shiftR_get, entryShiftR]
-    exact h.hupper hu w
-  hzero := by intro hm; rw [h.hzero hm]
+    rw [h.hloans₀ z hz]; rfl
+  hloansBase₀ := h.hloansBase₀
+  hlowEq := by intro k; rw [ctx_shiftR_get, ctx_shiftR_get, h.hlowEq k]
+  hty := by intro w; simp only [ctx_shiftR_get, entryShiftR]; rw [h.hty w]
+  hloans := by intro w; simp only [ctx_shiftR_get, entryShiftR]; rw [h.hloans w]
+  hupperMono := by intro w; simp only [ctx_shiftR_get, entryShiftR]; exact h.hupperMono w
+  hmodInv := by intro z; simp only [ctx_shiftR_get, entryShiftR]; exact h.hmodInv z
 
-
-/-- A `SubstInv` (root shape, `i = j = 0`) is a `SubstInvBase` with the base taken to be the
-    current context itself. -/
+/-- A `SubstInv` (root shape, `i = j = 0`) with live gap modality `m.upper ≠ .u0` is a
+    `SubstInvBase` with the base taken to be the current context itself. -/
 theorem SubstInvBase.ofSubstInv {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
     {a : Ty tv d} {m : Modality} {Γ_in Γ_mid : Ctx tv d n}
     (h : SubstInv Δ v a m Γ_in Γ_mid)
-    (hlo : ∀ z : Fin n, hasFreeVar z v = true → (Γ_in.get z).loans = []) :
+    (hlo : ∀ z : Fin n, hasFreeVar z v = true → (Γ_in.get z).loans = [])
+    (hne0 : m.upper ≠ .u0) :
     SubstInvBase Δ v a m Γ_in Γ_mid (i := 0) (j := 0) Γ_in Γ_mid where
   hv₀ := h.hv
-  hin := by intro z; rw [outerPos_zero]; exact mod_step_refl _
-  hmid := by intro z; rw [outerPos_zero]; exact mod_step_refl _
   hty₀ := by intro z; rw [outerPos_zero]; rfl
   hloans₀ := by intro z hz; rw [outerPos_zero]; exact hlo z hz
+  hloansBase₀ := hlo
   hlowEq := fun k => Fin.elim0 k
   hty := by intro w; exact typing_out_ty h.hv w
   hloans := by intro w; exact typing_val_loans rfl h.hv w
-  hlowerMono := by intro hl w; rw [h.hlower hl w]; exact lower_le_self _
-  hlower := h.hlower
-  hupper := h.hupper
-  hzero := by intro hm; exact h.hzero (by rw [hm]; rfl)
+  hupperMono := fun w => typing_val_upper_mono rfl h.hv w
+  hmodInv := fun z => by
+    rw [outerPos_zero]
+    exact substModInv_init (typing_valReach h.hv z) hne0 (fun hl => h.hlower hl z) (fun hu => h.hupper hu z)
 
-/-- `SubstInvBase` survives region-`0` exit (`popLocal`, `i + 1 → i`).  **`hv₀` is untouched** —
-    this is the lemma that replaces the unprovable `typing_val_popLocal`/`SubstInvGen.popLocal`. -/
+/-- `SubstInvBase` survives region-`0` exit (`popLocal`, `i + 1 → i`). -/
 theorem SubstInvBase.popLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
     {a₀ : Ty tv d} {m : Modality} {Γ₀_in Γ₀_mid : Ctx tv d n} {i j : Nat}
     {Γ_in_cur Γ_mid_cur : Ctx tv ((d + i) + 1) (n + j)}
@@ -5292,53 +2595,24 @@ theorem SubstInvBase.popLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv
     SubstInvBase Δ v a₀ m Γ₀_in Γ₀_mid (i := i)
       (Ctx.popLocal Γ_in_cur) (Ctx.popLocal Γ_mid_cur) where
   hv₀ := h.hv₀
-  hin := by
-    intro z
-    simp only [ctx_popLocal_get, entryPop]
-    exact h.hin z
-  hmid := by
-    intro z
-    simp only [ctx_popLocal_get, entryPop]
-    exact h.hmid z
   hty₀ := by
     intro z
     simp only [ctx_popLocal_get, entryPop]
-    have hz := h.hty₀ z
-    rw [hz]
-    rw [show tyShiftRn (i + 1) (Γ₀_in.get z).ty = (tyShiftRn i (Γ₀_in.get z).ty).shiftR from rfl,
+    rw [h.hty₀ z, show tyShiftRn (i + 1) (Γ₀_in.get z).ty = (tyShiftRn i (Γ₀_in.get z).ty).shiftR from rfl,
       ty_strengthen_shiftR]
     rfl
   hloans₀ := by
     intro z hz
     simp only [ctx_popLocal_get, entryPop]
-    rw [h.hloans₀ z hz]
-    rfl
-  hlowEq := by
-    intro k
-    rw [ctx_popLocal_get, ctx_popLocal_get, h.hlowEq k]
-  hty := by
-    intro w
-    simp only [ctx_popLocal_get, entryPop]
-    rw [h.hty w]
-  hloans := by
-    intro w
-    simp only [ctx_popLocal_get, entryPop]
-    rw [h.hloans w]
-  hlowerMono := by
-    intro hl w
-    simp only [ctx_popLocal_get, entryPop]
-    exact h.hlowerMono hl w
-  hlower := by
-    intro hl w
-    simp only [ctx_popLocal_get, entryPop]
-    exact h.hlower hl w
-  hupper := by
-    intro hu w
-    simp only [ctx_popLocal_get, entryPop]
-    exact h.hupper hu w
-  hzero := by intro hm; rw [h.hzero hm]
+    rw [h.hloans₀ z hz]; rfl
+  hloansBase₀ := h.hloansBase₀
+  hlowEq := by intro k; rw [ctx_popLocal_get, ctx_popLocal_get, h.hlowEq k]
+  hty := by intro w; simp only [ctx_popLocal_get, entryPop]; rw [h.hty w]
+  hloans := by intro w; simp only [ctx_popLocal_get, entryPop]; rw [h.hloans w]
+  hupperMono := by intro w; simp only [ctx_popLocal_get, entryPop]; exact h.hupperMono w
+  hmodInv := by intro z; simp only [ctx_popLocal_get, entryPop]; exact h.hmodInv z
 
-/-- `SubstInvBase` survives dropping an unused head binder (`tail`, `j + 1 → j`); `hv₀` untouched. -/
+/-- `SubstInvBase` survives dropping an unused head binder (`tail`, `j + 1 → j`). -/
 theorem SubstInvBase.tail {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
     {a₀ : Ty tv d} {m : Modality} {Γ₀_in Γ₀_mid : Ctx tv d n} {i j : Nat}
     {bIn bMid : CtxEntry tv (d + i)} {Γ_in Γ_mid : Ctx tv (d + i) (n + j)}
@@ -5346,64 +2620,21 @@ theorem SubstInvBase.tail {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n
       (Ctx.extend bIn Γ_in) (Ctx.extend bMid Γ_mid)) :
     SubstInvBase Δ v a₀ m Γ₀_in Γ₀_mid Γ_in Γ_mid where
   hv₀ := h.hv₀
-  hin := by
+  hty₀ := by intro z; have hz := h.hty₀ z; rw [outerPos_succ, ctx_get_succ] at hz; exact hz
+  hloans₀ := by intro z hz; have h' := h.hloans₀ z hz; rw [outerPos_succ, ctx_get_succ] at h'; exact h'
+  hloansBase₀ := h.hloansBase₀
+  hlowEq := by intro k; have hk := h.hlowEq k.succ; rw [lowPos_succ, ctx_get_succ, ctx_get_succ] at hk; exact hk
+  hty := by intro w; have hw := h.hty w.succ; rw [ctx_get_succ, ctx_get_succ] at hw; exact hw
+  hloans := by intro w; have hw := h.hloans w.succ; rw [ctx_get_succ, ctx_get_succ] at hw; exact hw
+  hupperMono := by intro w; have hw := h.hupperMono w.succ; rw [ctx_get_succ, ctx_get_succ] at hw; exact hw
+  hmodInv := by
     intro z
-    have hz := h.hin z
-    rw [outerPos_succ, ctx_get_succ] at hz
+    have hz := h.hmodInv z
+    rw [outerPos_succ, ctx_get_succ, ctx_get_succ] at hz
     exact hz
-  hmid := by
-    intro z
-    have hz := h.hmid z
-    rw [outerPos_succ, ctx_get_succ] at hz
-    exact hz
-  hty₀ := by
-    intro z
-    have hz := h.hty₀ z
-    rw [outerPos_succ, ctx_get_succ] at hz
-    exact hz
-  hloans₀ := by
-    intro z hz
-    have h' := h.hloans₀ z hz
-    rw [outerPos_succ, ctx_get_succ] at h'
-    exact h'
-  hlowEq := by
-    intro k
-    have hk := h.hlowEq k.succ
-    rw [lowPos_succ, ctx_get_succ, ctx_get_succ] at hk
-    exact hk
-  hty := by
-    intro w
-    have hw := h.hty w.succ
-    rw [ctx_get_succ, ctx_get_succ] at hw
-    exact hw
-  hloans := by
-    intro w
-    have hw := h.hloans w.succ
-    rw [ctx_get_succ, ctx_get_succ] at hw
-    exact hw
-  hlowerMono := by
-    intro hl w
-    have hw := h.hlowerMono hl w.succ
-    rw [ctx_get_succ, ctx_get_succ] at hw
-    exact hw
-  hlower := by
-    intro hl w
-    have hw := h.hlower hl w.succ
-    rw [ctx_get_succ, ctx_get_succ] at hw
-    exact hw
-  hupper := by
-    intro hu w
-    have hw := h.hupper hu w.succ
-    rw [ctx_get_succ, ctx_get_succ] at hw
-    exact hw
-  hzero := by
-    intro hm
-    cases h.hzero hm
-    rfl
 
 /-- `SubstInvBase` survives recording the *same* loan on the same variable in both current
-    contexts; `hv₀` untouched (so, unlike the old `SubstInvGen.addLoan_unused`, **no `hasFreeVar`
-    side condition is needed**). -/
+    contexts. -/
 theorem SubstInvBase.addLoan_unused {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : Val tv d n}
     {a₀ : Ty tv d} {m : Modality} {Γ₀_in Γ₀_mid : Ctx tv d n} {i j : Nat}
     {Γ_in_cur Γ_mid_cur : Ctx tv (d + i) (n + j)}
@@ -5413,13 +2644,12 @@ theorem SubstInvBase.addLoan_unused {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : 
     SubstInvBase Δ v a₀ m Γ₀_in Γ₀_mid
       (Ctx.addLoan Γ_in_cur x l) (Ctx.addLoan Γ_mid_cur x l) where
   hv₀ := h.hv₀
-  hin := by intro z; rw [addLoan_mod]; exact h.hin z
-  hmid := by intro z; rw [addLoan_mod]; exact h.hmid z
   hty₀ := by intro z; rw [addLoan_ty]; exact h.hty₀ z
   hloans₀ := by
     intro z hz
     have hne : x ≠ outerPos n j z := fun hc => hx z hz hc.symm
     rw [ctx_addLoan_get_ne _ _ hne, h.hloans₀ z hz]
+  hloansBase₀ := h.hloansBase₀
   hlowEq := by
     intro k
     by_cases hxw : x = lowPos n j k
@@ -5429,13 +2659,10 @@ theorem SubstInvBase.addLoan_unused {tv : Nat} {Δ : TyEnv tv} {d n : Nat} {v : 
   hloans := by
     intro w
     by_cases hxw : x = w
-    · subst hxw
-      rw [ctx_addLoan_get_self, ctx_addLoan_get_self, h.hloans x]
+    · subst hxw; rw [ctx_addLoan_get_self, ctx_addLoan_get_self, h.hloans x]
     · rw [ctx_addLoan_get_ne _ _ hxw, ctx_addLoan_get_ne _ _ hxw, h.hloans w]
-  hlowerMono := by intro hl w; rw [addLoan_mod, addLoan_mod]; exact h.hlowerMono hl w
-  hlower := by intro hl w; rw [addLoan_mod, addLoan_mod]; exact h.hlower hl w
-  hupper := by intro hu w; rw [addLoan_mod, addLoan_mod]; exact h.hupper hu w
-  hzero := by intro hm; rw [h.hzero hm]
+  hupperMono := by intro w; rw [addLoan_mod, addLoan_mod]; exact h.hupperMono w
+  hmodInv := by intro z; rw [addLoan_mod, addLoan_mod]; exact h.hmodInv z
 
 
 /-- Base-anchored substitution goal: like `SubstGenGoal`, but carrying the new `SubstInvBase`
@@ -6829,44 +4056,6 @@ theorem ctxInsGap_extend_shiftR {tv d : Nat} (n : Nat) (j : Nat) (E : CtxEntry t
       = Ctx.extend E (Ctx.shiftR (ctxInsGap n j Γ b)) := by
   rw [ctxInsGap_succ, ctxInsGap_shiftR]
 
-/-- **`vVar` at the gap.**  With `x = gapPos n j` the substituted term is the shifted value itself
-    (`gapσ_gapPos`), the output context collapses to `Γ_mid_base` (`ctxDelGap_setMod_gap`) and the
-    residual modality is the gap's post-consumption modality `m'`.  The whole step therefore
-    reduces to a *single* obligation: a typing of the shifted value at the current `(i, j)` contexts
-    (`hval`).  Everything else — the output context, the residual modality and all nine
-    `SubstInvBase` fields — closes here. -/
-theorem substBase_vVar_gap_of_typing {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
-    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
-    (hval : ∀ (Γ_in_base Γ_mid_base : Ctx tv (d + i) (n + j)),
-      Typing Δ Γ_in_base (shiftVn j (shiftRn i v)) a_gap Γ_mid_base)
-    {Γ : Ctx tv (d + i) (n + 1 + j)} {m' : Modality} :
-    SubstBaseGoal Δ i j v a₀ a_gap Γ (Ctx.setMod Γ (gapPos n j) m')
-      (.var (gapPos n j)) a_gap := by
-  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap _ _ _ hΓ hinv _
-  subst hΓ
-  have hb : (ctxInsGap n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩).get (gapPos n j)
-      = ⟨a_gap, m_gap, ls_gap⟩ := ctxInsGap_get_self n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩
-  refine ⟨Γ_mid_base, ?_, ?_, ?_⟩
-  · show Typing Δ Γ_in_base (gapσ n i j v (gapPos n j)) a_gap Γ_mid_base
-    rw [gapσ_gapPos n i j v]
-    exact hval Γ_in_base Γ_mid_base
-  · rw [ctx_setMod_get_self, ctxDelGap_setMod_gap]
-    exact
-      { hv₀ := hinv.hv₀
-        hin := fun z => mod_step_trans (typing_val_mod_step rfl hinv.hv₀ z) (hinv.hmid z)
-        hmid := fun z => hinv.hmid z
-        hty₀ := fun z => by rw [hinv.hty (outerPos n j z)]; exact hinv.hty₀ z
-        hloans₀ := fun z hz => by rw [hinv.hloans (outerPos n j z)]; exact hinv.hloans₀ z hz
-        hlowEq := fun _ => rfl
-        hty := fun _ => rfl
-        hloans := fun _ => rfl
-        hlowerMono := fun _ _ => lower_le_self _
-        hlower := fun _ _ => rfl
-        hupper := fun _ _ => rfl
-        hzero := fun _ => rfl }
-  · rw [ctx_setMod_get_self, hb]
-
-
 /-- A `borrowLocal` that never borrows through `z` borrows some *other* variable. -/
 theorem notBorrowedTerm_borrowLocal_ne {tv d n : Nat} {z y : Fin n} {bk : BorrowKind}
     {e : Term .expr tv (d + 1) (n + 1)}
@@ -7863,5 +5052,2094 @@ theorem substBase_tResume {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
   obtain ⟨Γ_out', h2, hinv2, hty2⟩ := ih2 Γ₀_in Γ₀_mid Γ_mid' (ctxDelGap n j Γ1)
     (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans hagap hna'.2 hnb'.2 hgap hinv1 hsafe2
   exact ⟨Γ_out', Typing.tResume hproto hisum hdelta hoblig hle h1 h2, hinv2, hty2⟩
+
+/-- `canBorrow` moves from an entry with modality `m` and loans `l` to an entry whose loans are
+    `l` again and whose upper bound is weakly *greater* (`Upper.le m.upper m₁.upper`): `canBorrow`
+    only reads `m.upper ≠ .u0` plus the loans, and `u0` is the bottom upper bound.  This is the
+    `Γ_mid_base → Γ_in_base` direction the `tBorrow*` outer-slot cases need — `SubstInvBase.hloans`
+    aligns the loans and `SubstInvBase.hupperMono` aligns the upper bounds. -/
+theorem canBorrow_of_upper {d : Nat} {bk : BorrowKind} {m m₁ : Modality} {l l₁ : List (Loan d)}
+    (hlo : l₁ = l) (hup : Upper.le m.upper m₁.upper = true)
+    (hcan : canBorrow bk m l = true) : canBorrow bk m₁ l₁ := by
+  rw [hlo]
+  simp only [canBorrow, Bool.and_eq_true] at hcan ⊢
+  refine ⟨?_, hcan.2⟩
+  cases hm₁ : m₁.upper with
+  | u1 => rfl
+  | uomega => rfl
+  | u0 =>
+    rw [hm₁] at hup
+    cases hm : m.upper with
+    | u0 => rw [hm] at hcan; exact absurd hcan.1 (by decide)
+    | u1 => rw [hm] at hup; simp [Upper.le] at hup
+    | uomega => rw [hm] at hup; simp [Upper.le] at hup
+
+/-- `tBorrowOuter` transported into `SubstBaseGoal` (one body binder, no region shift).
+    `hnb` rules out `x = gapPos n j`, so `gapσ` renames the host to a base slot (low or outer);
+    the body runs at `j + 1` with `Ctx.addLoan` pushed through the gap
+    (`ctxInsGap_addLoan_low`/`ctxInsGap_addLoan_outer`), and `canBorrow`/`wfAt` move from the
+    gap-side entry (`hΓ` puts the outer entries of `Γ_in_full` into `Γ_mid_base`) to the typing
+    input `Γ_in_base`: low slots agree entrywise (`hlowEq`), outer slots via `hloans` +
+    `hupperMono` (`canBorrow_of_upper`). -/
+theorem substBase_tBorrowOuter {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ_in Γ_out : Ctx tv (d + i) (n + 1 + j)}
+    {r : Fin (d + i)} {x : Fin (n + 1 + j)} {bk : BorrowKind}
+    {e : Expr tv (d + i) (n + 1 + (j + 1))} {b : Ty tv (d + i)} {m_ref_out : Modality}
+    (hwf : (Γ_in.get x).ty.wfAt (.local r) = true)
+    (hcan : canBorrow bk (Γ_in.get x).mod (Γ_in.get x).loans = true)
+    (hdis : m_ref_out.discharged = true)
+    (ih : SubstBaseGoal Δ i (j + 1) v a₀ a_gap
+      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, bk.toRefMod, []⟩
+        (Ctx.addLoan Γ_in x ⟨.local r, bk⟩))
+      (Ctx.extend ⟨.ref (.local r) bk.toRefMod (Γ_in.get x).ty, m_ref_out, []⟩ Γ_out)
+      e b) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ_in Γ_out (.borrowOuter r bk x e) b := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  simp only [noAbsurdTerm] at hna
+  have hnb' : notBorrowedTerm (gapPos n j) (.borrowOuter r bk x e) = true := hnb
+  simp only [notBorrowedTerm, Bool.and_eq_true] at hnb'
+  have hxne : x ≠ gapPos n j := by
+    intro hc
+    have h1 := hnb'.1
+    rw [hc] at h1
+    simp [gapPos] at h1
+  have hnb2 : notBorrowedTerm (gapPos n (j + 1)) e = true := by
+    rw [← gapPos_succ]; exact hnb'.2
+  rcases fin_gap_split x hxne with ⟨k, hk⟩ | ⟨z, hz⟩
+  · -- low slot: `x = gapLowPos n j k`, below the gap — the entries agree with `Γ_in_base`.
+    subst hk
+    have hwfIn : (Γ_in_base.get (lowPos n j k)).ty.wfAt (.local r) = true := by
+      rw [hinv.hlowEq k, ← ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hΓ]
+      exact hwf
+    have hcanIn : canBorrow bk (Γ_in_base.get (lowPos n j k)).mod
+        (Γ_in_base.get (lowPos n j k)).loans = true := by
+      rw [hinv.hlowEq k, ← ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hΓ]
+      exact hcan
+    have hΓbody :
+        Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in (gapLowPos n j k) ⟨.local r, bk⟩)
+        = ctxInsGap n (j + 1)
+          (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_mid_base (lowPos n j k) ⟨.local r, bk⟩))
+          ⟨a_gap, m_gap, ls_gap⟩ := by
+      rw [hΓ, ← ctxInsGap_addLoan_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k ⟨.local r, bk⟩]
+      exact (ctxInsGap_succ
+        (⟨.ref (.local r) bk.toRefMod
+            ((ctxInsGap n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩).get (gapLowPos n j k)).ty,
+          bk.toRefMod, []⟩ : CtxEntry tv (d + i))
+        (Ctx.addLoan Γ_mid_base (lowPos n j k) ⟨.local r, bk⟩) ⟨a_gap, m_gap, ls_gap⟩).symm
+    have hE :
+        (⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty, bk.toRefMod, []⟩
+          : CtxEntry tv (d + i)) =
+        ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty, bk.toRefMod, []⟩ := by
+      rw [hΓ, ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hinv.hlowEq k]
+    have hinvBody : SubstInvBase Δ v a₀ m_gap Γ₀_in Γ₀_mid (j := j + 1)
+        (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in_base (lowPos n j k) ⟨.local r, bk⟩))
+        (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_mid_base (lowPos n j k) ⟨.local r, bk⟩)) := by
+      rw [hE]
+      refine SubstInvBase.extend
+        (SubstInvBase.addLoan_unused hinv (lowPos n j k) ⟨.local r, bk⟩ ?hx)
+        ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty, bk.toRefMod, []⟩
+      intro z' hz' hne
+      have hv := congrArg Fin.val hne
+      simp only [outerPos, lowPos, Fin.val_mk] at hv
+      have hkj : k.val < j := k.isLt
+      omega
+    have hsafe1 : SubstSafe i (j + 1) v
+        (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in_base (lowPos n j k) ⟨.local r, bk⟩)) e := by
+      refine substSafe_extend ?_ ?_
+      · intro z hz
+        have hne : lowPos n j k ≠ (⟨j + z.val, by omega⟩ : Fin (n + j)) := by
+          intro hc
+          have hv := congrArg Fin.val hc
+          simp only [Fin.val_mk, lowPos] at hv
+          have hkj : k.val < j := k.isLt
+          omega
+        rw [ctx_addLoan_get_ne (n + j) Γ_in_base hne ⟨.local r, bk⟩]
+        exact ⟨(hsafe z hz).1, (hsafe z hz).2.1⟩
+      · intro z hz
+        have hn := (hsafe z hz).2.2
+        simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+        have hpe : (⟨(j + 1) + 1 + z.val, by omega⟩ : Fin (n + 1 + (j + 1)))
+            = (⟨j + 1 + z.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+          Fin.ext (by simp only [Fin.val_succ]; omega)
+        rw [hpe]
+        exact hn.2
+    obtain ⟨Γ_outbody, hbody, hinv2, hty2⟩ := ih Γ₀_in Γ₀_mid
+      (Ctx.extend
+          ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty, bk.toRefMod, []⟩
+          (Ctx.addLoan Γ_in_base (lowPos n j k) ⟨.local r, bk⟩))
+      (Ctx.extend
+          ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty, bk.toRefMod, []⟩
+          (Ctx.addLoan Γ_mid_base (lowPos n j k) ⟨.local r, bk⟩))
+      m_gap ls_gap hagap hna hnb2 hΓbody hinvBody hsafe1
+    obtain ⟨H, rest, rfl⟩ := ctx_extend_inv (m := n + j) Γ_outbody
+    have hH : H = ⟨.ref (.local r) bk.toRefMod
+        (Γ_in.get (gapLowPos n j k)).ty, m_ref_out, []⟩ := by
+      have h0 := hinv2.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+      rw [ctxDelGap_succ] at h0
+      have hp : lowPos n (j + 1) (⟨0, by omega⟩ : Fin (j + 1))
+          = (0 : Fin (n + (j + 1))) := Fin.ext (by simp [lowPos])
+      rw [hp] at h0
+      rw [ctx_get_zero, ctx_get_zero] at h0
+      exact h0
+    have hH2 : H = ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty,
+        m_ref_out, []⟩ := by
+      rw [hH, hΓ, ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hinv.hlowEq k]
+    rw [hH2] at hbody hinv2
+    rw [ctxDelGap_succ] at hinv2
+    rw [← gapPos_succ] at hinv2
+    rw [ctx_get_succ] at hinv2
+    have htyG : (Γ_out.get (gapPos n j)).ty = a_gap := by
+      have h := hty2
+      rw [← gapPos_succ] at h
+      rw [ctx_get_succ] at h
+      exact h
+    refine ⟨rest, ?_, SubstInvBase.tail hinv2, htyG⟩
+    simp only [subTerm]
+    rw [gapσ_gapLowPos n i j v k]
+    exact Typing.tBorrowOuter hwfIn hcanIn hbody hdis
+  · -- outer slot: `x = gapOuterPos n j z`, above the gap — `hΓ` puts it in `Γ_mid_base`.
+    subst hz
+    have hwfIn : (Γ_in_base.get (outerPos n j z)).ty.wfAt (.local r) = true := by
+      rw [← hinv.hty (outerPos n j z),
+        ← ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z, ← hΓ]
+      exact hwf
+    have hcanM : canBorrow bk (Γ_mid_base.get (outerPos n j z)).mod
+        (Γ_mid_base.get (outerPos n j z)).loans = true := by
+      rw [← ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z, ← hΓ]
+      exact hcan
+    have hcanIn : canBorrow bk (Γ_in_base.get (outerPos n j z)).mod
+        (Γ_in_base.get (outerPos n j z)).loans = true :=
+      canBorrow_of_upper (l := (Γ_mid_base.get (outerPos n j z)).loans)
+        (l₁ := (Γ_in_base.get (outerPos n j z)).loans)
+        (m := (Γ_mid_base.get (outerPos n j z)).mod)
+        (m₁ := (Γ_in_base.get (outerPos n j z)).mod)
+        (hinv.hloans (outerPos n j z)).symm (hinv.hupperMono (outerPos n j z)) hcanM
+    have hzne : ∀ z' : Fin n, hasFreeVar z' v = true → z' ≠ z := by
+      intro z' hz' hzeq
+      have hn := (hsafe z' hz').2.2
+      simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+      subst hzeq
+      simp only [gapOuterPos, Fin.val_mk] at hn
+      simp at hn
+    have hΓbody :
+        Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in (gapOuterPos n j z) ⟨.local r, bk⟩)
+        = ctxInsGap n (j + 1)
+          (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_mid_base (outerPos n j z) ⟨.local r, bk⟩))
+          ⟨a_gap, m_gap, ls_gap⟩ := by
+      rw [hΓ, ← ctxInsGap_addLoan_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z ⟨.local r, bk⟩]
+      exact (ctxInsGap_succ
+        (⟨.ref (.local r) bk.toRefMod
+            ((ctxInsGap n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩).get (gapOuterPos n j z)).ty,
+          bk.toRefMod, []⟩ : CtxEntry tv (d + i))
+        (Ctx.addLoan Γ_mid_base (outerPos n j z) ⟨.local r, bk⟩) ⟨a_gap, m_gap, ls_gap⟩).symm
+    have hE :
+        (⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty, bk.toRefMod, []⟩
+          : CtxEntry tv (d + i)) =
+        ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty, bk.toRefMod, []⟩ := by
+      rw [hΓ, ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z,
+        ← hinv.hty (outerPos n j z)]
+    have hinvBody : SubstInvBase Δ v a₀ m_gap Γ₀_in Γ₀_mid (j := j + 1)
+        (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in_base (outerPos n j z) ⟨.local r, bk⟩))
+        (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_mid_base (outerPos n j z) ⟨.local r, bk⟩)) := by
+      rw [hE]
+      refine SubstInvBase.extend
+        (SubstInvBase.addLoan_unused hinv (outerPos n j z) ⟨.local r, bk⟩ ?hxO)
+        ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty, bk.toRefMod, []⟩
+      intro z' hz' hne
+      apply hzne z' hz'
+      apply Fin.ext
+      have hv := congrArg Fin.val hne
+      simp only [outerPos, Fin.val_mk] at hv
+      omega
+    have hsafe1 : SubstSafe i (j + 1) v
+        (Ctx.extend
+            ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in_base (outerPos n j z) ⟨.local r, bk⟩)) e := by
+      refine substSafe_extend ?_ ?_
+      · intro z' hz'
+        have hne : outerPos n j z ≠ (⟨j + z'.val, by omega⟩ : Fin (n + j)) := by
+          intro hc
+          apply hzne z' hz'
+          apply Fin.ext
+          have hv := congrArg Fin.val hc
+          simp only [outerPos, Fin.val_mk] at hv
+          omega
+        rw [ctx_addLoan_get_ne (n + j) Γ_in_base hne ⟨.local r, bk⟩]
+        exact ⟨(hsafe z' hz').1, (hsafe z' hz').2.1⟩
+      · intro z hz
+        have hn := (hsafe z hz).2.2
+        simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+        have hpe : (⟨(j + 1) + 1 + z.val, by omega⟩ : Fin (n + 1 + (j + 1)))
+            = (⟨j + 1 + z.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+          Fin.ext (by simp only [Fin.val_succ]; omega)
+        rw [hpe]
+        exact hn.2
+    obtain ⟨Γ_outbody, hbody, hinv2, hty2⟩ := ih Γ₀_in Γ₀_mid
+      (Ctx.extend
+          ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty, bk.toRefMod, []⟩
+          (Ctx.addLoan Γ_in_base (outerPos n j z) ⟨.local r, bk⟩))
+      (Ctx.extend
+          ⟨.ref (.local r) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty, bk.toRefMod, []⟩
+          (Ctx.addLoan Γ_mid_base (outerPos n j z) ⟨.local r, bk⟩))
+      m_gap ls_gap hagap hna hnb2 hΓbody hinvBody hsafe1
+    obtain ⟨H, rest, rfl⟩ := ctx_extend_inv (m := n + j) Γ_outbody
+    have hH : H = ⟨.ref (.local r) bk.toRefMod
+        (Γ_in.get (gapOuterPos n j z)).ty, m_ref_out, []⟩ := by
+      have h0 := hinv2.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+      rw [ctxDelGap_succ] at h0
+      have hp : lowPos n (j + 1) (⟨0, by omega⟩ : Fin (j + 1))
+          = (0 : Fin (n + (j + 1))) := Fin.ext (by simp [lowPos])
+      rw [hp] at h0
+      rw [ctx_get_zero, ctx_get_zero] at h0
+      exact h0
+    have hH2 : H = ⟨.ref (.local r) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty,
+        m_ref_out, []⟩ := by
+      rw [hH, hΓ, ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z,
+        ← hinv.hty (outerPos n j z)]
+    rw [hH2] at hbody hinv2
+    rw [ctxDelGap_succ] at hinv2
+    rw [← gapPos_succ] at hinv2
+    rw [ctx_get_succ] at hinv2
+    have htyG : (Γ_out.get (gapPos n j)).ty = a_gap := by
+      have h := hty2
+      rw [← gapPos_succ] at h
+      rw [ctx_get_succ] at h
+      exact h
+    refine ⟨rest, ?_, SubstInvBase.tail hinv2, htyG⟩
+    simp only [subTerm]
+    rw [gapσ_gapOuterPos n i j v z]
+    exact Typing.tBorrowOuter hwfIn hcanIn hbody hdis
+
+/-- `tBorrowLocal` transported into `SubstBaseGoal` (one body binder under a region shift).  As
+    for `tBorrowOuter`, `hnb` rules out `x = gapPos n j`, the `Ctx.addLoan` is pushed through the
+    gap (after a `Ctx.shiftR`, so the body's gap entry is `entryShiftR ⟨a_gap, m_gap, ls_gap⟩` and
+    `a_gap.shiftR = tyShiftRn (i + 1) a₀`), `canBorrow` moves gap-side → typing-input via
+    `hloans` + `hupperMono` (low slots: `hlowEq`), and the residual closes with
+    `SubstInvBase.extend`/`.shiftR`/`.addLoan_unused` (body) then `.tail`/`.popLocal` (exit). -/
+theorem substBase_tBorrowLocal {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ_in : Ctx tv (d + i) (n + 1 + j)} {Γ_mid : Ctx tv (d + i + 1) (n + 1 + j)}
+    {x : Fin (n + 1 + j)} {bk : BorrowKind}
+    {e : Expr tv (d + i + 1) (n + 1 + (j + 1))}
+    {bBody : Ty tv (d + i + 1)} {b : Ty tv (d + i)}
+    {m_ref_out : Modality} {ls_ref_out : List (Loan (d + i + 1))}
+    (hcan : canBorrow bk (Γ_in.get x).mod (Γ_in.get x).loans = true)
+    (hdis : m_ref_out.discharged = true)
+    (hls : ls_ref_out.filterMap Loan.strengthen = [])
+    (hstr : bBody.strengthen = some b)
+    (ih : SubstBaseGoal Δ (i + 1) (j + 1) v a₀ a_gap.shiftR
+      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, bk.toRefMod, []⟩
+        (Ctx.addLoan Γ_in.shiftR x ⟨.local 0, bk⟩))
+      (Ctx.extend ⟨.ref (.local 0) bk.toRefMod (Γ_in.get x).ty.shiftR, m_ref_out, ls_ref_out⟩ Γ_mid)
+      e bBody) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ_in (Ctx.popLocal Γ_mid) (.borrowLocal bk x e) b := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  simp only [noAbsurdTerm] at hna
+  have hnb' : notBorrowedTerm (gapPos n j) (.borrowLocal bk x e) = true := hnb
+  simp only [notBorrowedTerm, Bool.and_eq_true] at hnb'
+  have hxne : x ≠ gapPos n j := by
+    intro hc
+    have h1 := hnb'.1
+    rw [hc] at h1
+    simp [gapPos] at h1
+  have hnb2 : notBorrowedTerm (gapPos n (j + 1)) e = true := by
+    rw [← gapPos_succ]; exact hnb'.2
+  have hagap' : a_gap.shiftR = tyShiftRn (i + 1) a₀ := by rw [hagap]; rfl
+  rcases fin_gap_split x hxne with ⟨k, hk⟩ | ⟨z, hz⟩
+  · -- low slot: `x = gapLowPos n j k`, below the gap.
+    subst hk
+    have hcanIn : canBorrow bk (Γ_in_base.get (lowPos n j k)).mod
+        (Γ_in_base.get (lowPos n j k)).loans = true := by
+      rw [hinv.hlowEq k, ← ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hΓ]
+      exact hcan
+    have hΓbody :
+        Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in.shiftR (gapLowPos n j k) ⟨.local 0, bk⟩)
+        = ctxInsGap n (j + 1)
+          (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (lowPos n j k) ⟨.local 0, bk⟩))
+          (entryShiftR ⟨a_gap, m_gap, ls_gap⟩) := by
+      rw [hΓ, ← ctxInsGap_shiftR n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩,
+        ← ctxInsGap_addLoan_low n j (Ctx.shiftR Γ_mid_base)
+          (entryShiftR ⟨a_gap, m_gap, ls_gap⟩) k ⟨.local 0, bk⟩]
+      exact (ctxInsGap_succ
+        (⟨.ref (.local 0) bk.toRefMod
+            ((ctxInsGap n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩).get (gapLowPos n j k)).ty.shiftR,
+          bk.toRefMod, []⟩ : CtxEntry tv (d + i + 1))
+        (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (lowPos n j k) ⟨.local 0, bk⟩)
+        (entryShiftR ⟨a_gap, m_gap, ls_gap⟩)).symm
+    have hE :
+        (⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+          : CtxEntry tv (d + i + 1)) =
+        ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty.shiftR, bk.toRefMod, []⟩ := by
+      rw [hΓ, ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hinv.hlowEq k]
+    have hinvBody : SubstInvBase Δ v a₀ m_gap Γ₀_in Γ₀_mid (i := i + 1) (j := j + 1)
+        (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_in_base) (lowPos n j k) ⟨.local 0, bk⟩))
+        (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (lowPos n j k) ⟨.local 0, bk⟩)) := by
+      rw [hE]
+      refine SubstInvBase.extend
+        (SubstInvBase.addLoan_unused (SubstInvBase.shiftR hinv) (lowPos n j k)
+          ⟨.local 0, bk⟩ ?hxbL)
+        ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+      intro z' hz' hne
+      have hv := congrArg Fin.val hne
+      simp only [outerPos, lowPos, Fin.val_mk] at hv
+      have hkj : k.val < j := k.isLt
+      omega
+    have hsafe1 : SubstSafe (i + 1) (j + 1) v
+        (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_in_base) (lowPos n j k) ⟨.local 0, bk⟩)) e := by
+      intro z hz
+      have hne : lowPos n j k ≠ (⟨j + z.val, by omega⟩ : Fin (n + j)) := by
+        intro hc
+        have hv := congrArg Fin.val hc
+        simp only [Fin.val_mk, lowPos] at hv
+        have hkj : k.val < j := k.isLt
+        omega
+      have hpos : (⟨(j + 1) + z.val, by omega⟩ : Fin (n + (j + 1)))
+          = (⟨j + z.val, by omega⟩ : Fin (n + j)).succ :=
+        Fin.ext (by simp only [Fin.val_succ]; omega)
+      have hpe : (⟨(j + 1) + 1 + z.val, by omega⟩ : Fin (n + 1 + (j + 1)))
+          = (⟨j + 1 + z.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+        Fin.ext (by simp only [Fin.val_succ]; omega)
+      have hn := (hsafe z hz).2.2
+      simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+      refine ⟨?_, ?_, ?_⟩
+      · rw [hpos, ctx_get_succ, ctx_addLoan_get_ne (n + j) (Ctx.shiftR Γ_in_base) hne ⟨.local 0, bk⟩,
+          ctx_shiftR_get]
+        simp only [entryShiftR]
+        rw [wfAt_topReg_shiftR']
+        exact (hsafe z hz).1
+      · rw [hpos, ctx_get_succ, ctx_addLoan_get_ne (n + j) (Ctx.shiftR Γ_in_base) hne ⟨.local 0, bk⟩,
+          ctx_shiftR_get]
+        simp only [entryShiftR]
+        rw [(hsafe z hz).2.1]
+        rfl
+      · rw [hpe]
+        exact hn.2
+    obtain ⟨Γ_outbody, hbody, hinv2, hty2⟩ := ih Γ₀_in Γ₀_mid
+      (Ctx.extend
+          ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (lowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+          (Ctx.addLoan (Ctx.shiftR Γ_in_base) (lowPos n j k) ⟨.local 0, bk⟩))
+      (Ctx.extend
+          ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapLowPos n j k)).ty.shiftR, bk.toRefMod, []⟩
+          (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (lowPos n j k) ⟨.local 0, bk⟩))
+      m_gap (ls_gap.map Loan.shiftR) hagap' hna hnb2 hΓbody hinvBody hsafe1
+    obtain ⟨H, rest, rfl⟩ := ctx_extend_inv (m := n + j) Γ_outbody
+    have hH : H = ⟨.ref (.local 0) bk.toRefMod
+        (Γ_in.get (gapLowPos n j k)).ty.shiftR, m_ref_out, ls_ref_out⟩ := by
+      have h0 := hinv2.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+      rw [ctxDelGap_succ] at h0
+      have hp : lowPos n (j + 1) (⟨0, by omega⟩ : Fin (j + 1))
+          = (0 : Fin (n + (j + 1))) := Fin.ext (by simp [lowPos])
+      rw [hp] at h0
+      rw [ctx_get_zero, ctx_get_zero] at h0
+      exact h0
+    have hH2 : H = ⟨.ref (.local 0) bk.toRefMod
+        (Γ_in_base.get (lowPos n j k)).ty.shiftR, m_ref_out, ls_ref_out⟩ := by
+      rw [hH, hΓ, ctxInsGap_get_low n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ k, ← hinv.hlowEq k]
+    rw [hH2] at hbody hinv2
+    rw [ctxDelGap_succ] at hinv2
+    rw [← gapPos_succ] at hinv2
+    rw [ctx_get_succ] at hinv2
+    have hinv3 : SubstInvBase Δ v a₀ ((Ctx.popLocal Γ_mid).get (gapPos n j)).mod Γ₀_in Γ₀_mid
+        (Ctx.popLocal rest) (ctxDelGap n j (Ctx.popLocal Γ_mid)) := by
+      simp only [ctx_popLocal_get, entryPop]
+      rw [ctxDelGap_popLocal]
+      exact SubstInvBase.popLocal (SubstInvBase.tail hinv2)
+    have htyG : ((Ctx.popLocal Γ_mid).get (gapPos n j)).ty = a_gap := by
+      simp only [ctx_popLocal_get, entryPop]
+      have h := hty2
+      rw [← gapPos_succ] at h
+      rw [ctx_get_succ] at h
+      rw [h]
+      rw [ty_strengthen_shiftR]
+      rfl
+    refine ⟨Ctx.popLocal rest, ?_, hinv3, htyG⟩
+    simp only [subTerm]
+    rw [gapσ_gapLowPos n i j v k]
+    rw [liftSubTermR_gapσ]
+    exact Typing.tBorrowLocal hcanIn hbody hdis hls hstr
+  · -- outer slot: `x = gapOuterPos n j z`, above the gap.
+    subst hz
+    have hcanM : canBorrow bk (Γ_mid_base.get (outerPos n j z)).mod
+        (Γ_mid_base.get (outerPos n j z)).loans = true := by
+      rw [← ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z, ← hΓ]
+      exact hcan
+    have hcanIn : canBorrow bk (Γ_in_base.get (outerPos n j z)).mod
+        (Γ_in_base.get (outerPos n j z)).loans = true :=
+      canBorrow_of_upper (l := (Γ_mid_base.get (outerPos n j z)).loans)
+        (l₁ := (Γ_in_base.get (outerPos n j z)).loans)
+        (m := (Γ_mid_base.get (outerPos n j z)).mod)
+        (m₁ := (Γ_in_base.get (outerPos n j z)).mod)
+        (hinv.hloans (outerPos n j z)).symm (hinv.hupperMono (outerPos n j z)) hcanM
+    have hzne : ∀ z' : Fin n, hasFreeVar z' v = true → z' ≠ z := by
+      intro z' hz' hzeq
+      have hn := (hsafe z' hz').2.2
+      simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+      subst hzeq
+      simp only [gapOuterPos, Fin.val_mk] at hn
+      simp at hn
+    have hΓbody :
+        Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan Γ_in.shiftR (gapOuterPos n j z) ⟨.local 0, bk⟩)
+        = ctxInsGap n (j + 1)
+          (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (outerPos n j z) ⟨.local 0, bk⟩))
+          (entryShiftR ⟨a_gap, m_gap, ls_gap⟩) := by
+      rw [hΓ, ← ctxInsGap_shiftR n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩,
+        ← ctxInsGap_addLoan_outer n j (Ctx.shiftR Γ_mid_base)
+          (entryShiftR ⟨a_gap, m_gap, ls_gap⟩) z ⟨.local 0, bk⟩]
+      exact (ctxInsGap_succ
+        (⟨.ref (.local 0) bk.toRefMod
+            ((ctxInsGap n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩).get (gapOuterPos n j z)).ty.shiftR,
+          bk.toRefMod, []⟩ : CtxEntry tv (d + i + 1))
+        (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (outerPos n j z) ⟨.local 0, bk⟩)
+        (entryShiftR ⟨a_gap, m_gap, ls_gap⟩)).symm
+    have hE :
+        (⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+          : CtxEntry tv (d + i + 1)) =
+        ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty.shiftR, bk.toRefMod, []⟩ := by
+      rw [hΓ, ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z,
+        ← hinv.hty (outerPos n j z)]
+    have hinvBody : SubstInvBase Δ v a₀ m_gap Γ₀_in Γ₀_mid (i := i + 1) (j := j + 1)
+        (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_in_base) (outerPos n j z) ⟨.local 0, bk⟩))
+        (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (outerPos n j z) ⟨.local 0, bk⟩)) := by
+      rw [hE]
+      refine SubstInvBase.extend
+        (SubstInvBase.addLoan_unused (SubstInvBase.shiftR hinv) (outerPos n j z)
+          ⟨.local 0, bk⟩ ?hxLO)
+        ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+      intro z' hz' hne
+      apply hzne z' hz'
+      apply Fin.ext
+      have hv := congrArg Fin.val hne
+      simp only [outerPos, Fin.val_mk] at hv
+      omega
+    have hsafe1 : SubstSafe (i + 1) (j + 1) v
+        (Ctx.extend
+            ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+            (Ctx.addLoan (Ctx.shiftR Γ_in_base) (outerPos n j z) ⟨.local 0, bk⟩)) e := by
+      intro z' hz'
+      have hne : outerPos n j z ≠ (⟨j + z'.val, by omega⟩ : Fin (n + j)) := by
+        intro hc
+        apply hzne z' hz'
+        apply Fin.ext
+        have hv := congrArg Fin.val hc
+        simp only [outerPos, Fin.val_mk] at hv
+        omega
+      have hpos : (⟨(j + 1) + z'.val, by omega⟩ : Fin (n + (j + 1)))
+          = (⟨j + z'.val, by omega⟩ : Fin (n + j)).succ :=
+        Fin.ext (by simp only [Fin.val_succ]; omega)
+      have hpe : (⟨(j + 1) + 1 + z'.val, by omega⟩ : Fin (n + 1 + (j + 1)))
+          = (⟨j + 1 + z'.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+        Fin.ext (by simp only [Fin.val_succ]; omega)
+      have hn := (hsafe z' hz').2.2
+      simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+      refine ⟨?_, ?_, ?_⟩
+      · rw [hpos, ctx_get_succ, ctx_addLoan_get_ne (n + j) (Ctx.shiftR Γ_in_base) hne ⟨.local 0, bk⟩,
+          ctx_shiftR_get]
+        simp only [entryShiftR]
+        rw [wfAt_topReg_shiftR']
+        exact (hsafe z' hz').1
+      · rw [hpos, ctx_get_succ, ctx_addLoan_get_ne (n + j) (Ctx.shiftR Γ_in_base) hne ⟨.local 0, bk⟩,
+          ctx_shiftR_get]
+        simp only [entryShiftR]
+        rw [(hsafe z' hz').2.1]
+        rfl
+      · rw [hpe]
+        exact hn.2
+    obtain ⟨Γ_outbody, hbody, hinv2, hty2⟩ := ih Γ₀_in Γ₀_mid
+      (Ctx.extend
+          ⟨.ref (.local 0) bk.toRefMod (Γ_in_base.get (outerPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+          (Ctx.addLoan (Ctx.shiftR Γ_in_base) (outerPos n j z) ⟨.local 0, bk⟩))
+      (Ctx.extend
+          ⟨.ref (.local 0) bk.toRefMod (Γ_in.get (gapOuterPos n j z)).ty.shiftR, bk.toRefMod, []⟩
+          (Ctx.addLoan (Ctx.shiftR Γ_mid_base) (outerPos n j z) ⟨.local 0, bk⟩))
+      m_gap (ls_gap.map Loan.shiftR) hagap' hna hnb2 hΓbody hinvBody hsafe1
+    obtain ⟨H, rest, rfl⟩ := ctx_extend_inv (m := n + j) Γ_outbody
+    have hH : H = ⟨.ref (.local 0) bk.toRefMod
+        (Γ_in.get (gapOuterPos n j z)).ty.shiftR, m_ref_out, ls_ref_out⟩ := by
+      have h0 := hinv2.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+      rw [ctxDelGap_succ] at h0
+      have hp : lowPos n (j + 1) (⟨0, by omega⟩ : Fin (j + 1))
+          = (0 : Fin (n + (j + 1))) := Fin.ext (by simp [lowPos])
+      rw [hp] at h0
+      rw [ctx_get_zero, ctx_get_zero] at h0
+      exact h0
+    have hH2 : H = ⟨.ref (.local 0) bk.toRefMod
+        (Γ_in_base.get (outerPos n j z)).ty.shiftR, m_ref_out, ls_ref_out⟩ := by
+      rw [hH, hΓ, ctxInsGap_get_outer n j Γ_mid_base ⟨a_gap, m_gap, ls_gap⟩ z,
+        ← hinv.hty (outerPos n j z)]
+    rw [hH2] at hbody hinv2
+    rw [ctxDelGap_succ] at hinv2
+    rw [← gapPos_succ] at hinv2
+    rw [ctx_get_succ] at hinv2
+    have hinv3 : SubstInvBase Δ v a₀ ((Ctx.popLocal Γ_mid).get (gapPos n j)).mod Γ₀_in Γ₀_mid
+        (Ctx.popLocal rest) (ctxDelGap n j (Ctx.popLocal Γ_mid)) := by
+      simp only [ctx_popLocal_get, entryPop]
+      rw [ctxDelGap_popLocal]
+      exact SubstInvBase.popLocal (SubstInvBase.tail hinv2)
+    have htyG : ((Ctx.popLocal Γ_mid).get (gapPos n j)).ty = a_gap := by
+      simp only [ctx_popLocal_get, entryPop]
+      have h := hty2
+      rw [← gapPos_succ] at h
+      rw [ctx_get_succ] at h
+      rw [h]
+      rw [ty_strengthen_shiftR]
+      rfl
+    refine ⟨Ctx.popLocal rest, ?_, hinv3, htyG⟩
+    simp only [subTerm]
+    rw [gapσ_gapOuterPos n i j v z]
+    rw [liftSubTermR_gapσ]
+    exact Typing.tBorrowLocal hcanIn hbody hdis hls hstr
+
+/-! ## Section 4f — Remaining `SubstBaseGoal` rules, `typing_subst_base`, and `typing_subst_noAbsurd` -/
+
+/-- Case split on `Fin (n + j)` into the `j` low slots (`< j`) and `n` outer slots (`≥ j`). -/
+def finSplit {α : Type _} (n j : Nat) (fLow : Fin j → α) (fOuter : Fin n → α)
+    (w : Fin (n + j)) : α :=
+  if h : w.val < j then fLow ⟨w.val, h⟩ else fOuter ⟨w.val - j, by omega⟩
+
+theorem finSplit_lowPos {α : Type _} (n j : Nat) (fLow : Fin j → α) (fOuter : Fin n → α)
+    (k : Fin j) :
+    finSplit n j fLow fOuter (lowPos n j k) = fLow k := by
+  have hlt : (lowPos n j k).val < j := k.isLt
+  simp only [finSplit, hlt, ↓reduceDIte]
+  rfl
+
+theorem finSplit_outerPos {α : Type _} (n j : Nat) (fLow : Fin j → α) (fOuter : Fin n → α)
+    (z : Fin n) :
+    finSplit n j fLow fOuter (outerPos n j z) = fOuter z := by
+  have hnlt : ¬ ((outerPos n j z).val < j) := by
+    simp only [outerPos]
+    omega
+  simp only [finSplit, hnlt, ↓reduceDIte]
+  exact congrArg fOuter (Fin.ext (by simp only [outerPos]; omega))
+
+/-- Exhaustive split of `Fin (n + j)` into `lowPos` vs `outerPos`. -/
+theorem fin_base_split {n j : Nat} (w : Fin (n + j)) :
+    (∃ k : Fin j, w = lowPos n j k) ∨ (∃ z : Fin n, w = outerPos n j z) := by
+  by_cases h : w.val < j
+  · exact Or.inl ⟨⟨w.val, h⟩, Fin.ext rfl⟩
+  · exact Or.inr ⟨⟨w.val - j, by omega⟩, Fin.ext (by simp [outerPos]; omega)⟩
+
+/-- Writing a low slot's modality commutes with gap deletion. -/
+theorem ctxDelGap_setMod_low {tv d : Nat} (n : Nat) :
+    ∀ (j : Nat) (Γ : Ctx tv d (n + 1 + j)) (k : Fin j) (md : Modality),
+      ctxDelGap n j (Ctx.setMod Γ (gapLowPos n j k) md)
+        = Ctx.setMod (ctxDelGap n j Γ) (lowPos n j k) md
+  | 0, _, k, _ => Fin.elim0 k
+  | j + 1, .extend e Γ, k, md => by
+      cases k using Fin.cases with
+      | zero => rfl
+      | succ k' =>
+          have h1 : ctxDelGap n (j + 1) (Ctx.setMod (Ctx.extend e Γ) (gapLowPos n (j + 1) k'.succ) md)
+              = Ctx.extend e (ctxDelGap n j (Ctx.setMod Γ (gapLowPos n j k') md)) := by
+            rw [gapLowPos_succ, ctx_setMod_extend_succ, ctxDelGap_succ]
+          rw [h1, ctxDelGap_setMod_low n j Γ k' md, lowPos_succ, ctxDelGap_succ,
+            ctx_setMod_extend_succ]
+
+/-- `i`-fold lexical region shift on a context entry. -/
+def entryShiftRn {tv d : Nat} : (i : Nat) → CtxEntry tv d → CtxEntry tv (d + i)
+  | 0, e => e
+  | i + 1, e => entryShiftR (entryShiftRn i e)
+
+/-- `i`-fold lexical region shift on a context. -/
+def ctxShiftRn {tv d n : Nat} : (i : Nat) → Ctx tv d n → Ctx tv (d + i) n
+  | 0, Γ => Γ
+  | i + 1, Γ => Ctx.shiftR (ctxShiftRn i Γ)
+
+theorem ctxShiftRn_get {tv d n : Nat} :
+    ∀ (i : Nat) (Γ : Ctx tv d n) (z : Fin n),
+      (ctxShiftRn i Γ).get z = entryShiftRn i (Γ.get z)
+  | 0, _, _ => rfl
+  | i + 1, Γ, z => by
+      simp only [ctxShiftRn, entryShiftRn, ctx_shiftR_get]
+      rw [ctxShiftRn_get i Γ z]
+
+theorem entryShiftRn_mod {tv d : Nat} :
+    ∀ (i : Nat) (e : CtxEntry tv d), (entryShiftRn i e).mod = e.mod
+  | 0, _ => rfl
+  | i + 1, e => entryShiftRn_mod i e
+
+theorem entryShiftRn_ty {tv d : Nat} :
+    ∀ (i : Nat) (e : CtxEntry tv d), (entryShiftRn i e).ty = tyShiftRn i e.ty
+  | 0, _ => rfl
+  | i + 1, e => by
+      simp only [entryShiftRn, entryShiftR, tyShiftRn]
+      exact congrArg Ty.shiftR (entryShiftRn_ty i e)
+
+theorem entryShiftRn_loans_nil {tv d : Nat} :
+    ∀ (i : Nat) (e : CtxEntry tv d), e.loans = [] → (entryShiftRn i e).loans = []
+  | 0, _, h => h
+  | i + 1, e, h => by
+      simp only [entryShiftRn, entryShiftR, entryShiftRn_loans_nil i e h]
+      rfl
+
+/-- `i`-fold lexical region shift preserves `Val` `Typing`. -/
+theorem typing_shiftRn {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    {Γ_in Γ_out : Ctx tv d n} {v : Val tv d n} {a : Ty tv d} :
+    ∀ (i : Nat), Typing Δ Γ_in v a Γ_out →
+      Typing Δ (ctxShiftRn i Γ_in) (shiftRn i v) (tyShiftRn i a) (ctxShiftRn i Γ_out)
+  | 0, ht => ht
+  | i + 1, ht => typing_shiftReg (typing_shiftRn i ht)
+
+/-- Free occurrences after `renTerm ρ` pull back to `ρ x`. -/
+theorem hasFreeVar_renTerm_ex {s : TermSort} {tv d n m : Nat} (ρ : Fin n → Fin m) :
+    ∀ (t : Term s tv d n) (w : Fin m),
+      hasFreeVar w (renTerm ρ t) = true → ∃ x : Fin n, ρ x = w ∧ hasFreeVar x t = true
+  | .var y, w, h => by
+      simp only [renTerm, hasFreeVar] at h ⊢
+      exact ⟨y, Fin.ext (Nat.beq_eq.mp h), Nat.beq_eq.mpr rfl⟩
+  | .unit, _, h | .loc _ _, _, h | .algPass _ _ _ _, _, h | .algAct _ _ _ _ _, _, h => by
+      simp [renTerm, hasFreeVar] at h
+  | .lam _ _ _ e, w, h => by
+      simp only [renTerm, hasFreeVar] at h ⊢
+      obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex (liftRen ρ) e w.succ h
+      cases x using Fin.cases with
+      | zero => exact absurd hx (Fin.succ_ne_zero w).symm
+      | succ k => exact ⟨k, Fin.succ_inj.mp hx, hfx⟩
+  | .pair v1 v2, w, h | .app v1 v2, w, h | .replace v1 v2, w, h | .resume v1 _ v2, w, h => by
+      simp only [renTerm, hasFreeVar, Bool.or_eq_true] at h ⊢
+      rcases h with h1 | h2
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex ρ v1 w h1
+        exact ⟨x, hx, Or.inl hfx⟩
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex ρ v2 w h2
+        exact ⟨x, hx, Or.inr hfx⟩
+  | .inl v _, w, h | .inr _ v, w, h | .roll _ v, w, h | .val v, w, h | .fix v, w, h
+  | .absurd _ v, w, h | .refNew _ v, w, h | .get v, w, h | .reborrow _ _ v, w, h
+  | .reborrowNested _ _ v, w, h | .toDyn _ v, w, h | .projRef _ v, w, h => by
+      simp only [renTerm, hasFreeVar] at h ⊢
+      exact hasFreeVar_renTerm_ex ρ v w h
+  | .letIn e1 e2, w, h | .unroll e1 e2, w, h
+  | .withAlgPass _ e1 e2, w, h | .withAlgAct _ e1 e2, w, h => by
+      simp only [renTerm, hasFreeVar, Bool.or_eq_true] at h ⊢
+      rcases h with h1 | h2
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex ρ e1 w h1
+        exact ⟨x, hx, Or.inl hfx⟩
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex (liftRen ρ) e2 w.succ h2
+        cases x using Fin.cases with
+        | zero => exact absurd hx (Fin.succ_ne_zero w).symm
+        | succ k => exact ⟨k, Fin.succ_inj.mp hx, Or.inr hfx⟩
+  | .split v e, w, h | .splitRef v e, w, h => by
+      simp only [renTerm, hasFreeVar, Bool.or_eq_true] at h ⊢
+      rcases h with h1 | h2
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex ρ v w h1
+        exact ⟨x, hx, Or.inl hfx⟩
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex (liftRen (liftRen ρ)) e w.succ.succ h2
+        cases x using Fin.cases with
+        | zero => exact absurd hx (Fin.succ_ne_zero w.succ).symm
+        | succ y =>
+            cases y using Fin.cases with
+            | zero =>
+                change (0 : Fin _).succ = w.succ.succ at hx
+                exact absurd (Fin.succ_inj.mp hx) (Fin.succ_ne_zero w).symm
+            | succ k => exact ⟨k, Fin.succ_inj.mp (Fin.succ_inj.mp hx), Or.inr hfx⟩
+  | .case v e1 e2, w, h | .caseRef v e1 e2, w, h => by
+      simp only [renTerm, hasFreeVar, Bool.or_eq_true] at h ⊢
+      rcases h with (h1 | h2) | h3
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex ρ v w h1
+        exact ⟨x, hx, Or.inl (Or.inl hfx)⟩
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex (liftRen ρ) e1 w.succ h2
+        cases x using Fin.cases with
+        | zero => exact absurd hx (Fin.succ_ne_zero w).symm
+        | succ k => exact ⟨k, Fin.succ_inj.mp hx, Or.inl (Or.inr hfx)⟩
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex (liftRen ρ) e2 w.succ h3
+        cases x using Fin.cases with
+        | zero => exact absurd hx (Fin.succ_ne_zero w).symm
+        | succ k => exact ⟨k, Fin.succ_inj.mp hx, Or.inr hfx⟩
+  | .borrowLocal _ y e, w, h | .borrowOuter _ _ y e, w, h => by
+      simp only [renTerm, hasFreeVar, Bool.or_eq_true] at h ⊢
+      rcases h with h1 | h2
+      · exact ⟨y, Fin.ext (Nat.beq_eq.mp h1), Or.inl (Nat.beq_eq.mpr rfl)⟩
+      · obtain ⟨x, hx, hfx⟩ := hasFreeVar_renTerm_ex (liftRen ρ) e w.succ h2
+        cases x using Fin.cases with
+        | zero => exact absurd hx (Fin.succ_ne_zero w).symm
+        | succ k => exact ⟨k, Fin.succ_inj.mp hx, Or.inr hfx⟩
+
+theorem hasFreeVar_shiftVn_low {tv d n : Nat} :
+    ∀ (j : Nat) (v : Val tv d n) (k : Fin j),
+      hasFreeVar (lowPos n j k) (shiftVn j v) = false
+  | 0, _, k => Fin.elim0 k
+  | j + 1, v, k => by
+      cases k using Fin.cases with
+      | zero =>
+          have h0 : lowPos n (j + 1) 0 = (0 : Fin (n + (j + 1))) := Fin.ext rfl
+          rw [h0]
+          exact hasFreeVar_shiftVTerm_zero (shiftVn j v)
+      | succ k' =>
+          rw [lowPos_succ, shiftVn, hasFreeVar_shiftVTerm_succ]
+          exact hasFreeVar_shiftVn_low j v k'
+
+theorem hasFreeVar_shiftVn_outer {tv d n : Nat} :
+    ∀ (j : Nat) (v : Val tv d n) (z : Fin n),
+      hasFreeVar z v = false → hasFreeVar (outerPos n j z) (shiftVn j v) = false
+  | 0, v, z, hz => by rw [outerPos_zero]; exact hz
+  | j + 1, v, z, hz => by
+      rw [outerPos_succ, shiftVn, hasFreeVar_shiftVTerm_succ]
+      exact hasFreeVar_shiftVn_outer j v z hz
+
+theorem hasFreeVar_shiftRn {tv d n : Nat} :
+    ∀ (i : Nat) (v : Val tv d n) (z : Fin n),
+      hasFreeVar z (shiftRn i v) = hasFreeVar z v
+  | 0, _, _ => rfl
+  | i + 1, v, z => by
+      change hasFreeVar z (shiftRTerm (shiftRn i v)) = hasFreeVar z v
+      rw [shiftRTerm, hasFreeVar_renTermR, hasFreeVar_shiftRn i v z]
+
+/-- `vVar` transported into `SubstBaseGoal`: handles both `x = gapPos n j` (five-step `Val`
+    transport of `hv₀`) and `x ≠ gapPos n j` (`fin_gap_split` + `substModInv_use`). -/
+theorem substBase_vVar {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ : Ctx tv (d + i) (n + 1 + j)} {x : Fin (n + 1 + j)} {m' : Modality}
+    (hl : (Γ.get x).loans = []) (hu : Modality.use (Γ.get x).mod = some m') :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ (Γ.setMod x m') (.var x) (Γ.get x).ty := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  by_cases hxg : x = gapPos n j
+  · subst hxg
+    have hty_gap : (Γ.get (gapPos n j)).ty = a_gap := by
+      rw [hΓ, ctxInsGap_get_self]
+    have hu' : Modality.use m_gap = some m' := by
+      rw [hΓ, ctxInsGap_get_self] at hu
+      exact hu
+    have hne0 : m_gap.upper ≠ .u0 := by
+      intro hc
+      rw [use_eq_none_of_upper_u0 hc] at hu'
+      cases hu'
+    -- 5-step Val transport pipeline on `hinv.hv₀`:
+    have hv1 : Typing Δ (ctxShiftRn i Γ₀_in) (shiftRn i v) a_gap (ctxShiftRn i Γ₀_mid) := by
+      rw [hagap]
+      exact typing_shiftRn i hinv.hv₀
+    let es : Fin j → CtxEntry tv (d + i) := fun k =>
+      ⟨(Γ_in_base.get (lowPos n j k)).ty, Modality.zero, []⟩
+    let Γ2_in := ctxConsN j es (ctxShiftRn i Γ₀_in)
+    let Γ2_mid := ctxConsN j es (ctxShiftRn i Γ₀_mid)
+    have hv2 : Typing Δ Γ2_in (shiftVn j (shiftRn i v)) a_gap Γ2_mid :=
+      typing_val_insLocals j es (fun _ => rfl) hv1
+    let U_lo : Fin (n + j) → Bool := finSplit n j (fun _ => false) (fun z => hasFreeVar z v)
+    let L_in : Fin (n + j) → List (Loan (d + i)) := fun w => (Γ_in_base.get w).loans
+    have hU_lo : ∀ w : Fin (n + j), U_lo w = false →
+        hasFreeVar w (shiftVn j (shiftRn i v)) = false := by
+      intro w hw
+      rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+      · exact hasFreeVar_shiftVn_low j (shiftRn i v) k
+      · simp only [U_lo, finSplit_outerPos] at hw
+        have hnz : hasFreeVar z (shiftRn i v) = false := by
+          rw [hasFreeVar_shiftRn]; exact hw
+        exact hasFreeVar_shiftVn_outer j (shiftRn i v) z hnz
+    let Γ3_in := ctxOverrideLoans U_lo L_in Γ2_in
+    let Γ3_mid := ctxOverrideLoans U_lo L_in Γ2_mid
+    have hv3 : Typing Δ Γ3_in (shiftVn j (shiftRn i v)) a_gap Γ3_mid :=
+      typing_override_loans hv2 U_lo L_in hU_lo
+    let S_l0 : Fin (n + j) → Bool :=
+      finSplit n j (fun _ => false) (fun z => (Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩)
+    let Γ4_in := ctxSetL0Uomega S_l0 Γ3_in
+    let Γ4_mid := ctxSetL0Uomega S_l0 Γ3_mid
+    have hv4 : Typing Δ Γ4_in (shiftVn j (shiftRn i v)) a_gap Γ4_mid :=
+      typing_set_l0_uomega hv3 S_l0
+    let U_un : Fin (n + j) → Bool :=
+      finSplit n j (fun _ => false)
+        (fun z => hasFreeVar z v || !Modality.le (Γ₀_in.get z).mod (Γ₀_mid.get z).mod)
+    have hU_un : ∀ w : Fin (n + j), U_un w = false →
+        hasFreeVar w (shiftVn j (shiftRn i v)) = false := by
+      intro w hw
+      rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+      · exact hasFreeVar_shiftVn_low j (shiftRn i v) k
+      · simp only [U_un, finSplit_outerPos, Bool.or_eq_false_iff] at hw
+        have hnz : hasFreeVar z (shiftRn i v) = false := by
+          rw [hasFreeVar_shiftRn]; exact hw.1
+        exact hasFreeVar_shiftVn_outer j (shiftRn i v) z hnz
+    have hty2_in : ∀ w : Fin (n + j), (Γ2_in.get w).ty = (Γ_in_base.get w).ty := by
+      intro w
+      rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+      · simp only [Γ2_in, ctxConsN_get_low, es]
+      · simp only [Γ2_in, ctxConsN_get_outer, ctxShiftRn_get, entryShiftRn_ty]
+        exact (hinv.hty₀ z).symm
+    have hty4_in : ∀ w : Fin (n + j), (Γ_in_base.get w).ty = (Γ4_in.get w).ty := by
+      intro w
+      have hty3 : (Γ3_in.get w).ty = (Γ2_in.get w).ty := by
+        simp only [Γ3_in, ctxOverrideLoans_get]
+        cases U_lo w <;> rfl
+      have hty4 : (Γ4_in.get w).ty = (Γ3_in.get w).ty := by
+        simp only [Γ4_in, ctxSetL0Uomega_get]
+        cases S_l0 w <;> rfl
+      exact (hty2_in w).symm.trans (hty3.symm.trans hty4.symm)
+    have hv5 := typing_unused_override hv4 U_un Γ_in_base hU_un (fun w _ => hty4_in w)
+    have hLoans3_in : ∀ z : Fin n, (Γ3_in.get (outerPos n j z)).loans =
+        (Γ_in_base.get (outerPos n j z)).loans := by
+      intro z
+      simp only [Γ3_in, ctxOverrideLoans_get, U_lo, finSplit_outerPos, L_in]
+      cases hzf : hasFreeVar z v
+      · rfl
+      · simp only [↓reduceIte, Γ2_in, ctxConsN_get_outer, ctxShiftRn_get]
+        rw [entryShiftRn_loans_nil i _ (hinv.hloansBase₀ z hzf), hinv.hloans₀ z hzf]
+    have hLoans3_mid : ∀ z : Fin n, (Γ3_mid.get (outerPos n j z)).loans =
+        (Γ_in_base.get (outerPos n j z)).loans := by
+      intro z
+      simp only [Γ3_mid, ctxOverrideLoans_get, U_lo, finSplit_outerPos, L_in]
+      cases hzf : hasFreeVar z v
+      · rfl
+      · simp only [↓reduceIte, Γ2_mid, ctxConsN_get_outer, ctxShiftRn_get]
+        have hlo0 : (Γ₀_mid.get z).loans = [] :=
+          (typing_val_loans rfl hinv.hv₀ z).trans (hinv.hloansBase₀ z hzf)
+        rw [entryShiftRn_loans_nil i _ hlo0, hinv.hloans₀ z hzf]
+    have hInEq : ctxOverrideUnused U_un Γ4_in Γ_in_base = Γ_in_base := by
+      apply Ctx.ext
+      intro w
+      rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+      · simp only [ctxOverrideUnused_get, U_un, finSplit_lowPos, Bool.false_eq_true, ↓reduceIte]
+      · simp only [ctxOverrideUnused_get, U_un, finSplit_outerPos]
+        cases hused : hasFreeVar z v || !Modality.le (Γ₀_in.get z).mod (Γ₀_mid.get z).mod
+        · rfl
+        · simp only [↓reduceIte, Γ4_in, ctxSetL0Uomega_get, S_l0, finSplit_outerPos]
+          have hcompat :
+              (if (Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩ then ⟨.l0, .uomega⟩
+               else (Γ₀_in.get z).mod) = (Γ_in_base.get (outerPos n j z)).mod :=
+            substModInv_input_compat hused hne0 (typing_valReach hinv.hv₀ z) (hinv.hmodInv z)
+          have hmod3 : (Γ3_in.get (outerPos n j z)).mod = (Γ₀_in.get z).mod := by
+            simp only [Γ3_in, ctxOverrideLoans_get, Γ2_in, ctxConsN_get_outer, ctxShiftRn_get]
+            cases U_lo (outerPos n j z) <;> simp [entryShiftRn_mod]
+          have hty3 : (Γ3_in.get (outerPos n j z)).ty = (Γ_in_base.get (outerPos n j z)).ty := by
+            have h4 := hty4_in (outerPos n j z)
+            simp only [Γ4_in, ctxSetL0Uomega_get, S_l0, finSplit_outerPos] at h4
+            cases hcond0 : ((Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩) <;>
+              simp [hcond0] at h4 <;> exact h4.symm
+          have hlo3 := hLoans3_in z
+          have hmod4 :
+              (if (Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩ then
+                 ⟨(Γ3_in.get (outerPos n j z)).ty, ⟨.l0, .uomega⟩, (Γ3_in.get (outerPos n j z)).loans⟩
+               else Γ3_in.get (outerPos n j z)) = Γ_in_base.get (outerPos n j z) := by
+            cases hcond : ((Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩)
+            · simp only [hcond, Bool.false_eq_true, ↓reduceIte] at hcompat ⊢
+              cases he3 : Γ3_in.get (outerPos n j z) with | mk t3 m3 l3 =>
+              cases heb : Γ_in_base.get (outerPos n j z) with | mk tb mb lb =>
+              simp only [he3, heb] at hty3 hlo3 hmod3 hcompat
+              rw [hty3, hlo3, hmod3, hcompat]
+            · simp only [hcond, ↓reduceIte] at hcompat ⊢
+              cases he3 : Γ3_in.get (outerPos n j z) with | mk t3 m3 l3 =>
+              cases heb : Γ_in_base.get (outerPos n j z) with | mk tb mb lb =>
+              simp only [he3, heb] at hty3 hlo3 hcompat
+              dsimp only
+              rw [hty3, hlo3, hcompat]
+          exact hmod4
+    rw [hInEq] at hv5
+    let Γ_out_res := ctxOverrideUnused U_un Γ4_mid Γ_in_base
+    have hv5' : Typing Δ Γ_in_base (subTerm (gapσ n i j v) (.var (gapPos n j)))
+        (Γ.get (gapPos n j)).ty Γ_out_res := by
+      simp only [subTerm]
+      rw [hty_gap, gapσ_gapPos n i j v]
+      exact hv5
+    have hmodRes : ∀ z : Fin n, (Γ_out_res.get (outerPos n j z)).mod =
+        (if !hasFreeVar z v && Modality.le (Γ₀_in.get z).mod (Γ₀_mid.get z).mod then
+           (Γ_in_base.get (outerPos n j z)).mod
+         else if (Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩ then
+           ⟨.l0, .uomega⟩
+         else
+           (Γ₀_mid.get z).mod) := by
+      intro z
+      simp only [Γ_out_res, ctxOverrideUnused_get, U_un, finSplit_outerPos]
+      have hmod3 : (Γ3_mid.get (outerPos n j z)).mod = (Γ₀_mid.get z).mod := by
+        simp only [Γ3_mid, ctxOverrideLoans_get, Γ2_mid, ctxConsN_get_outer, ctxShiftRn_get]
+        cases U_lo (outerPos n j z) <;> simp [entryShiftRn_mod]
+      cases hzf : hasFreeVar z v <;> cases hle0 : Modality.le (Γ₀_in.get z).mod (Γ₀_mid.get z).mod
+      · simp only [Bool.not_false, Bool.false_or, ↓reduceIte, Bool.true_and,
+          Γ4_mid, ctxSetL0Uomega_get, S_l0, finSplit_outerPos]
+        cases ((Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩) <;> simp [hmod3]
+      · simp
+      · simp only [Bool.true_or, ↓reduceIte, Bool.not_true, Bool.false_and,
+          Bool.false_eq_true, Γ4_mid, ctxSetL0Uomega_get, S_l0, finSplit_outerPos]
+        cases ((Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩) <;> simp [hmod3]
+      · simp only [Bool.true_or, ↓reduceIte, Bool.not_true, Bool.false_and,
+          Bool.false_eq_true, Γ4_mid, ctxSetL0Uomega_get, S_l0, finSplit_outerPos]
+        cases ((Γ_in_base.get (outerPos n j z)).mod == ⟨.l0, .uomega⟩) <;> simp [hmod3]
+    have hinv_res : SubstInvBase Δ v a₀ ((Γ.setMod (gapPos n j) m').get (gapPos n j)).mod
+        Γ₀_in Γ₀_mid Γ_out_res (ctxDelGap n j (Γ.setMod (gapPos n j) m')) := by
+      rw [ctx_setMod_get_self, hΓ, ctxDelGap_setMod_gap]
+      refine
+        { hv₀ := hinv.hv₀
+        , hty₀ := by
+            intro z
+            rw [typing_out_ty hv5 (outerPos n j z)]
+            exact hinv.hty₀ z
+        , hloans₀ := by
+            intro z hz
+            rw [typing_val_loans rfl hv5 (outerPos n j z)]
+            exact hinv.hloans₀ z hz
+        , hloansBase₀ := hinv.hloansBase₀
+        , hlowEq := by
+            intro k
+            simp only [Γ_out_res, ctxOverrideUnused_get, U_un, finSplit_lowPos,
+              Bool.false_eq_true, ↓reduceIte]
+            exact hinv.hlowEq k
+        , hty := by
+            intro w
+            rw [typing_out_ty hv5 w]
+            exact hinv.hty w
+        , hloans := by
+            intro w
+            rw [typing_val_loans rfl hv5 w]
+            exact hinv.hloans w
+        , hupperMono := by
+            intro w
+            rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+            · have hle := hinv.hlowEq k
+              simp only [Γ_out_res, ctxOverrideUnused_get, U_un, finSplit_lowPos,
+                Bool.false_eq_true, ↓reduceIte]
+              rw [hle]
+              exact upper_le_refl _
+            · have hmi := substModInv_gap_use (hinv.hmodInv z) (typing_valReach hinv.hv₀ z) hu'
+              rw [← hmodRes z] at hmi
+              exact substModInv_upper_mono hmi
+        , hmodInv := by
+            intro z
+            rw [hmodRes z]
+            exact substModInv_gap_use (hinv.hmodInv z) (typing_valReach hinv.hv₀ z) hu' }
+    refine ⟨Γ_out_res, hv5', hinv_res, ?_⟩
+    rw [ctx_setMod_get_self]
+    exact hty_gap
+  · -- Non-gap case `x ≠ gapPos n j`
+    rcases fin_gap_split x hxg with ⟨k, rfl⟩ | ⟨z, rfl⟩
+    · -- Low slot `x = gapLowPos n j k`
+      have hlowG : Γ.get (gapLowPos n j k) = Γ_in_base.get (lowPos n j k) := by
+        rw [hΓ, ctxInsGap_get_low, ← hinv.hlowEq k]
+      have hlIn : (Γ_in_base.get (lowPos n j k)).loans = [] := by
+        rw [← hlowG]; exact hl
+      have huIn : Modality.use (Γ_in_base.get (lowPos n j k)).mod = some m' := by
+        rw [← hlowG]; exact hu
+      have htyEq : (Γ_in_base.get (lowPos n j k)).ty = (Γ.get (gapLowPos n j k)).ty := by
+        rw [hlowG]
+      have hv_low : Typing Δ Γ_in_base (subTerm (gapσ n i j v) (.var (gapLowPos n j k)))
+          (Γ.get (gapLowPos n j k)).ty (Γ_in_base.setMod (lowPos n j k) m') := by
+        simp only [subTerm]
+        rw [gapσ_gapLowPos, ← htyEq]
+        exact Typing.vVar hlIn huIn
+      have hne_outer : ∀ z : Fin n, lowPos n j k ≠ outerPos n j z := by
+        intro z hc
+        have hv := congrArg Fin.val hc
+        simp only [lowPos, outerPos] at hv
+        have hk := k.isLt
+        omega
+      have hinv_low : SubstInvBase Δ v a₀ ((Γ.setMod (gapLowPos n j k) m').get (gapPos n j)).mod
+          Γ₀_in Γ₀_mid (Γ_in_base.setMod (lowPos n j k) m')
+          (ctxDelGap n j (Γ.setMod (gapLowPos n j k) m')) := by
+        rw [ctx_setMod_get_ne _ _ hxg, hΓ, ctxInsGap_get_self, ctxDelGap_setMod_low,
+          ctxDelGap_insGap]
+        refine
+          { hv₀ := hinv.hv₀
+          , hty₀ := by
+              intro z
+              rw [ctx_setMod_get_ne _ _ (hne_outer z)]
+              exact hinv.hty₀ z
+          , hloans₀ := by
+              intro z hz
+              rw [ctx_setMod_get_ne _ _ (hne_outer z)]
+              exact hinv.hloans₀ z hz
+          , hloansBase₀ := hinv.hloansBase₀
+          , hlowEq := by
+              intro k'
+              by_cases hkk' : k = k'
+              · subst hkk'; rw [ctx_setMod_get_self, ctx_setMod_get_self, hinv.hlowEq k]
+              · have hne' : lowPos n j k ≠ lowPos n j k' := by
+                  intro hc; exact hkk' (Fin.ext (by simpa [lowPos] using congrArg Fin.val hc))
+                rw [ctx_setMod_get_ne _ _ hne', ctx_setMod_get_ne _ _ hne', hinv.hlowEq k']
+          , hty := by
+              intro w
+              rw [ctx_setMod_ty, ctx_setMod_ty]
+              exact hinv.hty w
+          , hloans := by
+              intro w
+              rw [ctx_setMod_loans, ctx_setMod_loans]
+              exact hinv.hloans w
+          , hupperMono := by
+              intro w
+              by_cases hkw : lowPos n j k = w
+              · subst hkw; rw [ctx_setMod_get_self, ctx_setMod_get_self]; exact upper_le_refl _
+              · rw [ctx_setMod_get_ne _ _ hkw, ctx_setMod_get_ne _ _ hkw]
+                exact hinv.hupperMono w
+          , hmodInv := by
+              intro z
+              rw [ctx_setMod_get_ne _ _ (hne_outer z), ctx_setMod_get_ne _ _ (hne_outer z)]
+              exact hinv.hmodInv z }
+      refine ⟨Γ_in_base.setMod (lowPos n j k) m', hv_low, hinv_low, ?_⟩
+      rw [ctx_setMod_get_ne _ _ hxg, hΓ, ctxInsGap_get_self]
+    · -- Outer slot `x = gapOuterPos n j z`
+      have hGeq : Γ.get (gapOuterPos n j z) = Γ_mid_base.get (outerPos n j z) := by
+        rw [hΓ, ctxInsGap_get_outer]
+      have hlM : (Γ_mid_base.get (outerPos n j z)).loans = [] := by
+        rw [← hGeq]; exact hl
+      have hlIn : (Γ_in_base.get (outerPos n j z)).loans = [] := by
+        rw [← hinv.hloans (outerPos n j z)]; exact hlM
+      have huM : Modality.use (Γ_mid_base.get (outerPos n j z)).mod = some m' := by
+        rw [← hGeq]; exact hu
+      obtain ⟨m_in', huIn, hmodOut⟩ := substModInv_use (hinv.hmodInv z) huM
+      have htyEq : (Γ_in_base.get (outerPos n j z)).ty = (Γ.get (gapOuterPos n j z)).ty := by
+        rw [hGeq, hinv.hty (outerPos n j z)]
+      have hv_out : Typing Δ Γ_in_base (subTerm (gapσ n i j v) (.var (gapOuterPos n j z)))
+          (Γ.get (gapOuterPos n j z)).ty (Γ_in_base.setMod (outerPos n j z) m_in') := by
+        simp only [subTerm]
+        rw [gapσ_gapOuterPos, ← htyEq]
+        exact Typing.vVar hlIn huIn
+      have hne_low : ∀ k : Fin j, outerPos n j z ≠ lowPos n j k := by
+        intro k hc
+        have hv := congrArg Fin.val hc
+        simp only [outerPos, lowPos] at hv
+        have hk := k.isLt
+        omega
+      have hinv_out : SubstInvBase Δ v a₀ ((Γ.setMod (gapOuterPos n j z) m').get (gapPos n j)).mod
+          Γ₀_in Γ₀_mid (Γ_in_base.setMod (outerPos n j z) m_in')
+          (ctxDelGap n j (Γ.setMod (gapOuterPos n j z) m')) := by
+        rw [ctx_setMod_get_ne _ _ hxg, hΓ, ctxInsGap_get_self, ctxDelGap_setMod_outer,
+          ctxDelGap_insGap]
+        refine
+          { hv₀ := hinv.hv₀
+          , hty₀ := by
+              intro z'
+              rw [ctx_setMod_ty]
+              exact hinv.hty₀ z'
+          , hloans₀ := by
+              intro z' hz'
+              rw [ctx_setMod_loans]
+              exact hinv.hloans₀ z' hz'
+          , hloansBase₀ := hinv.hloansBase₀
+          , hlowEq := by
+              intro k
+              rw [ctx_setMod_get_ne _ _ (hne_low k), ctx_setMod_get_ne _ _ (hne_low k),
+                hinv.hlowEq k]
+          , hty := by
+              intro w
+              rw [ctx_setMod_ty, ctx_setMod_ty]
+              exact hinv.hty w
+          , hloans := by
+              intro w
+              rw [ctx_setMod_loans, ctx_setMod_loans]
+              exact hinv.hloans w
+          , hupperMono := by
+              intro w
+              by_cases hzw : outerPos n j z = w
+              · subst hzw
+                rw [ctx_setMod_get_self, ctx_setMod_get_self]
+                exact substModInv_upper_mono hmodOut
+              · rw [ctx_setMod_get_ne _ _ hzw, ctx_setMod_get_ne _ _ hzw]
+                exact hinv.hupperMono w
+          , hmodInv := by
+              intro z'
+              by_cases hzz' : z = z'
+              · subst hzz'
+                rw [ctx_setMod_get_self, ctx_setMod_get_self]
+                exact hmodOut
+              · have hne' : outerPos n j z ≠ outerPos n j z' := by
+                  intro hc
+                  have hv := congrArg Fin.val hc
+                  simp only [outerPos] at hv
+                  exact hzz' (Fin.ext (by omega))
+                rw [ctx_setMod_get_ne _ _ hne', ctx_setMod_get_ne _ _ hne']
+                exact hinv.hmodInv z' }
+      refine ⟨Γ_in_base.setMod (outerPos n j z) m_in', hv_out, hinv_out, ?_⟩
+      rw [ctx_setMod_get_ne _ _ hxg, hΓ, ctxInsGap_get_self]
+
+/-- `tSub` transported into `SubstBaseGoal`: low slots follow `Γ_out` via one `Typing.tSub`,
+    outer slots keep their input modalities via `substModInv_tSub`. -/
+theorem substBase_tSub {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ_in Γ_mid Γ_out : Ctx tv (d + i) (n + 1 + j)}
+    {t : Term s tv (d + i) (n + 1 + j)} {a : Ty tv (d + i)}
+    (ih : SubstBaseGoal Δ i j v a₀ a_gap Γ_in Γ_mid t a)
+    (hle : CtxLe Γ_mid Γ_out) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ_in Γ_out t a := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  obtain ⟨Γ_in_out, ht', hinv', hty_gap⟩ := ih Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap
+    hagap hna hnb hΓ hinv hsafe
+  let Γ_in_final : Ctx tv (d + i) (n + j) :=
+    Ctx.ofFn (n + j) (fun w =>
+      finSplit n j (fun k => (ctxDelGap n j Γ_out).get (lowPos n j k))
+        (fun z => Γ_in_out.get (outerPos n j z)) w)
+  have hle_in : CtxLe Γ_in_out Γ_in_final := by
+    intro w
+    dsimp only [Γ_in_final]
+    rw [Ctx.ofFn_get]
+    rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+    · rw [finSplit_lowPos, hinv'.hlowEq k, ctxDelGap_get_low, ctxDelGap_get_low]
+      exact hle (gapLowPos n j k)
+    · rw [finSplit_outerPos]
+      exact ⟨rfl, rfl, mod_le_refl _⟩
+  have hle_out_outer : ∀ z : Fin n,
+      Modality.le ((ctxDelGap n j Γ_mid).get (outerPos n j z)).mod
+        ((ctxDelGap n j Γ_out).get (outerPos n j z)).mod = true := by
+    intro z
+    rw [ctxDelGap_get_outer, ctxDelGap_get_outer]
+    exact (hle (gapOuterPos n j z)).2.2
+  have hinv_final : SubstInvBase Δ v a₀ (Γ_out.get (gapPos n j)).mod Γ₀_in Γ₀_mid
+      Γ_in_final (ctxDelGap n j Γ_out) := by
+    refine
+      { hv₀ := hinv'.hv₀
+      , hty₀ := by
+          intro z
+          dsimp only [Γ_in_final]
+          rw [Ctx.ofFn_get, finSplit_outerPos]
+          exact hinv'.hty₀ z
+      , hloans₀ := by
+          intro z hz
+          dsimp only [Γ_in_final]
+          rw [Ctx.ofFn_get, finSplit_outerPos]
+          exact hinv'.hloans₀ z hz
+      , hloansBase₀ := hinv'.hloansBase₀
+      , hlowEq := by
+          intro k
+          dsimp only [Γ_in_final]
+          rw [Ctx.ofFn_get, finSplit_lowPos]
+      , hty := by
+          intro w
+          rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+          · dsimp only [Γ_in_final]; rw [Ctx.ofFn_get, finSplit_lowPos]
+          · dsimp only [Γ_in_final]; rw [Ctx.ofFn_get, finSplit_outerPos]
+            rw [ctxDelGap_get_outer, (hle (gapOuterPos n j z)).1, ← ctxDelGap_get_outer]
+            exact hinv'.hty (outerPos n j z)
+      , hloans := by
+          intro w
+          rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+          · dsimp only [Γ_in_final]; rw [Ctx.ofFn_get, finSplit_lowPos]
+          · dsimp only [Γ_in_final]; rw [Ctx.ofFn_get, finSplit_outerPos]
+            rw [ctxDelGap_get_outer, (hle (gapOuterPos n j z)).2.1, ← ctxDelGap_get_outer]
+            exact hinv'.hloans (outerPos n j z)
+      , hupperMono := by
+          intro w
+          rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+          · dsimp only [Γ_in_final]; rw [Ctx.ofFn_get, finSplit_lowPos]
+            exact upper_le_refl _
+          · dsimp only [Γ_in_final]; rw [Ctx.ofFn_get, finSplit_outerPos]
+            exact substModInv_upper_mono
+              (substModInv_tSub (hinv'.hmodInv z) (hle_out_outer z) (hle (gapPos n j)).2.2)
+      , hmodInv := by
+          intro z
+          dsimp only [Γ_in_final]
+          rw [Ctx.ofFn_get, finSplit_outerPos]
+          exact substModInv_tSub (hinv'.hmodInv z) (hle_out_outer z) (hle (gapPos n j)).2.2 }
+  exact ⟨Γ_in_final, Typing.tSub ht' hle_in, hinv_final,
+    (hle (gapPos n j)).1.trans hty_gap⟩
+
+theorem ctxLe_extend {tv d n : Nat} {b1 b2 : CtxEntry tv d} {Γ1 Γ2 : Ctx tv d n}
+    (hb : b2.ty = b1.ty ∧ b2.loans = b1.loans ∧ Modality.le b1.mod b2.mod = true)
+    (hΓ : CtxLe Γ1 Γ2) :
+    CtxLe (Ctx.extend b1 Γ1) (Ctx.extend b2 Γ2) := by
+  intro w
+  cases w using Fin.cases with
+  | zero => exact hb
+  | succ k => exact hΓ k
+
+/-- Shared two-branch join helper for `substBase_tCase` and `substBase_tCaseRef`. -/
+theorem substMergeBranches {tv : Nat} {Δ : TyEnv tv} {d n i j : Nat}
+    {v : Val tv d n} {a₀ : Ty tv d} {Γ₀_in Γ₀_mid : Ctx tv d n}
+    {Γ_out1 Γ_out2 : Ctx tv (d + i) (n + j)} {Γ_out : Ctx tv (d + i) (n + 1 + j)}
+    (hinv1 : SubstInvBase Δ v a₀ (Γ_out.get (gapPos n j)).mod Γ₀_in Γ₀_mid
+      Γ_out1 (ctxDelGap n j Γ_out))
+    (hinv2 : SubstInvBase Δ v a₀ (Γ_out.get (gapPos n j)).mod Γ₀_in Γ₀_mid
+      Γ_out2 (ctxDelGap n j Γ_out)) :
+    ∃ Γ_join : Ctx tv (d + i) (n + j),
+      CtxLe Γ_out1 Γ_join ∧ CtxLe Γ_out2 Γ_join ∧
+      SubstInvBase Δ v a₀ (Γ_out.get (gapPos n j)).mod Γ₀_in Γ₀_mid
+        Γ_join (ctxDelGap n j Γ_out) := by
+  let Γ_join : Ctx tv (d + i) (n + j) :=
+    Ctx.ofFn (n + j) (fun w =>
+      finSplit n j
+        (fun k => (ctxDelGap n j Γ_out).get (lowPos n j k))
+        (fun z =>
+          let e1 := Γ_out1.get (outerPos n j z)
+          let e2 := Γ_out2.get (outerPos n j z)
+          ⟨e1.ty, substJoinWit e1.mod e2.mod ((ctxDelGap n j Γ_out).get (outerPos n j z)).mod,
+            e1.loans⟩)
+        w)
+  have hle1 : CtxLe Γ_out1 Γ_join := by
+    intro w
+    dsimp only [Γ_join]
+    rw [Ctx.ofFn_get]
+    rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+    · rw [finSplit_lowPos, ← hinv1.hlowEq k]
+      exact ⟨rfl, rfl, mod_le_refl _⟩
+    · rw [finSplit_outerPos]
+      have hj := substModInv_join (hinv1.hmodInv z) (hinv2.hmodInv z)
+      exact ⟨rfl, rfl, hj.1⟩
+  have hle2 : CtxLe Γ_out2 Γ_join := by
+    intro w
+    dsimp only [Γ_join]
+    rw [Ctx.ofFn_get]
+    rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+    · rw [finSplit_lowPos, ← hinv2.hlowEq k]
+      exact ⟨rfl, rfl, mod_le_refl _⟩
+    · rw [finSplit_outerPos]
+      have hj := substModInv_join (hinv1.hmodInv z) (hinv2.hmodInv z)
+      exact ⟨(hinv1.hty (outerPos n j z)).symm.trans (hinv2.hty (outerPos n j z)),
+        (hinv1.hloans (outerPos n j z)).symm.trans (hinv2.hloans (outerPos n j z)),
+        hj.2.1⟩
+  have hinvJ : SubstInvBase Δ v a₀ (Γ_out.get (gapPos n j)).mod Γ₀_in Γ₀_mid
+      Γ_join (ctxDelGap n j Γ_out) :=
+    { hv₀ := hinv1.hv₀
+    , hty₀ := by
+        intro z
+        dsimp only [Γ_join]
+        rw [Ctx.ofFn_get, finSplit_outerPos]
+        exact hinv1.hty₀ z
+    , hloans₀ := by
+        intro z hz
+        dsimp only [Γ_join]
+        rw [Ctx.ofFn_get, finSplit_outerPos]
+        exact hinv1.hloans₀ z hz
+    , hloansBase₀ := hinv1.hloansBase₀
+    , hlowEq := by
+        intro k
+        dsimp only [Γ_join]
+        rw [Ctx.ofFn_get, finSplit_lowPos]
+    , hty := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_lowPos]
+        · dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_outerPos]
+          exact hinv1.hty (outerPos n j z)
+    , hloans := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_lowPos]
+        · dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_outerPos]
+          exact hinv1.hloans (outerPos n j z)
+    , hupperMono := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_lowPos]
+          exact upper_le_refl _
+        · dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_outerPos]
+          exact substModInv_upper_mono (substModInv_join (hinv1.hmodInv z) (hinv2.hmodInv z)).2.2
+    , hmodInv := by
+        intro z
+        dsimp only [Γ_join]; rw [Ctx.ofFn_get, finSplit_outerPos]
+        exact (substModInv_join (hinv1.hmodInv z) (hinv2.hmodInv z)).2.2 }
+  exact ⟨Γ_join, hle1, hle2, hinvJ⟩
+
+/-- `tCase` transported into `SubstBaseGoal` (two branches merged via `substMergeBranches`). -/
+theorem substBase_tCase {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ0 Γ1 Γ_out : Ctx tv (d + i) (n + 1 + j)}
+    {v0 : Val tv (d + i) (n + 1 + j)} {a1 a2 b : Ty tv (d + i)}
+    {e1 e2 : Expr tv (d + i) (n + 1 + (j + 1))} {m1_out m2_out : Modality}
+    (ih1 : SubstBaseGoal Δ i j v a₀ a_gap Γ0 Γ1 v0 (.sum a1 a2))
+    (ih2 : SubstBaseGoal Δ i (j + 1) v a₀ a_gap
+      (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1) (Ctx.extend ⟨a1, m1_out, []⟩ Γ_out) e1 b)
+    (ih3 : SubstBaseGoal Δ i (j + 1) v a₀ a_gap
+      (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1) (Ctx.extend ⟨a2, m2_out, []⟩ Γ_out) e2 b)
+    (hdis1 : m1_out.discharged = true) (hdis2 : m2_out.discharged = true) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ0 Γ_out (.case v0 e1 e2) b := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  have hna' : (noAbsurdTerm v0 && noAbsurdTerm e1) && noAbsurdTerm e2 = true := hna
+  simp only [Bool.and_eq_true] at hna'
+  have hnb' : (notBorrowedTerm (gapPos n j) v0 && notBorrowedTerm (gapPos n j).succ e1) &&
+      notBorrowedTerm (gapPos n j).succ e2 = true := hnb
+  simp only [Bool.and_eq_true] at hnb'
+  have hsafe1 : SubstSafe i j v Γ_in_base v0 := by
+    intro z hz
+    obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
+    simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+    exact ⟨hwf, hlo, hn.1.1⟩
+  obtain ⟨Γ1sub, h1, hinv1, hty1⟩ := ih1 Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap
+    hagap hna'.1.1 hnb'.1.1 hΓ hinv hsafe1
+  have hsafeG1 : ∀ z : Fin n, hasFreeVar z v = true →
+      (Γ1sub.get ⟨j + z.val, by omega⟩).ty.wfAt .topReg = true ∧
+      (Γ1sub.get ⟨j + z.val, by omega⟩).loans = [] := by
+    intro z hz
+    obtain ⟨hwf, hlo, _⟩ := hsafe z hz
+    exact ⟨by rw [typing_out_ty h1]; exact hwf, by rw [typing_val_loans rfl h1]; exact hlo⟩
+  have hgap1 : Γ1 = ctxInsGap n j (ctxDelGap n j Γ1)
+      ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ := by
+    rw [← hty1]; exact (ctxInsGap_delGap n j Γ1).symm
+  have hnb_b1 : notBorrowedTerm (gapPos n (j + 1)) e1 = true := by
+    rw [← gapPos_succ]; exact hnb'.1.2
+  have hnb_b2 : notBorrowedTerm (gapPos n (j + 1)) e2 = true := by
+    rw [← gapPos_succ]; exact hnb'.2
+  have hpe_fn : ∀ (z : Fin n),
+      (⟨j + 1 + 1 + z.val, by omega⟩ : Fin (n + 1 + (j + 1))) =
+      (⟨j + 1 + z.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+    fun z => Fin.ext (by simp only [Fin.val_succ]; omega)
+  -- Branch 1:
+  have hΓ_b1 : Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1 =
+      ctxInsGap n (j + 1) (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ (ctxDelGap n j Γ1))
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ :=
+    (congrArg (Ctx.extend ⟨a1, tyMod Δ a1, []⟩) hgap1).trans
+      (ctxInsGap_succ (⟨a1, tyMod Δ a1, []⟩ : CtxEntry tv (d + i)) (ctxDelGap n j Γ1)
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩).symm
+  have hinv_b1_in := SubstInvBase.extend hinv1 (⟨a1, tyMod Δ a1, []⟩ : CtxEntry tv (d + i))
+  have hsafe_b1 : SubstSafe i (j + 1) v (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1sub) e1 := by
+    refine substSafe_extend (Γ := Γ1sub) hsafeG1 fun z hz => ?_
+    have hn := (hsafe z hz).2.2
+    simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+    rw [hpe_fn z]; exact hn.1.2
+  obtain ⟨Γ_out1', hb1, hinv_b1', hty_b1⟩ := ih2 Γ₀_in Γ₀_mid
+    (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1sub)
+    (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ (ctxDelGap n j Γ1))
+    (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans
+    hagap hna'.1.2 hnb_b1 hΓ_b1 hinv_b1_in hsafe_b1
+  obtain ⟨b1, Γ_out1, rfl⟩ := ctx_extend_inv (m := n + j) Γ_out1'
+  have hb1eq : b1 = (⟨a1, m1_out, []⟩ : CtxEntry tv (d + i)) := by
+    have h0 := hinv_b1'.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+    rw [ctxDelGap_succ] at h0; exact h0
+  rw [hb1eq] at hb1 hinv_b1'
+  rw [ctxDelGap_succ, ← gapPos_succ, ctx_get_succ] at hinv_b1'
+  have hinv_b1 := SubstInvBase.tail hinv_b1'
+  -- Branch 2:
+  have hΓ_b2 : Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1 =
+      ctxInsGap n (j + 1) (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (ctxDelGap n j Γ1))
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ :=
+    (congrArg (Ctx.extend ⟨a2, tyMod Δ a2, []⟩) hgap1).trans
+      (ctxInsGap_succ (⟨a2, tyMod Δ a2, []⟩ : CtxEntry tv (d + i)) (ctxDelGap n j Γ1)
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩).symm
+  have hinv_b2_in := SubstInvBase.extend hinv1 (⟨a2, tyMod Δ a2, []⟩ : CtxEntry tv (d + i))
+  have hsafe_b2 : SubstSafe i (j + 1) v (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1sub) e2 := by
+    refine substSafe_extend (Γ := Γ1sub) hsafeG1 fun z hz => ?_
+    have hn := (hsafe z hz).2.2
+    simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+    rw [hpe_fn z]; exact hn.2
+  obtain ⟨Γ_out2', hb2, hinv_b2', _⟩ := ih3 Γ₀_in Γ₀_mid
+    (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1sub)
+    (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ (ctxDelGap n j Γ1))
+    (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans
+    hagap hna'.2 hnb_b2 hΓ_b2 hinv_b2_in hsafe_b2
+  obtain ⟨b2, Γ_out2, rfl⟩ := ctx_extend_inv (m := n + j) Γ_out2'
+  have hb2eq : b2 = (⟨a2, m2_out, []⟩ : CtxEntry tv (d + i)) := by
+    have h0 := hinv_b2'.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+    rw [ctxDelGap_succ] at h0; exact h0
+  rw [hb2eq] at hb2 hinv_b2'
+  rw [ctxDelGap_succ, ← gapPos_succ, ctx_get_succ] at hinv_b2'
+  have hinv_b2 := SubstInvBase.tail hinv_b2'
+  -- Merge branches via `substMergeBranches`:
+  obtain ⟨Γ_join, hle1, hle2, hinvJ⟩ := substMergeBranches hinv_b1 hinv_b2
+  have hb1_join : Typing Δ (Ctx.extend ⟨a1, tyMod Δ a1, []⟩ Γ1sub)
+      (subTerm (liftSubTerm (gapσ n i j v)) e1) b (Ctx.extend ⟨a1, m1_out, []⟩ Γ_join) :=
+    Typing.tSub hb1 (ctxLe_extend ⟨rfl, rfl, mod_le_refl _⟩ hle1)
+  have hb2_join : Typing Δ (Ctx.extend ⟨a2, tyMod Δ a2, []⟩ Γ1sub)
+      (subTerm (liftSubTerm (gapσ n i j v)) e2) b (Ctx.extend ⟨a2, m2_out, []⟩ Γ_join) :=
+    Typing.tSub hb2 (ctxLe_extend ⟨rfl, rfl, mod_le_refl _⟩ hle2)
+  have htyG : (Γ_out.get (gapPos n j)).ty = a_gap := by
+    have h := hty_b1
+    rw [← gapPos_succ, ctx_get_succ] at h
+    exact h
+  exact ⟨Γ_join, Typing.tCase h1 hb1_join hb2_join hdis1 hdis2, hinvJ, htyG⟩
+
+/-- `tCaseRef` transported into `SubstBaseGoal` (two branches merged via `substMergeBranches`). -/
+theorem substBase_tCaseRef {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ0 Γ1 Γ_out : Ctx tv (d + i) (n + 1 + j)}
+    {r : Reg (d + i)} {m : Modality}
+    {v0 : Val tv (d + i) (n + 1 + j)} {a1 a2 b : Ty tv (d + i)}
+    {e1 e2 : Expr tv (d + i) (n + 1 + (j + 1))} {m1_out m2_out : Modality}
+    (ih1 : SubstBaseGoal Δ i j v a₀ a_gap Γ0 Γ1 v0 (.ref r m (.sum a1 a2)))
+    (ih2 : SubstBaseGoal Δ i (j + 1) v a₀ a_gap
+      (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1) (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ_out) e1 b)
+    (ih3 : SubstBaseGoal Δ i (j + 1) v a₀ a_gap
+      (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1) (Ctx.extend ⟨.ref r m a2, m2_out, []⟩ Γ_out) e2 b)
+    (hdis1 : m1_out.discharged = true) (hdis2 : m2_out.discharged = true) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ0 Γ_out (.caseRef v0 e1 e2) b := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  have hna' : (noAbsurdTerm v0 && noAbsurdTerm e1) && noAbsurdTerm e2 = true := hna
+  simp only [Bool.and_eq_true] at hna'
+  have hnb' : (notBorrowedTerm (gapPos n j) v0 && notBorrowedTerm (gapPos n j).succ e1) &&
+      notBorrowedTerm (gapPos n j).succ e2 = true := hnb
+  simp only [Bool.and_eq_true] at hnb'
+  have hsafe1 : SubstSafe i j v Γ_in_base v0 := by
+    intro z hz
+    obtain ⟨hwf, hlo, hn⟩ := hsafe z hz
+    simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+    exact ⟨hwf, hlo, hn.1.1⟩
+  obtain ⟨Γ1sub, h1, hinv1, hty1⟩ := ih1 Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap
+    hagap hna'.1.1 hnb'.1.1 hΓ hinv hsafe1
+  have hsafeG1 : ∀ z : Fin n, hasFreeVar z v = true →
+      (Γ1sub.get ⟨j + z.val, by omega⟩).ty.wfAt .topReg = true ∧
+      (Γ1sub.get ⟨j + z.val, by omega⟩).loans = [] := by
+    intro z hz
+    obtain ⟨hwf, _, _⟩ := hsafe z hz
+    exact ⟨by rw [typing_out_ty h1]; exact hwf, hinv1.hloans₀ z hz⟩
+  have hgap1 : Γ1 = ctxInsGap n j (ctxDelGap n j Γ1)
+      ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ := by
+    rw [← hty1]; exact (ctxInsGap_delGap n j Γ1).symm
+  have hnb_b1 : notBorrowedTerm (gapPos n (j + 1)) e1 = true := by
+    rw [← gapPos_succ]; exact hnb'.1.2
+  have hnb_b2 : notBorrowedTerm (gapPos n (j + 1)) e2 = true := by
+    rw [← gapPos_succ]; exact hnb'.2
+  have hpe_fn : ∀ (z : Fin n),
+      (⟨j + 1 + 1 + z.val, by omega⟩ : Fin (n + 1 + (j + 1))) =
+      (⟨j + 1 + z.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+    fun z => Fin.ext (by simp only [Fin.val_succ]; omega)
+  -- Branch 1:
+  have hΓ_b1 : Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1 =
+      ctxInsGap n (j + 1) (Ctx.extend ⟨.ref r m a1, m, []⟩ (ctxDelGap n j Γ1))
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ :=
+    (congrArg (Ctx.extend ⟨.ref r m a1, m, []⟩) hgap1).trans
+      (ctxInsGap_succ (⟨.ref r m a1, m, []⟩ : CtxEntry tv (d + i)) (ctxDelGap n j Γ1)
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩).symm
+  have hinv_b1_in := SubstInvBase.extend hinv1 (⟨.ref r m a1, m, []⟩ : CtxEntry tv (d + i))
+  have hsafe_b1 : SubstSafe i (j + 1) v (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1sub) e1 := by
+    refine substSafe_extend (Γ := Γ1sub) hsafeG1 fun z hz => ?_
+    have hn := (hsafe z hz).2.2
+    simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+    rw [hpe_fn z]; exact hn.1.2
+  obtain ⟨Γ_out1', hb1, hinv_b1', hty_b1⟩ := ih2 Γ₀_in Γ₀_mid
+    (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1sub)
+    (Ctx.extend ⟨.ref r m a1, m, []⟩ (ctxDelGap n j Γ1))
+    (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans
+    hagap hna'.1.2 hnb_b1 hΓ_b1 hinv_b1_in hsafe_b1
+  obtain ⟨b1, Γ_out1, rfl⟩ := ctx_extend_inv (m := n + j) Γ_out1'
+  have hb1eq : b1 = (⟨.ref r m a1, m1_out, []⟩ : CtxEntry tv (d + i)) := by
+    have h0 := hinv_b1'.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+    rw [ctxDelGap_succ] at h0; exact h0
+  rw [hb1eq] at hb1 hinv_b1'
+  rw [ctxDelGap_succ, ← gapPos_succ, ctx_get_succ] at hinv_b1'
+  have hinv_b1 := SubstInvBase.tail hinv_b1'
+  -- Branch 2:
+  have hΓ_b2 : Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1 =
+      ctxInsGap n (j + 1) (Ctx.extend ⟨.ref r m a2, m, []⟩ (ctxDelGap n j Γ1))
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩ :=
+    (congrArg (Ctx.extend ⟨.ref r m a2, m, []⟩) hgap1).trans
+      (ctxInsGap_succ (⟨.ref r m a2, m, []⟩ : CtxEntry tv (d + i)) (ctxDelGap n j Γ1)
+        ⟨a_gap, (Γ1.get (gapPos n j)).mod, (Γ1.get (gapPos n j)).loans⟩).symm
+  have hinv_b2_in := SubstInvBase.extend hinv1 (⟨.ref r m a2, m, []⟩ : CtxEntry tv (d + i))
+  have hsafe_b2 : SubstSafe i (j + 1) v (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1sub) e2 := by
+    refine substSafe_extend (Γ := Γ1sub) hsafeG1 fun z hz => ?_
+    have hn := (hsafe z hz).2.2
+    simp only [notBorrowedTerm, Bool.and_eq_true] at hn
+    rw [hpe_fn z]; exact hn.2
+  obtain ⟨Γ_out2', hb2, hinv_b2', _⟩ := ih3 Γ₀_in Γ₀_mid
+    (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1sub)
+    (Ctx.extend ⟨.ref r m a2, m, []⟩ (ctxDelGap n j Γ1))
+    (Γ1.get (gapPos n j)).mod (Γ1.get (gapPos n j)).loans
+    hagap hna'.2 hnb_b2 hΓ_b2 hinv_b2_in hsafe_b2
+  obtain ⟨b2, Γ_out2, rfl⟩ := ctx_extend_inv (m := n + j) Γ_out2'
+  have hb2eq : b2 = (⟨.ref r m a2, m2_out, []⟩ : CtxEntry tv (d + i)) := by
+    have h0 := hinv_b2'.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+    rw [ctxDelGap_succ] at h0; exact h0
+  rw [hb2eq] at hb2 hinv_b2'
+  rw [ctxDelGap_succ, ← gapPos_succ, ctx_get_succ] at hinv_b2'
+  have hinv_b2 := SubstInvBase.tail hinv_b2'
+  -- Merge branches via `substMergeBranches`:
+  obtain ⟨Γ_join, hle1, hle2, hinvJ⟩ := substMergeBranches hinv_b1 hinv_b2
+  have hb1_join : Typing Δ (Ctx.extend ⟨.ref r m a1, m, []⟩ Γ1sub)
+      (subTerm (liftSubTerm (gapσ n i j v)) e1) b (Ctx.extend ⟨.ref r m a1, m1_out, []⟩ Γ_join) :=
+    Typing.tSub hb1 (ctxLe_extend ⟨rfl, rfl, mod_le_refl _⟩ hle1)
+  have hb2_join : Typing Δ (Ctx.extend ⟨.ref r m a2, m, []⟩ Γ1sub)
+      (subTerm (liftSubTerm (gapσ n i j v)) e2) b (Ctx.extend ⟨.ref r m a2, m2_out, []⟩ Γ_join) :=
+    Typing.tSub hb2 (ctxLe_extend ⟨rfl, rfl, mod_le_refl _⟩ hle2)
+  have htyG : (Γ_out.get (gapPos n j)).ty = a_gap := by
+    have h := hty_b1
+    rw [← gapPos_succ, ctx_get_succ] at h
+    exact h
+  exact ⟨Γ_join, Typing.tCaseRef h1 hb1_join hb2_join hdis1 hdis2, hinvJ, htyG⟩
+
+private theorem mod_le_discharged {m1 m2 : Modality} (h : Modality.le m1 m2 = true)
+    (hd : m2.discharged = true) : m1.discharged = true := by
+  obtain ⟨la, ua⟩ := m1
+  obtain ⟨lb, ub⟩ := m2
+  revert h hd
+  cases la <;> cases ua <;> cases lb <;> cases ub <;> decide
+
+/-- `vLam` transported into `SubstBaseGoal` (closure capture via `substLamPick`,
+    `closureEntry_of_modOk`, `substModInv_vLam`, `substLamPick_both_zero`, and `typing_val_drop_wfAt`). -/
+theorem substBase_vLam {tv : Nat} {Δ : TyEnv tv} {d n : Nat}
+    (i j : Nat) (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ_in Γ_bodyIn Γ_bodyOut Γ_out : Ctx tv (d + i) (n + 1 + j)}
+    {r : Reg (d + i)} {mC : Modality} {a b : Ty tv (d + i)}
+    {e : Expr tv (d + i) (n + 1 + (j + 1))} {m_arg_out : Modality}
+    (hk : Kinding Δ a .type)
+    (hcl : ClosureCtx r mC Γ_in Γ_bodyIn Γ_bodyOut Γ_out)
+    (ih : SubstBaseGoal Δ i (j + 1) v a₀ a_gap
+      (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ Γ_bodyIn)
+      (Ctx.extend ⟨a, m_arg_out, []⟩ Γ_bodyOut) e b)
+    (hdis : m_arg_out.discharged = true)
+    (hwa : a.wfAt r = true) (hwb : b.wfAt r = true) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ_in Γ_out (.lam r mC a e) (.arrow r mC a b) := by
+  intro Γ₀_in Γ₀_mid Γ_in_base Γ_mid_base m_gap ls_gap hagap hna hnb hΓ hinv hsafe
+  let pickOuter : Fin n → Modality × Modality := fun z =>
+    substLamPick (hasFreeVar z v) (Γ₀_in.get z).mod (Γ₀_mid.get z).mod
+      (Γ_in_base.get (outerPos n j z)).mod (Γ_mid_base.get (outerPos n j z)).mod m_gap mC
+      (Γ_bodyIn.get (gapOuterPos n j z)).mod (Γ_out.get (gapOuterPos n j z)).mod
+      (Γ_bodyIn.get (gapPos n j)).mod (Γ_out.get (gapPos n j)).mod
+  have hclGapOk : clEntryModOk mC m_gap (Γ_bodyIn.get (gapPos n j)).mod
+      (Γ_out.get (gapPos n j)).mod = true := by
+    have hclG := hcl (gapPos n j)
+    have hmEq : (Γ_in.get (gapPos n j)).mod = m_gap := by
+      rw [hΓ, ctxInsGap_get_self]
+    rw [← hmEq]
+    exact closureEntry_to_modOk hclG
+  have hpickV : ∀ z : Fin n,
+      clEntryModOk mC (Γ_in_base.get (outerPos n j z)).mod (pickOuter z).1 (pickOuter z).2 = true ∧
+      substModInv (hasFreeVar z v) (Γ₀_in.get z).mod (Γ₀_mid.get z).mod
+        (pickOuter z).1 (Γ_bodyIn.get (gapOuterPos n j z)).mod
+        (Γ_bodyIn.get (gapPos n j)).mod = true ∧
+      substModInv (hasFreeVar z v) (Γ₀_in.get z).mod (Γ₀_mid.get z).mod
+        (pickOuter z).2 (Γ_out.get (gapOuterPos n j z)).mod
+        (Γ_out.get (gapPos n j)).mod = true ∧
+      ((pickOuter z).1 ≠ Modality.zero → (Γ_bodyIn.get (gapOuterPos n j z)).mod = Modality.zero →
+        hasFreeVar z v = true ∨ Modality.le (Γ₀_in.get z).mod (Γ₀_mid.get z).mod = false) := by
+    intro z
+    have hclOuter := hcl (gapOuterPos n j z)
+    have hclOuterOk : clEntryModOk mC (Γ_mid_base.get (outerPos n j z)).mod
+        (Γ_bodyIn.get (gapOuterPos n j z)).mod (Γ_out.get (gapOuterPos n j z)).mod = true := by
+      have hmEq : (Γ_in.get (gapOuterPos n j z)).mod = (Γ_mid_base.get (outerPos n j z)).mod := by
+        rw [hΓ, ctxInsGap_get_outer]
+      rw [← hmEq]
+      exact closureEntry_to_modOk hclOuter
+    exact substModInv_vLam (hinv.hmodInv z) hclOuterOk hclGapOk
+  let Γ_bodyIn_base : Ctx tv (d + i) (n + j) :=
+    Ctx.ofFn (n + j) (fun w =>
+      finSplit n j
+        (fun k => Γ_bodyIn.get (gapLowPos n j k))
+        (fun z => ⟨(Γ_in_base.get (outerPos n j z)).ty, (pickOuter z).1,
+          (Γ_in_base.get (outerPos n j z)).loans⟩) w)
+  let Γ_out_base : Ctx tv (d + i) (n + j) :=
+    Ctx.ofFn (n + j) (fun w =>
+      finSplit n j
+        (fun k => Γ_out.get (gapLowPos n j k))
+        (fun z => ⟨(Γ_in_base.get (outerPos n j z)).ty, (pickOuter z).2,
+          (Γ_in_base.get (outerPos n j z)).loans⟩) w)
+  -- Build gap witness and `SubstInvBase` for `Γ_bodyIn_base` / `ctxDelGap n j Γ_bodyIn`:
+  have hclGap := hcl (gapPos n j)
+  have hΓ_bodyIn : Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ Γ_bodyIn =
+      ctxInsGap n (j + 1)
+        (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ (ctxDelGap n j Γ_bodyIn))
+        ⟨a_gap, (Γ_bodyIn.get (gapPos n j)).mod, (Γ_bodyIn.get (gapPos n j)).loans⟩ := by
+    have hgap1 : Γ_bodyIn = ctxInsGap n j (ctxDelGap n j Γ_bodyIn)
+        ⟨a_gap, (Γ_bodyIn.get (gapPos n j)).mod, (Γ_bodyIn.get (gapPos n j)).loans⟩ := by
+      have htyG : (Γ_bodyIn.get (gapPos n j)).ty = a_gap := by
+        rw [hclGap.1, hΓ, ctxInsGap_get_self]
+      rw [← htyG]
+      exact (ctxInsGap_delGap n j Γ_bodyIn).symm
+    exact (congrArg (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩) hgap1).trans
+      (ctxInsGap_succ (⟨a, Modality.meet (tyMod Δ a) mC, []⟩ : CtxEntry tv (d + i))
+        (ctxDelGap n j Γ_bodyIn)
+        ⟨a_gap, (Γ_bodyIn.get (gapPos n j)).mod, (Γ_bodyIn.get (gapPos n j)).loans⟩).symm
+  have hinv_bodyIn_base : SubstInvBase Δ v a₀ (Γ_bodyIn.get (gapPos n j)).mod
+      Γ₀_in Γ₀_mid Γ_bodyIn_base (ctxDelGap n j Γ_bodyIn) :=
+    { hv₀ := hinv.hv₀
+    , hty₀ := by
+        intro z
+        simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos]
+        exact hinv.hty₀ z
+    , hloans₀ := by
+        intro z hz
+        simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos]
+        exact hinv.hloans₀ z hz
+    , hloansBase₀ := hinv.hloansBase₀
+    , hlowEq := by
+        intro k
+        simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+    , hty := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+        · simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+          rw [(hcl (gapOuterPos n j z)).1, hΓ, ctxInsGap_get_outer, ← hinv.hty (outerPos n j z)]
+    , hloans := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+        · simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+          rw [(hcl (gapOuterPos n j z)).2.2.2.1, hΓ, ctxInsGap_get_outer,
+            ← hinv.hloans (outerPos n j z)]
+    , hupperMono := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+          exact upper_le_refl _
+        · simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+          exact substModInv_upper_mono (hpickV z).2.1
+    , hmodInv := by
+        intro z
+        simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+        exact (hpickV z).2.1 }
+  have hinv_bodyIn := SubstInvBase.extend hinv_bodyIn_base
+    (⟨a, Modality.meet (tyMod Δ a) mC, []⟩ : CtxEntry tv (d + i))
+  have hsafe_body : SubstSafe i (j + 1) v
+      (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ Γ_bodyIn_base) e := by
+    refine substSafe_extend (Γ := Γ_bodyIn_base) ?_ ?_
+    · intro z hz
+      have hpos : (⟨j + z.val, by omega⟩ : Fin (n + j)) = outerPos n j z := Fin.ext rfl
+      rw [hpos]
+      simp only [Γ_bodyIn_base, Ctx.ofFn_get, finSplit_outerPos]
+      have hsf := hsafe z hz
+      exact ⟨hsf.1, hsf.2.1⟩
+    · intro z hz
+      have hn := (hsafe z hz).2.2
+      simp only [notBorrowedTerm] at hn
+      have hpe : (⟨j + 1 + 1 + z.val, by omega⟩ : Fin (n + 1 + (j + 1))) =
+          (⟨j + 1 + z.val, by omega⟩ : Fin (n + 1 + j)).succ :=
+        Fin.ext (by simp only [Fin.val_succ]; omega)
+      rw [hpe]; exact hn
+  have hnb_body : notBorrowedTerm (gapPos n (j + 1)) e = true := by
+    rw [← gapPos_succ]; exact hnb
+  obtain ⟨Γ_bodyOut_ext, hbody, hinv_body', hty_body⟩ := ih Γ₀_in Γ₀_mid
+    (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ Γ_bodyIn_base)
+    (Ctx.extend ⟨a, Modality.meet (tyMod Δ a) mC, []⟩ (ctxDelGap n j Γ_bodyIn))
+    (Γ_bodyIn.get (gapPos n j)).mod (Γ_bodyIn.get (gapPos n j)).loans
+    hagap hna hnb_body hΓ_bodyIn hinv_bodyIn hsafe_body
+  obtain ⟨b_arg, Γ_bodyOut_base, rfl⟩ := ctx_extend_inv (m := n + j) Γ_bodyOut_ext
+  have hb_arg : b_arg = (⟨a, m_arg_out, []⟩ : CtxEntry tv (d + i)) := by
+    have h0 := hinv_body'.hlowEq (⟨0, by omega⟩ : Fin (j + 1))
+    rw [ctxDelGap_succ] at h0; exact h0
+  rw [hb_arg] at hbody hinv_body'
+  rw [ctxDelGap_succ, ← gapPos_succ, ctx_get_succ] at hinv_body'
+  have hinv_body := SubstInvBase.tail hinv_body'
+  -- Build `ClosureCtx r mC Γ_in_base Γ_bodyIn_base Γ_bodyOut_base Γ_out_base`:
+  have hclBase : ClosureCtx r mC Γ_in_base Γ_bodyIn_base Γ_bodyOut_base Γ_out_base := by
+    intro w
+    rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+    · have hlowIn : Γ_in_base.get (lowPos n j k) = Γ_in.get (gapLowPos n j k) := by
+        rw [hΓ, ctxInsGap_get_low, ← hinv.hlowEq k]
+      have hlowBO : Γ_bodyOut_base.get (lowPos n j k) = Γ_bodyOut.get (gapLowPos n j k) := by
+        rw [hinv_body.hlowEq k, ctxDelGap_get_low]
+      simp only [Γ_bodyIn_base, Γ_out_base, Ctx.ofFn_get, finSplit_lowPos, hlowIn, hlowBO]
+      exact hcl (gapLowPos n j k)
+    · have hclO := hcl (gapOuterPos n j z)
+      have htyO : ((ctxDelGap n j Γ_bodyOut).get (outerPos n j z)).ty =
+          (Γ_in_base.get (outerPos n j z)).ty := by
+        rw [ctxDelGap_get_outer, hclO.2.1, hΓ, ctxInsGap_get_outer, ← hinv.hty (outerPos n j z)]
+      have hloO : ((ctxDelGap n j Γ_bodyOut).get (outerPos n j z)).loans =
+          (Γ_in_base.get (outerPos n j z)).loans := by
+        rw [ctxDelGap_get_outer, hclO.2.2.2.2.1, hΓ, ctxInsGap_get_outer, ← hinv.hloans (outerPos n j z)]
+      have hBOty : (Γ_bodyOut_base.get (outerPos n j z)).ty = (Γ_in_base.get (outerPos n j z)).ty :=
+        (hinv_body.hty (outerPos n j z)).symm.trans htyO
+      have hBOlo : (Γ_bodyOut_base.get (outerPos n j z)).loans =
+          (Γ_in_base.get (outerPos n j z)).loans :=
+        (hinv_body.hloans (outerPos n j z)).symm.trans hloO
+      have hBOdis : (Γ_bodyOut_base.get (outerPos n j z)).mod.discharged = true := by
+        have hdisG : (Γ_bodyOut.get (gapPos n j)).mod.lower = .l0 := by
+          cases hml : (Γ_bodyOut.get (gapPos n j)).mod.lower
+          · rfl
+          · have hd := hclGap.2.2.2.2.2.2.1
+            rw [Modality.discharged, hml] at hd
+            exact absurd hd (by decide)
+        have hleBO := substModInv_discharged (hinv_body.hmodInv z) hdisG
+        rw [ctxDelGap_get_outer] at hleBO
+        exact mod_le_discharged hleBO hclO.2.2.2.2.2.2.1
+      have hwfO : (pickOuter z).1 ≠ Modality.zero →
+          (Γ_in_base.get (outerPos n j z)).ty.wfAt r = true := by
+        intro hp1
+        by_cases hbIm0 : (Γ_bodyIn.get (gapOuterPos n j z)).mod = Modality.zero
+        · have hgapNe0 : (Γ_bodyIn.get (gapPos n j)).mod ≠ Modality.zero := by
+            intro hgp0
+            have hclO_ok : clEntryModOk mC (Γ_mid_base.get (outerPos n j z)).mod Modality.zero
+                (Γ_out.get (gapOuterPos n j z)).mod = true := by
+              have hmEq : (Γ_in.get (gapOuterPos n j z)).mod =
+                  (Γ_mid_base.get (outerPos n j z)).mod := by
+                rw [hΓ, ctxInsGap_get_outer]
+              rw [← hmEq, ← hbIm0]
+              exact closureEntry_to_modOk hclO
+            have hclG_ok : clEntryModOk mC m_gap Modality.zero
+                (Γ_out.get (gapPos n j)).mod = true := by
+              rw [← hgp0]; exact hclGapOk
+            have hbz : (pickOuter z).1 = Modality.zero := by
+              dsimp only [pickOuter]
+              rw [hbIm0, hgp0]
+              exact substLamPick_both_zero (hinv.hmodInv z) hclO_ok hclG_ok
+            exact hp1 hbz
+          have hgapWf : (tyShiftRn i a₀).wfAt r = true := by
+            rcases hclGap.2.2.2.2.2.2.2 with ⟨hb, _⟩ | ⟨hwfg, _⟩
+            · exact absurd hb hgapNe0
+            · rw [hΓ, ctxInsGap_get_self, hagap] at hwfg
+              exact hwfg
+          rcases (hpickV z).2.2.2 hp1 hbIm0 with hzfree | hnotle
+          · exact ty_wfAt_topReg_any r _ (hsafe z hzfree).1
+          · have hdrop := typing_val_drop_wfAt rfl (typing_shiftRn i hinv.hv₀) r z hgapWf
+              (by simp only [ctxShiftRn_get, entryShiftRn_mod]; exact hnotle)
+            simp only [ctxShiftRn_get, entryShiftRn_ty] at hdrop
+            rw [hinv.hty₀ z]
+            exact hdrop
+        · rcases hclO.2.2.2.2.2.2.2 with ⟨hb, _⟩ | ⟨hwfo, _⟩
+          · exact absurd hb hbIm0
+          · rw [hΓ, ctxInsGap_get_outer] at hwfo
+            rw [← hinv.hty (outerPos n j z)]
+            exact hwfo
+      simp only [Γ_bodyIn_base, Γ_out_base, Ctx.ofFn_get, finSplit_outerPos]
+      exact closureEntry_of_modOk rfl hBOty rfl rfl hBOlo rfl hBOdis hwfO (hpickV z).1
+  -- Build residual `SubstInvBase` for `(Γ_out_base, ctxDelGap n j Γ_out)`:
+  have hinv_out : SubstInvBase Δ v a₀ (Γ_out.get (gapPos n j)).mod Γ₀_in Γ₀_mid
+      Γ_out_base (ctxDelGap n j Γ_out) :=
+    { hv₀ := hinv.hv₀
+    , hty₀ := by
+        intro z
+        simp only [Γ_out_base, Ctx.ofFn_get, finSplit_outerPos]
+        exact hinv.hty₀ z
+    , hloans₀ := by
+        intro z hz
+        simp only [Γ_out_base, Ctx.ofFn_get, finSplit_outerPos]
+        exact hinv.hloans₀ z hz
+    , hloansBase₀ := hinv.hloansBase₀
+    , hlowEq := by
+        intro k
+        simp only [Γ_out_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+    , hty := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · simp only [Γ_out_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+        · simp only [Γ_out_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+          rw [(hcl (gapOuterPos n j z)).2.2.1, hΓ, ctxInsGap_get_outer,
+            ← hinv.hty (outerPos n j z)]
+    , hloans := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · simp only [Γ_out_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+        · simp only [Γ_out_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+          rw [(hcl (gapOuterPos n j z)).2.2.2.2.2.1, hΓ, ctxInsGap_get_outer,
+            ← hinv.hloans (outerPos n j z)]
+    , hupperMono := by
+        intro w
+        rcases fin_base_split w with ⟨k, rfl⟩ | ⟨z, rfl⟩
+        · simp only [Γ_out_base, Ctx.ofFn_get, finSplit_lowPos, ctxDelGap_get_low]
+          exact upper_le_refl _
+        · simp only [Γ_out_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+          exact substModInv_upper_mono (hpickV z).2.2.1
+    , hmodInv := by
+        intro z
+        simp only [Γ_out_base, Ctx.ofFn_get, finSplit_outerPos, ctxDelGap_get_outer]
+        exact (hpickV z).2.2.1 }
+  have htyG : (Γ_out.get (gapPos n j)).ty = a_gap := by
+    rw [hclGap.2.2.1, hΓ, ctxInsGap_get_self]
+  exact ⟨Γ_out_base, Typing.vLam hk hclBase hbody hdis hwa hwb, hinv_out, htyG⟩
+
+/-- Generalized `HEq` wrapper around `SubstBaseGoal` so `induction ht` never gets stuck on
+    `d' = d + i` / `n' = n + 1 + j` indices. -/
+private def SubstBaseGoalWrap {tv : Nat} (Δ : TyEnv tv) {s : TermSort} {d' n' : Nat}
+    (Γ_in Γ_out : Ctx tv d' n') (t : Term s tv d' n') (b : Ty tv d') : Prop :=
+  ∀ {d n i j : Nat} (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ_in' Γ_out' : Ctx tv (d + i) (n + 1 + j)} {t' : Term s tv (d + i) (n + 1 + j)}
+    {b' : Ty tv (d + i)},
+    d' = d + i → n' = n + 1 + j →
+    HEq Γ_in Γ_in' → HEq Γ_out Γ_out' → HEq t t' → HEq b b' →
+    SubstBaseGoal Δ i j v a₀ a_gap Γ_in' Γ_out' t' b'
+
+private theorem typing_subst_base_wrap {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d' n' : Nat}
+    {Γ_in Γ_out : Ctx tv d' n'} {t : Term s tv d' n'} {b : Ty tv d'}
+    (ht : Typing Δ Γ_in t b Γ_out) :
+    SubstBaseGoalWrap Δ Γ_in Γ_out t b := by
+  induction ht with
+  | vVar hl hu =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_vVar i j v a₀ a_gap hl hu
+  | vUnit =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_values_simple i j v a₀ a_gap).1 _
+  | vPair _ _ ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_vPair i j v a₀ a_gap
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | vInl _ hk ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_vInl_vInr_vRoll i j v a₀ a_gap).1 hk
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | vInr _ hk ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_vInl_vInr_vRoll i j v a₀ a_gap).2.1 hk
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | vLam hk hcl _ hdis hwa hwb ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_vLam i j v a₀ a_gap hk hcl
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl) hdis hwa hwb
+  | tVal _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_tVal_tApp_tFix i j v a₀ a_gap).1
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tApp _ _ hle ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_tVal_tApp_tFix i j v a₀ a_gap).2.1 hle
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tLet _ hk _ hdis hls hstr ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tLet i j v a₀ a_gap hk
+        (ih1 (i := i) (j := j) v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 (i := i + 1) (j := j + 1) v a₀ a_gap.shiftR rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis hls hstr
+  | tSplit _ _ hdis2 hdis1 ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tSplit i j v a₀ a_gap
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis2 hdis1
+  | tCase _ _ _ hdis1 hdis2 ih1 ih2 ih3 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tCase i j v a₀ a_gap
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih3 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis1 hdis2
+  | tFix _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_tVal_tApp_tFix i j v a₀ a_gap).2.2
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tAbsurd _ _ _ _ =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      intro _ _ _ _ _ _ _ hna
+      simp only [noAbsurdTerm] at hna
+      exact absurd hna (by decide)
+  | tBorrowLocal hcan _ hdis hls hstr ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tBorrowLocal i j v a₀ a_gap hcan hdis hls hstr
+        (ih (i := i + 1) (j := j + 1) v a₀ a_gap.shiftR rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tBorrowOuter hwf hcan _ hdis ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tBorrowOuter i j v a₀ a_gap hwf hcan hdis
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tNew hlow hk hwa _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_refs_simple i j v a₀ a_gap).1 hlow hk hwa
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tGet h1 h2 hk _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_refs_simple i j v a₀ a_gap).2.1 h1 h2 hk
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tReplace hk _ _ ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_refs_simple i j v a₀ a_gap).2.2 hk
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tReborrow h1 h2 h3 hk _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tReborrow i j v a₀ a_gap h1 h2 h3 hk
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tReborrowNested h1 h2 h3 h4 hsat hk _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tReborrowNested i j v a₀ a_gap h1 h2 h3 h4 hsat hk
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tToDyn _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tToDyn i j v a₀ a_gap
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tProjRefFst _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_tProjRef i j v a₀ a_gap).1
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tProjRefSnd _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_tProjRef i j v a₀ a_gap).2
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tSplitRef _ _ hdis2 hdis1 ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tSplitRef i j v a₀ a_gap
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis2 hdis1
+  | tCaseRef _ _ _ hdis1 hdis2 ih1 ih2 ih3 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tCaseRef i j v a₀ a_gap
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih3 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis1 hdis2
+  | tWithAlgPass _ hle _ hdis ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tWithAlgPass i j v a₀ a_gap hle
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis
+  | tWithAlgAct hproto _ hle hup _ hdis hls hstr ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tWithAlgAct i j v a₀ a_gap hproto hle hup
+        (ih1 (i := i) (j := j) v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 (i := i + 1) (j := j + 1) v a₀ a_gap.shiftR rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis hls hstr
+  | vRoll _ ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_vInl_vInr_vRoll i j v a₀ a_gap).2.2
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tUnroll _ _ hdis ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tUnroll i j v a₀ a_gap
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hdis
+  | vAlgAct hk =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_values_simple i j v a₀ a_gap).2.1 _ _ _ _ _ _ hk
+  | vAlgPass =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact (substBase_values_simple i j v a₀ a_gap).2.2 _ _ _ _ _
+  | tResume hproto hisum hdelta hoblig hle _ _ ih1 ih2 =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tResume i j v a₀ a_gap hproto hisum hdelta hoblig hle
+        (ih1 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        (ih2 v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+  | tSub _ hle ih =>
+      intro d n i j v a₀ a_gap Γ_in' Γ_out' t' b' hd hn hGi hGo hteq hbeq
+      subst hd; subst hn
+      cases eq_of_heq hGi; cases eq_of_heq hGo; cases eq_of_heq hteq; cases eq_of_heq hbeq
+      exact substBase_tSub i j v a₀ a_gap
+        (ih v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl)
+        hle
+
+/-- Generalized base-anchored substitution for any `noAbsurdTerm` term across gap position `(i, j)`. -/
+theorem typing_subst_base {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n i j : Nat}
+    (v : Val tv d n) (a₀ : Ty tv d) (a_gap : Ty tv (d + i))
+    {Γ_in_full Γ_out_full : Ctx tv (d + i) (n + 1 + j)}
+    {t : Term s tv (d + i) (n + 1 + j)} {b : Ty tv (d + i)}
+    (ht : Typing Δ Γ_in_full t b Γ_out_full) :
+    SubstBaseGoal Δ i j v a₀ a_gap Γ_in_full Γ_out_full t b :=
+  typing_subst_base_wrap ht v a₀ a_gap rfl rfl HEq.rfl HEq.rfl HEq.rfl HEq.rfl
+
+/-- Single-variable value substitution for any `tAbsurd`-free term (`Irinquia.Theorems.typing_subst`). -/
+theorem typing_subst_noAbsurd {tv : Nat} {Δ : TyEnv tv} {s : TermSort} {d n : Nat}
+    {Γ_in Γ_mid Γ_out : Ctx tv d n} {v : Val tv d n} {t : Term s tv d (n + 1)}
+    {a b : Ty tv d} {m m_out : Modality}
+    (hv : Typing Δ Γ_in v a Γ_mid)
+    (ht : Typing Δ (Ctx.extend ⟨a, m, []⟩ Γ_mid) t b (Ctx.extend ⟨a, m_out, []⟩ Γ_out))
+    (hna : noAbsurdTerm t = true)
+    (hdis : m_out.discharged = true)
+    (hlower : m.lower = .l0 → ∀ z : Fin n, (Γ_in.get z).mod.lower = (Γ_mid.get z).mod.lower)
+    (hupper : m.upper = .uomega → ∀ z : Fin n, (Γ_mid.get z).mod.upper = (Γ_in.get z).mod.upper)
+    (hzero : m.upper = .u0 → Γ_mid = Γ_in)
+    (hnb0 : notBorrowedTerm 0 t = true)
+    (hsafe : ∀ z : Fin n, hasFreeVar z v = true →
+      (Γ_in.get z).ty.wfAt .topReg = true ∧ (Γ_in.get z).loans = [] ∧
+      notBorrowedTerm z.succ t = true) :
+    Typing Δ Γ_in (subTerm0 v t) b Γ_out := by
+  cases hmu : m.upper with
+  | u0 => exact typing_subst_u0 hv ht hna hmu hzero
+  | u1 | uomega =>
+      have hne0 : m.upper ≠ .u0 := by rw [hmu]; decide
+      have hinv0 : SubstInvBase Δ v a m Γ_in Γ_mid (i := 0) (j := 0) Γ_in Γ_mid :=
+        { hv₀ := hv
+        , hty₀ := by intro z; rw [outerPos_zero]; rfl
+        , hloans₀ := by intro z hz; rw [outerPos_zero]; exact (hsafe z hz).2.1
+        , hloansBase₀ := fun z hz => (hsafe z hz).2.1
+        , hlowEq := fun k => Fin.elim0 k
+        , hty := fun w => typing_out_ty hv w
+        , hloans := fun w => typing_val_loans rfl hv w
+        , hupperMono := fun w => typing_val_upper_mono rfl hv w
+        , hmodInv := fun z => by
+            rw [outerPos_zero]
+            exact substModInv_init (typing_valReach hv z) hne0
+              (fun hl => hlower hl z) (fun hu => hupper hu z) }
+      have hsafe0 : SubstSafe 0 0 v Γ_in t := by
+        intro z hz
+        obtain ⟨h1, h2, h3⟩ := hsafe z hz
+        rw [show (⟨0 + z.val, by omega⟩ : Fin (n + 0)) = z from Fin.ext (Nat.zero_add _)]
+        rw [show (⟨0 + 1 + z.val, by omega⟩ : Fin (n + 1 + 0)) = z.succ from
+          Fin.ext (by simp [Fin.val_succ]; omega)]
+        exact ⟨h1, h2, h3⟩
+      obtain ⟨Γ_in_out, ht', hinv_out, _⟩ :=
+        typing_subst_base (i := 0) (j := 0) v a a ht Γ_in Γ_mid Γ_in Γ_mid m []
+          rfl hna hnb0 rfl hinv0 hsafe0
+      have hσ : gapσ n 0 0 v = Fin.cases v (fun i => .var i) := by
+        funext x
+        cases x using Fin.cases with
+        | zero => exact gapσ_gapPos n 0 0 v
+        | succ z =>
+            rw [show gapσ n 0 0 v z.succ = Term.var z by
+              rw [← gapOuterPos_zero n z, gapσ_gapOuterPos n 0 0 v z, outerPos_zero]]
+            rfl
+      rw [hσ] at ht'
+      have hml : m_out.lower = .l0 := by
+        cases hml' : m_out.lower
+        · rfl
+        · rw [Modality.discharged, hml'] at hdis
+          exact absurd hdis (by decide)
+      have hle : CtxLe Γ_in_out Γ_out := by
+        intro z
+        refine ⟨?_, ?_, ?_⟩
+        · exact hinv_out.hty z
+        · exact hinv_out.hloans z
+        · have hz := hinv_out.hmodInv z
+          rw [outerPos_zero, ctxDelGap_zero] at hz
+          exact substModInv_discharged hz hml
+      exact Typing.tSub ht' hle
 
 end Irinquia.Proofs

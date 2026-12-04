@@ -31,6 +31,8 @@ roots = [
   "Proofs.Metatheory",
   "Proofs.TypingMeta",
   "Proofs.TypingMorph",
+  "Proofs.TypingModMorph",
+  "Proofs.TypingSubstInv",
   "Proofs.TypingSubst",
   # Layer 1 — dynamic CEK machine and its safety
   "Semantics",

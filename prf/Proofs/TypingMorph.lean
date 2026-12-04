@@ -172,7 +172,10 @@ theorem closureEntry_out_upper_le {tv d : Nat} {r : Reg d} {mC : Modality}
   · rcases mC with ⟨ml, mu⟩
     rcases bIn with ⟨ty, md, ls⟩
     rcases md with ⟨l, u⟩
-    cases mu <;> cases ml <;> cases u <;> cases l <;> simp_all [Upper.le]
+    cases mu <;> cases ml <;> cases u <;> cases l <;>
+      (first
+        | (cases hm <;> simp_all [Upper.le] <;> done)
+        | (simp_all [Upper.le] <;> done))
 
 /-- The body-context entry of a closure never gains permissions over the captured entry. -/
 theorem closureEntry_bodyIn_upper_le {tv d : Nat} {r : Reg d} {mC : Modality}
@@ -185,7 +188,10 @@ theorem closureEntry_bodyIn_upper_le {tv d : Nat} {r : Reg d} {mC : Modality}
   · rcases mC with ⟨ml, mu⟩
     rcases bIn with ⟨ty, md, ls⟩
     rcases md with ⟨l, u⟩
-    cases mu <;> cases ml <;> cases u <;> cases l <;> simp_all [Upper.le]
+    cases mu <;> cases ml <;> cases u <;> cases l <;>
+      (first
+        | (cases hm <;> simp_all [Upper.le] <;> done)
+        | (simp_all [Upper.le] <;> done))
 
 /-- Consuming a variable never raises its permission bound. -/
 theorem use_upper_le {m m' : Modality} (h : Modality.use m = some m') :
@@ -541,7 +547,10 @@ theorem closureEntry_out_mod {tv d : Nat} {r : Reg d} {mC : Modality}
   · rcases mC with ⟨ml, mu⟩
     rcases bIn with ⟨ty, md, ls⟩
     rcases md with ⟨l, u⟩
-    cases mu <;> cases ml <;> cases u <;> cases l <;> simp_all [Modality.use]
+    cases mu <;> cases ml <;> cases u <;> cases l <;>
+      (first
+        | (cases hm <;> simp_all [Modality.use] <;> done)
+        | (simp_all [Modality.use] <;> done))
 
 /-- A closure's body-context modality either is the captured one or is fully discharged. -/
 theorem closureEntry_bodyIn_mod {tv d : Nat} {r : Reg d} {mC : Modality}
@@ -554,7 +563,10 @@ theorem closureEntry_bodyIn_mod {tv d : Nat} {r : Reg d} {mC : Modality}
   · rcases mC with ⟨ml, mu⟩
     rcases bIn with ⟨ty, md, ls⟩
     rcases md with ⟨l, u⟩
-    cases mu <;> cases ml <;> cases u <;> cases l <;> simp_all
+    cases mu <;> cases ml <;> cases u <;> cases l <;>
+      (first
+        | (cases hm <;> simp_all <;> done)
+        | (simp_all <;> done))
 
 /-- **The modality shape invariant of value typings.** -/
 theorem typing_val_mod_step {tv : Nat} {Δ : TyEnv tv} :
@@ -840,25 +852,35 @@ def closureArmOut (mC m : Modality) : Modality :=
 def closureBodyIn (mC mIn mBodyIn : Modality) : Modality :=
   match mBodyIn with
   | ⟨_, .u0⟩ => Modality.zero
+  | ⟨.l0, .uomega⟩ => ⟨.l0, .uomega⟩
   | _ => closureArmIn mC mIn
 
 theorem closureBodyIn_dead {mC mIn : Modality} {l : Lower} :
     closureBodyIn mC mIn ⟨l, .u0⟩ = Modality.zero := rfl
 
-theorem closureBodyIn_live {mC mIn mBodyIn : Modality} (h : mBodyIn.upper ≠ .u0) :
+theorem closureBodyIn_keep {mC mIn : Modality} :
+    closureBodyIn mC mIn ⟨.l0, .uomega⟩ = ⟨.l0, .uomega⟩ := rfl
+
+theorem closureBodyIn_live {mC mIn mBodyIn : Modality}
+    (h : mBodyIn.upper ≠ .u0) (hk : mBodyIn ≠ ⟨.l0, .uomega⟩) :
     closureBodyIn mC mIn mBodyIn = closureArmIn mC mIn := by
   obtain ⟨l, u⟩ := mBodyIn
-  cases u
+  cases l <;> cases u
+  · exact absurd rfl h
+  · rfl
+  · exact absurd rfl hk
   · exact absurd rfl h
   · rfl
   · rfl
 
-/-- A `ClosureEntry` is either uncaptured (dead body entry, preserved leftover modality) or a
-    captured arm matching the normal forms. -/
+/-- A `ClosureEntry` is either uncaptured (dead body entry, preserved leftover modality), a
+    keep-out `uomega` arm (`⟨l0, uomega⟩` in body, `bIn` outside), or a captured arm matching the
+    normal forms. -/
 theorem closureEntry_arm {tv d : Nat} {r : Reg d} {mC : Modality}
     {bIn bBodyIn bBodyOut bOut : CtxEntry tv d}
     (h : ClosureEntry r mC bIn bBodyIn bBodyOut bOut) :
     (bBodyIn.mod = Modality.zero ∧ bOut.mod = bIn.mod) ∨
+    (bBodyIn.mod = ⟨.l0, .uomega⟩ ∧ bOut.mod = bIn.mod) ∨
     (bBodyIn.mod = closureArmIn mC bIn.mod ∧ bOut.mod = closureArmOut mC bIn.mod) := by
   obtain ⟨-, -, -, -, -, -, -, hcase⟩ := h
   rcases hcase with ⟨hb, ho⟩ | ⟨-, -, hm⟩
@@ -871,13 +893,36 @@ theorem closureEntry_arm {tv d : Nat} {r : Reg d} {mC : Modality}
     rcases mdi with ⟨li, ui⟩
     rcases mdo with ⟨lo, uo⟩
     cases mu <;> cases ml <;> cases u <;> cases l <;> cases ui <;> cases li <;> cases uo <;>
-      cases lo <;> simp_all [closureArmIn, closureArmOut]
+      cases lo <;>
+      (first
+        | (cases hm <;> simp_all [closureArmIn, closureArmOut] <;> done)
+        | (simp_all [closureArmIn, closureArmOut] <;> done))
 
-/-- A captured `ClosureEntry` arm exposes the closure modality, the captured input modality and the
-    normal forms (with the input modality alive). -/
+/-- A `⟨l0, uomega⟩` body-context entry forces an `uomega` input and keeps `bIn` outside. -/
+theorem closureEntry_keep {tv d : Nat} {r : Reg d} {mC : Modality}
+    {bIn bBodyIn bBodyOut bOut : CtxEntry tv d}
+    (h : ClosureEntry r mC bIn bBodyIn bBodyOut bOut) (hkeep : bBodyIn.mod = ⟨.l0, .uomega⟩) :
+    bIn.ty.wfAt r = true ∧ mC.upper ≠ .u0 ∧ bIn.mod.upper = .uomega ∧ bOut.mod = bIn.mod := by
+  obtain ⟨-, -, -, -, -, -, -, hcase⟩ := h
+  rcases hcase with ⟨hb, -⟩ | ⟨hwf, hmu, hm⟩
+  · rw [hb] at hkeep; cases hkeep
+  · refine ⟨hwf, hmu, ?_⟩
+    obtain ⟨ml, mu⟩ := mC
+    obtain ⟨ty, ⟨l, u⟩, ls⟩ := bIn
+    obtain ⟨tyi, ⟨li, ui⟩, lsi⟩ := bBodyIn
+    obtain ⟨tyo, ⟨lo, uo⟩, lso⟩ := bOut
+    dsimp only at hm hkeep ⊢
+    clear ty ls tyi lsi tyo lso bBodyOut r hwf hmu
+    revert hm hkeep
+    cases mu <;> cases ml <;> cases u <;> cases l <;> cases ui <;> cases li <;> cases uo <;>
+      cases lo <;> decide
+
+/-- A captured `ClosureEntry` arm (not dead and not `⟨l0, uomega⟩`) exposes the closure modality,
+    the captured input modality and the `closureArmIn`/`closureArmOut` normal forms. -/
 theorem closureEntry_captured {tv d : Nat} {r : Reg d} {mC : Modality}
     {bIn bBodyIn bBodyOut bOut : CtxEntry tv d}
-    (h : ClosureEntry r mC bIn bBodyIn bBodyOut bOut) (hdead : bBodyIn.mod.upper ≠ .u0) :
+    (h : ClosureEntry r mC bIn bBodyIn bBodyOut bOut)
+    (hdead : bBodyIn.mod.upper ≠ .u0) (hnkeep : bBodyIn.mod ≠ ⟨.l0, .uomega⟩) :
     bIn.ty.wfAt r = true ∧ mC.upper ≠ .u0 ∧ bIn.mod.upper ≠ .u0 ∧
       bBodyIn.mod = closureArmIn mC bIn.mod ∧ bOut.mod = closureArmOut mC bIn.mod := by
   obtain ⟨-, -, -, -, -, -, -, hcase⟩ := h
@@ -886,7 +931,7 @@ theorem closureEntry_captured {tv d : Nat} {r : Reg d} {mC : Modality}
     rw [hb] at hdead
     exact hdead rfl
   · refine ⟨hwf, hmu, ?_⟩
-    revert hm
+    revert hm hnkeep
     rcases mC with ⟨ml, mu⟩
     obtain ⟨ty, md, ls⟩ := bIn
     obtain ⟨tyi, mdi, lsi⟩ := bBodyIn
@@ -895,7 +940,10 @@ theorem closureEntry_captured {tv d : Nat} {r : Reg d} {mC : Modality}
     obtain ⟨li, ui⟩ := mdi
     obtain ⟨lo, uo⟩ := mdo
     cases mu <;> cases ml <;> cases u <;> cases l <;> cases ui <;> cases li <;> cases uo <;>
-      cases lo <;> (intro hm; simp_all [closureArmIn, closureArmOut])
+      cases lo <;> (intro hm hn; first
+        | (exfalso; exact hn rfl)
+        | (cases hm <;> simp_all [closureArmIn, closureArmOut] <;> done)
+        | (simp_all [closureArmIn, closureArmOut] <;> done))
 
 set_option linter.unusedSimpArgs false in
 /-- A dead body entry forces the uncaptured arm. -/
@@ -928,6 +976,28 @@ theorem closureArm_transport {mC m₁ m : Modality} (hmu : mC.upper ≠ .u0)
   obtain ⟨l₁, u₁⟩ := m₁
   revert hmu hm harm
   cases mu <;> cases ml <;> cases u <;> cases l <;> cases u₁ <;> cases l₁ <;> decide
+
+/-- Lifting a keep-out `uomega` arm to the transported spellings yields a `ClosureEntry`. -/
+theorem closureEntry_keep_entry {tv d : Nat} {r : Reg d} {mC : Modality}
+    {bIn bIn₁ bBodyOut₁ : CtxEntry tv d}
+    (hty : bIn₁.ty = bIn.ty) (hlo : bIn₁.loans = bIn.loans)
+    (hwf : bIn.ty.wfAt r = true) (hmu : mC.upper ≠ .u0)
+    (hm : modWk bIn₁.mod bIn.mod = true) (hu : bIn.mod.upper = .uomega)
+    (hBOty : bBodyOut₁.ty = bIn.ty) (hBOlo : bBodyOut₁.loans = bIn.loans)
+    (hBOdis : bBodyOut₁.mod.discharged = true) :
+    ClosureEntry r mC bIn₁ ⟨bIn₁.ty, ⟨.l0, .uomega⟩, bIn₁.loans⟩ bBodyOut₁ bIn₁ := by
+  obtain ⟨ty, md, ls⟩ := bIn
+  obtain ⟨ty₁, md₁, ls₁⟩ := bIn₁
+  obtain ⟨tyB, mdB, lsB⟩ := bBodyOut₁
+  obtain ⟨ml, mu⟩ := mC
+  obtain ⟨l, u⟩ := md
+  obtain ⟨l₁, u₁⟩ := md₁
+  refine ⟨rfl, hBOty.trans hty.symm, rfl, rfl, hBOlo.trans hlo.symm, rfl, hBOdis, ?_⟩
+  refine Or.inr ⟨?_, hmu, ?_⟩
+  · rw [hty]; exact hwf
+  · revert hmu hm hu
+    cases mu <;> cases ml <;> cases u <;> cases l <;> cases u₁ <;> cases l₁ <;>
+      dsimp only <;> decide
 
 /-- Lifting a captured arm to the transported spellings yields a `ClosureEntry`. -/
 theorem closureEntry_arm_entry {tv d : Nat} {r : Reg d} {mC : Modality}
@@ -977,17 +1047,23 @@ theorem closureEntry_exists {tv d : Nat} {r : Reg d} {mC : Modality}
       rw [hzero]
       exact closureBodyIn_mod_zero (mC := mC) (mIn := bIn₁.mod)
     · rw [hout]; exact hm
-  · -- captured: recompute the arm from the earlier input modality
-    obtain ⟨hwf, hmu, hlive, hbodyEq, houtEq⟩ := closureEntry_captured h hdead
-    have hbodyLive : bBodyIn.mod.upper ≠ .u0 := hdead
-    have harm : closureArmIn mC bIn.mod ≠ Modality.zero := by
-      intro hc
-      exact hbodyLive (by rw [hbodyEq, hc]; rfl)
-    obtain ⟨-, hwkOut, -⟩ := closureArm_transport hmu hm harm
-    refine ⟨⟨bIn₁.ty, closureArmOut mC bIn₁.mod, bIn₁.loans⟩, ?_, ?_⟩
-    · rw [closureBodyIn_live hbodyLive]
-      exact closureEntry_arm_entry hty hlo hwf hmu hm harm hBOty hBOlo hBOdis
-    · rw [houtEq]; exact hwkOut
+  · by_cases hkeep : bBodyIn.mod = ⟨.l0, .uomega⟩
+    · -- keep-out `uomega` arm: body entry stays `⟨l0, uomega⟩`, leftover stays `bIn₁`
+      obtain ⟨hwf, hmu, hu, hout⟩ := closureEntry_keep h hkeep
+      refine ⟨bIn₁, ?_, ?_⟩
+      · rw [hkeep, closureBodyIn_keep]
+        exact closureEntry_keep_entry hty hlo hwf hmu hm hu hBOty hBOlo hBOdis
+      · rw [hout]; exact hm
+    · -- captured: recompute the arm from the earlier input modality
+      obtain ⟨hwf, hmu, hlive, hbodyEq, houtEq⟩ := closureEntry_captured h hdead hkeep
+      have harm : closureArmIn mC bIn.mod ≠ Modality.zero := by
+        intro hc
+        exact hdead (by rw [hbodyEq, hc]; rfl)
+      obtain ⟨-, hwkOut, -⟩ := closureArm_transport hmu hm harm
+      refine ⟨⟨bIn₁.ty, closureArmOut mC bIn₁.mod, bIn₁.loans⟩, ?_, ?_⟩
+      · rw [closureBodyIn_live hdead hkeep]
+        exact closureEntry_arm_entry hty hlo hwf hmu hm harm hBOty hBOlo hBOdis
+      · rw [houtEq]; exact hwkOut
 
 /-! ## S-5e-2 — the entrywise output invariant for `typing_modMorphism`
 

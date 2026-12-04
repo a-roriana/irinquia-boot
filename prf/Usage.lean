@@ -124,15 +124,17 @@ def ClosureEntry {tv d : Nat} (r : Reg d) (m : Modality)
      | .uomega, .l0, ⟨l, .uomega⟩ =>
          bBodyIn.mod = ⟨.l0, .uomega⟩ ∧ bOut.mod = ⟨l, .uomega⟩
      | .uomega, .l1, ⟨l, .uomega⟩ =>
-         bBodyIn.mod = ⟨l, .uomega⟩ ∧ bOut.mod = ⟨.l0, .uomega⟩
+         (bBodyIn.mod = ⟨l, .uomega⟩ ∧ bOut.mod = ⟨.l0, .uomega⟩) ∨
+         (bBodyIn.mod = ⟨.l0, .uomega⟩ ∧ bOut.mod = ⟨l, .uomega⟩)
      | .u1, .l0, ⟨.l0, .u1⟩ =>
          bBodyIn.mod = ⟨.l0, .u1⟩ ∧ bOut.mod = ⟨.l0, .u0⟩
      | .u1, .l0, ⟨l, .uomega⟩ =>
          bBodyIn.mod = ⟨.l0, .uomega⟩ ∧ bOut.mod = ⟨l, .uomega⟩
      | .u1, .l1, ⟨_, .u1⟩ =>
          bBodyIn.mod = bIn.mod ∧ bOut.mod = ⟨.l0, .u0⟩
-     | .u1, .l1, ⟨_, .uomega⟩ =>
-         bBodyIn.mod = bIn.mod ∧ bOut.mod = ⟨.l0, .uomega⟩
+     | .u1, .l1, ⟨l, .uomega⟩ =>
+         (bBodyIn.mod = bIn.mod ∧ bOut.mod = ⟨.l0, .uomega⟩) ∨
+         (bBodyIn.mod = ⟨.l0, .uomega⟩ ∧ bOut.mod = ⟨l, .uomega⟩)
      | _, _, _ => False) )
 
 /-- Pointwise closure capture and leftover accounting across a context `Γ_in`. -/
