@@ -19,25 +19,32 @@
 (import std:elab:sugar)
 (import std:elab:ref)
 (import std:elab:build)
+(import std:elab:print)
 
 ;;; Does any installed rule set claim this head?
 (define #:pub [(elab-all-claim [head String]) Bool]
   (if (elab-sugar-claim head)
     #t
-    (if (elab-ref-claim head) #t (elab-build-claim head))))
+    (if (elab-ref-claim head) #t
+      (if (elab-build-claim head) #t (elab-print-claim head)))))
 
 ;;; The first rule that actually *changes* the form wins; a rule that returns
 ;;; its input byte-identical did not own it, so the next one gets a turn.
 ;;; Returning the input unchanged all the way out leaves the form for the core
 ;;; elaborator (which then reports an unknown head, or elaborates it normally).
+;;;
+;;; The dispatch goes through the `*-claim` tables first.  Every rule set claims
+;;; *exactly* the heads its rewrite handles, and the four claim tables are
+;;; disjoint, so the head selects at most one rule: the old unconditional
+;;; cascade parsed the full source text of every claimed form once per rule set
+;;; (every `let`, the most common form in the tree, was parsed for `format` too),
+;;; which made the pre-pass quadratic in the size of every enclosing form.  Keep
+;;; the claim tables disjoint when adding a rule.
 (define #:pub [(elab-all-rewrite [head String] [form String]) String]
-  (let ((a #:of String (elab-sugar-rewrite head form)))
-    (if (not (str= a form))
-      a
-      (let ((b #:of String (elab-ref-rewrite head form)))
-        (if (not (str= b form))
-          b
-          (elab-build-rewrite head form))))))
+  (if (elab-sugar-claim head) (elab-sugar-rewrite head form)
+    (if (elab-ref-claim head) (elab-ref-rewrite head form)
+      (if (elab-build-claim head) (elab-build-rewrite head form)
+        (if (elab-print-claim head) (elab-print-rewrite head form) form)))))
 
 ;;; The algebra an assembled compiler installs lives in the *entry point*
 ;;; (`compiler.irq`, or the entry `std/build.irq` generates): a `#:pub`

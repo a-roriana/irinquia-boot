@@ -60,7 +60,19 @@
 ;;; --- `lease` ----------------------------------------------------------------
 
 ;;; `(let (((lease r) e) rest ...) body ...)`
+;;;
+;;; Every `let` in the tree is offered to this rule, and the overwhelming
+;;; majority are ordinary lets.  A `lease` pattern must literally mention
+;;; `lease` somewhere in the binding, so a byte search first turns the common
+;;; case into one linear scan over the form's own text instead of a full
+;;; `sx-parts` parse (which allocates one copy per sub-datum and was the
+;;; dominant cost of the whole pre-pass).
 (define [(sx-lease [form String]) String]
+  (if (< (str-find form "lease") 0)
+    form
+    (sx-lease* form)))
+
+(define [(sx-lease* [form String]) String]
   (let ((a #:of (Vec String) (sx-args form)))
     (if (< (vec-len a) 2)
       form

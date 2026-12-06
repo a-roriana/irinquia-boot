@@ -234,16 +234,11 @@ fn stage1_marks_tail_calls_only_outside_setjmp_frames() {
     // record of their own frame.
     let ir = stage1_emit_ir(&stage1, &dir, "effects", EFFECTS);
     let effects_fns = functions(&ir);
-    let setjmp_frames: Vec<&String> = effects_fns.iter().filter(|f| f.contains("_setjmp")).collect();
-    assert!(
-        !setjmp_frames.is_empty(),
-        "no perform site in the effects module:\n{ir}"
-    );
+    let setjmp_frames: Vec<&String> =
+        effects_fns.iter().filter(|f| f.contains("_setjmp")).collect();
+    assert!(!setjmp_frames.is_empty(), "no perform site in the effects module:\n{ir}");
     for frame in setjmp_frames {
-        assert!(
-            !frame.contains("tail call"),
-            "a `_setjmp` frame was tail-optimised:\n{frame}"
-        );
+        assert!(!frame.contains("tail call"), "a `_setjmp` frame was tail-optimised:\n{frame}");
     }
 
     let _ = fs::remove_dir_all(&dir);

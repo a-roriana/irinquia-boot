@@ -1,0 +1,161 @@
+;;; std/elab/print.irq — `format` and variadic print/println/eprint/eprintln.
+;;;
+;;; One-argument `print` / `println` / `eprint` keep their core meaning (plain
+;;; string primitives), so existing code is byte-for-byte compatible.  With two
+;;; or more arguments the first must be a string literal and is compiled into a
+;;; left-to-right `let` chain plus `str-concat`:
+;;;
+;;;   (println "x={} y={:u}" a b)
+;;;   ~~> (let ((__fmt_0 a))
+;;;         (let ((__fmt_1 b))
+;;;           (println (str-concat "x=" (str-concat (Display:display __fmt_0)
+;;;                                  (str-concat " y=" (Uneval:uneval __fmt_1)))))))
+;;;
+;;; Placeholders: `{}` -> Display, `{:u}` / `{:?}` -> Uneval, `{{` / `}}` are
+;;; literal braces.  `eprintln` always appends a newline, even for one string.
+
+(module std:elab:print)
+
+(import std:elab:base)
+
+(define-type PrintParts
+  (PrintParts [parts (Vec String)] [used Int] [ok Bool]))
+
+(define #:pub [(elab-print-claim [head String]) Bool]
+  (if (str= head "format") #t
+    (if (str= head "print") #t
+      (if (str= head "println") #t
+        (if (str= head "eprint") #t
+          (if (str= head "eprintln") #t #f))))))
+
+;;; `"..."` literal?  Return its body when yes, "" when no.
+(define [(fmt-literal? [s String]) Bool]
+  (and (>= (str-len s) 2)
+       (= (str-at s 0) 34)
+       (= (str-at s (- (str-len s) 1)) 34)))
+
+(define [(fmt-body [s String]) String]
+  (str-sub s 1 (- (str-len s) 2)))
+
+(define [(esc-char [c Int]) String]
+  (if (= c 34) "\\\""
+    (if (= c 92) "\\\\"
+      (if (= c 10) "\\n"
+        (if (= c 9) "\\t" (char->str c))))))
+
+(define [(quote-text [s String]) String]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int 0) (out #:of String "\""))
+      (if (>= i n)
+          (str-concat out "\"")
+          (loop (+ i 1) (str-concat out (esc-char (str-at s i))))))))
+
+;;; Push the pending literal (when non-empty).
+(define [(push-lit [parts (Vec String)] [lit String]) Unit]
+  (if (= (str-len lit) 0)
+      (Unit)
+      (begin (vec-push! parts (quote-text lit)) (Unit))))
+
+(define [(plan-at [body String] [argc Int] [i Int] [lit String]
+                 [used Int] [ok Int] [parts (Vec String)]) PrintParts]
+  (let ((n #:of Int (str-len body)))
+    (if (>= i n)
+        (begin (push-lit parts lit) (PrintParts parts used (= ok 1)))
+        (let ((c #:of Int (str-at body i)))
+          (if (= c 123)
+              (if (and (< (+ i 1) n) (= (str-at body (+ i 1)) 123))
+                  (plan-at body argc (+ i 2) (str-concat lit "{") used ok parts)
+                  (if (and (< (+ i 1) n) (= (str-at body (+ i 1)) 125))
+                      (begin
+                        (begin
+                          (push-lit parts lit)
+                          (vec-push! parts
+                            (str-concat "(display __fmt_"
+                              (str-concat (int->str used) ")")))
+                          (plan-at body argc (+ i 2) "" (+ used 1)
+                                   (if (>= used argc) 0 ok) parts)))
+                      (if (and (< (+ i 3) n)
+                               (= (str-at body (+ i 1)) 58)
+                               (or (= (str-at body (+ i 2)) 117)
+                                   (= (str-at body (+ i 2)) 63))
+                               (= (str-at body (+ i 3)) 125))
+                          (begin
+                            (begin
+                              (push-lit parts lit)
+                              (vec-push! parts
+                                (str-concat "(uneval __fmt_"
+                                  (str-concat (int->str used) ")")))
+                              (plan-at body argc (+ i 4) "" (+ used 1)
+                                       (if (>= used argc) 0 ok) parts)))
+                          (plan-at body argc (+ i 1) lit used 0 parts))))
+              (if (= c 125)
+                  (if (and (< (+ i 1) n) (= (str-at body (+ i 1)) 125))
+                      (plan-at body argc (+ i 2) (str-concat lit "}") used ok parts)
+                      (plan-at body argc (+ i 1) (str-concat lit "}") used ok parts))
+                  (plan-at body argc (+ i 1) (str-concat lit (char->str c)) used ok parts)))))))
+
+(define [(plan-parts [body String] [argc Int]) PrintParts]
+  (let ((parts #:of (Vec String) (vec-new)))
+    (plan-at body argc 0 "" 0 1 parts)))
+
+(define [(concat-expr [parts (Vec String)]) String]
+  (let ((n #:of Int (vec-len parts)))
+    (if (= n 0)
+        "\"\""
+        (if (= n 1)
+            (vec-at parts 0)
+            (let loop ((i #:of Int (- n 2)) (acc #:of String (vec-at parts (- n 1))))
+              (if (< i 0)
+                  acc
+                  (loop (- i 1)
+                    (str-concat "(str-concat "
+                      (str-concat (vec-at parts i)
+                        (str-concat " " (str-concat acc ")")))))))))))
+
+;;; `(let ((__fmt_0 a)) ... body)` around the generated expression.
+(define [(bind-args [args (Vec String)] [i Int] [body String]) String]
+  (if (>= i (vec-len args))
+      body
+      (bind-args args (+ i 1)
+        (str-concat "(let ((__fmt_"
+          (str-concat (int->str i)
+            (str-concat " " (str-concat (vec-at args i)
+              (str-concat ")) " (str-concat body ")")))))))))
+
+(define [(sink-expr [head String] [expr String]) String]
+  (if (str= head "format")
+      expr
+      (if (str= head "eprintln")
+          (str-concat "(begin (eprint "
+            (str-concat expr ") (eprint \"\\n\"))"))
+          (str-concat "("
+            (str-concat head
+              (str-concat " "
+                (str-concat expr ")")))))))
+
+(define [(sink-call [head String] [fmt String] [args (Vec String)]) String]
+  (let ((p #:of PrintParts (plan-parts (fmt-body fmt) (vec-len args))))
+    (if (. p ok)
+        (bind-args args 0 (sink-expr head (concat-expr (. p parts))))
+        "")))
+
+(define #:pub [(elab-print-rewrite [head String] [form String]) String]
+  (let ((args #:of (Vec String) (sx-args form)))
+    (if (= (vec-len args) 0)
+        form
+        (if (str= head "eprintln")
+            (if (not (fmt-literal? (vec-at args 0)))
+                form
+                (if (= (vec-len args) 1)
+                    (str-concat "(begin (eprint "
+                      (str-concat (vec-at args 0) ") (eprint \"\\n\"))"))
+                    (let ((r #:of String (sink-call head (vec-at args 0)
+                                     (sx-from args 1))))
+                      (if (= (str-len r) 0) form r))))
+            (if (< (vec-len args) 2)
+                form
+                (if (not (fmt-literal? (vec-at args 0)))
+                    form
+                    (let ((r #:of String (sink-call head (vec-at args 0)
+                                     (sx-from args 1))))
+                      (if (= (str-len r) 0) form r))))))))

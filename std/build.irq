@@ -93,6 +93,405 @@
 
 ;;; --- small string helpers (private) --------------------------------------
 
+;;; `#t` iff `s` starts with `p`.
+(define [(build:prefix? [s String] [p String]) Bool]
+  (if (< (str-len s) (str-len p))
+      #f
+      (str= (str-sub s 0 (str-len p)) p)))
+
+;;; Split `s` on the byte `ch`, keeping empty fields (a trailing separator
+;;; yields a trailing empty field).
+(define [(build:split [s String] [ch Int]) (Vec String)]
+  (let ((n #:of Int (str-len s))
+        (out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 0) (start #:of Int 0))
+      (if (>= i n)
+          (begin
+            (vec-push! out (str-sub s start (- n start)))
+            out)
+          (if (= (str-at s i) ch)
+              (begin
+                (vec-push! out (str-sub s start (- i start)))
+                (loop (+ i 1) (+ i 1)))
+              (loop (+ i 1) start))))))
+
+;;; Split on runs of ASCII whitespace, dropping empty fields.
+(define [(build:words [s String]) (Vec String)]
+  (let ((n #:of Int (str-len s))
+        (out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 0))
+      (if (>= i n)
+          out
+          (if (build:is-space? (str-at s i))
+              (loop (+ i 1))
+              (let ((e #:of Int (build:word-end s i)))
+                (begin
+                  (vec-push! out (str-sub s i (- e i)))
+                  (loop e))))))))
+
+;;; `#t` iff `path` has content to read (manifests are never empty).  This uses
+;;; only the `read-file` primitive so `std:build` bootstraps with the Rust
+;;; stage 0 as well.
+(define [(build:file-exists? [path String]) Bool]
+  (> (str-len (read-file path)) 0))
+
+(define [(build:is-space? [c Int]) Bool]
+  (or (= c 32) (= c 9) (= c 10) (= c 13)))
+
+(define [(build:word-end [s String] [pos Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int pos))
+      (if (>= i n)
+          i
+          (if (build:is-space? (str-at s i)) i (loop (+ i 1)))))))
+
+;;; Join the non-empty strings in `parts` with `sep`.
+(define [(build:join-with [parts (Vec String)] [sep String]) String]
+  (let ((n #:of Int (vec-len parts)))
+    (let loop ((i #:of Int 0) (acc #:of String "") (first #:of Bool #t))
+      (if (>= i n)
+          acc
+          (let ((p #:of String (vec-at parts i)))
+            (if (> (str-len p) 0)
+                (loop (+ i 1)
+                      (if first p (str-concat acc (str-concat sep p)))
+                      #f)
+                (loop (+ i 1) acc first)))))))
+
+;;; Join the non-empty strings in `parts` with a single space.
+(define [(build:join-space [parts (Vec String)]) String]
+  (build:join-with parts " "))
+
+;;; Join the non-empty strings in `parts` with newlines.
+(define [(build:join-nl [parts (Vec String)]) String]
+  (build:join-with parts "\n"))
+
+;;; --- cross-repository `(dep ...)` expansion -------------------------------
+;;;
+;;; A `(dep id #:path P)` clause is projected as a plain `-M id=P`, which only
+;;; works when `P` exposes a flat `id` prefix.  A real dependency is itself a
+;;; `(project ...)`: the dependent compiler command needs one
+;;; `-M <module-root>=P/<root>` per `(lib ...)`, the transitive `(dep ...)`s,
+;;; and any `(c-obj ...)` / `#:link-flags` inputs.  The expansion happens in
+;;; `build:exe-cmd` (exec mode only), so `--plan` stays a pure listing.
+;;;
+;;; Only a handful of bytes of Irinquia's reader are needed, so the manifest is
+;;; scanned directly: parentheses and quoted strings are tokens, `;` comments
+;;; are skipped, and every `(lib ...)` / `(dep ...)` / `(c-obj ...)` form is
+;;; read by its direct (depth-1) tokens.
+
+(define [(build:skip-to-nl [s String] [pos Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int pos))
+      (if (>= i n)
+          i
+          (if (= (str-at s i) 10) (+ i 1) (loop (+ i 1)))))))
+
+;;; Skip a `#| ... |#` block comment (nested) starting just past its `#|`.
+(define [(build:skip-block [s String] [pos Int] [depth Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int pos) (d #:of Int depth))
+      (if (>= i n)
+          i
+          (if (and (< (+ i 1) n)
+                   (= (str-at s i) 35) (= (str-at s (+ i 1)) 124))
+              (loop (+ i 2) (+ d 1))
+              (if (and (< (+ i 1) n)
+                       (= (str-at s i) 124) (= (str-at s (+ i 1)) 35))
+                  (if (= d 1) (+ i 2) (loop (+ i 2) (- d 1)))
+                  (loop (+ i 1) d)))))))
+
+(define [(build:string-end [s String] [pos Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int pos))
+      (if (>= i n)
+          i
+          (if (= (str-at s i) 92) (loop (+ i 2))
+              (if (= (str-at s i) 34) i (loop (+ i 1))))))))
+
+(define [(build:atom-end [s String] [pos Int]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int pos))
+      (if (>= i n)
+          i
+          (let ((c #:of Int (str-at s i)))
+            (if (or (build:is-space? c) (= c 40) (= c 41) (= c 59) (= c 34))
+                i
+                (loop (+ i 1))))))))
+
+;;; Manifest tokens: `(`, `)`, unquoted strings and atoms.
+(define [(build:tokenize [s String]) (Vec String)]
+  (let ((n #:of Int (str-len s))
+        (out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 0))
+      (if (>= i n)
+          out
+          (let ((c #:of Int (str-at s i)))
+            (cond
+              ((build:is-space? c) (loop (+ i 1)))
+              ((= c 59) (loop (build:skip-to-nl s i)))
+              ((and (= c 35) (< (+ i 1) n) (= (str-at s (+ i 1)) 124))
+                (loop (build:skip-block s (+ i 2) 1)))
+              ((or (= c 40) (= c 41))
+                (begin (vec-push! out (str-sub s i 1)) (loop (+ i 1))))
+              ((= c 34)
+                (let ((e #:of Int (build:string-end s (+ i 1))))
+                  (begin
+                    (vec-push! out (str-sub s (+ i 1) (- e (+ i 1))))
+                    (loop (+ e 1)))))
+              (else
+                (let ((e #:of Int (build:atom-end s i)))
+                  (begin (vec-push! out (str-sub s i (- e i))) (loop e))))))))))
+
+;;; Index just past the `)` matching the `(` at `i`.
+(define [(build:form-end [t (Vec String)] [i Int]) Int]
+  (let ((n #:of Int (vec-len t)))
+    (let loop ((j #:of Int i) (d #:of Int 0))
+      (if (>= j n)
+          j
+          (let ((x #:of String (vec-at t j)))
+            (cond
+              ((str= x "(") (loop (+ j 1) (+ d 1)))
+              ((str= x ")") (if (<= d 1) (+ j 1) (loop (+ j 1) (- d 1))))
+              (else (loop (+ j 1) d))))))))
+
+;;; The tokens at depth 1 of the form between `from` and `to`.
+(define [(build:direct [t (Vec String)] [from Int] [to Int]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int from) (d #:of Int 0))
+      (if (>= i to)
+          out
+          (let ((x #:of String (vec-at t i)))
+            (cond
+              ((str= x "(") (loop (+ i 1) (+ d 1)))
+              ((str= x ")") (loop (+ i 1) (if (> d 0) (- d 1) 0)))
+              ((> d 0) (loop (+ i 1) d))
+              (else (begin (vec-push! out x) (loop (+ i 1) d)))))))))
+
+;;; The value after keyword `kw`, or "".
+(define [(build:kw [d (Vec String)] [kw String]) String]
+  (let loop ((i #:of Int 0))
+    (if (>= i (vec-len d))
+        ""
+        (if (str= (vec-at d i) kw)
+            (if (< (+ i 1) (vec-len d)) (vec-at d (+ i 1)) "")
+            (loop (+ i 1))))))
+
+;;; Scan one manifest into the four clause tables (`lib`, `dep`, `c-obj`,
+;;; `#:link-flags`).  Each entry is a tab-separated field list.
+(define [(build:first-tok [d (Vec String)]) String]
+  (if (> (vec-len d) 0) (vec-at d 0) ""))
+
+;;; Three tab-separated fields.
+(define [(build:tab3 [a String] [b String] [c String]) String]
+  (str-concat a (str-concat "\t" (str-concat b (str-concat "\t" c)))))
+
+;;; Record one `(`-headed manifest form in the clause tables.
+(define [(build:scan-form [t (Vec String)] [i Int] [e Int]
+                          [libs (Vec String)] [deps (Vec String)]
+                          [objs (Vec String)] [lds (Vec String)]) Unit]
+  (let ((head #:of String (if (< (+ i 1) (vec-len t)) (vec-at t (+ i 1)) ""))
+        (d #:of (Vec String) (build:direct t (+ i 2) (- e 1))))
+    (begin
+      (if (str= head "lib")
+          (begin
+            (vec-push! libs
+              (build:tab3 (build:first-tok d)
+                (build:kw d "#:root") (build:kw d "#:module-root")))
+            (build:scan-ld d lds))
+          (Unit))
+      (if (str= head "dep")
+          (vec-push! deps
+            (build:tab3 (build:first-tok d) (build:kw d "#:path") ""))
+          (Unit))
+      (if (str= head "c-obj")
+          (vec-push! objs
+            (build:tab3 (build:first-tok d)
+              (build:kw d "#:src") (build:kw d "#:cflags")))
+          (Unit))
+      (if (or (str= head "exe") (str= head "lib"))
+          (build:scan-ld d lds)
+          (Unit))
+      (Unit))))
+
+;;; Scan one manifest into the four clause tables (`lib`, `dep`, `c-obj`,
+;;; `#:link-flags`).  Each entry is a tab-separated field list.
+(define [(build:scan-manifest [text String] [libs (Vec String)] [deps (Vec String)]
+                              [objs (Vec String)] [lds (Vec String)]) Unit]
+  (let ((t #:of (Vec String) (build:tokenize text))
+        (n #:of Int (vec-len t)))
+    (let loop ((i #:of Int 0))
+      (if (>= i n)
+          (Unit)
+          (if (str= (vec-at t i) "(")
+              (let ((e #:of Int (build:form-end t i)))
+                (begin
+                  (build:scan-form t i e libs deps objs lds)
+                  (loop (+ i 1))))
+              (loop (+ i 1)))))))
+
+(define [(build:scan-ld [d (Vec String)] [lds (Vec String)]) Unit]
+  (let ((lf #:of String (build:kw d "#:link-flags")))
+    (if (> (str-len lf) 0)
+        (begin (vec-push! lds lf) (Unit))
+        (Unit))))
+
+;;; `P/rel`, or `rel` when absolute.
+(define [(build:resolve-rel [p String] [rel String]) String]
+  (if (and (> (str-len rel) 0) (= (str-at rel 0) 47))
+      rel
+      (if (= (str-len p) 0)
+          rel
+          (str-concat p (str-concat "/" rel)))))
+
+(define [(build:seen-path? [seen (Vec String)] [p String]) Bool]
+  (let loop ((i #:of Int 0))
+    (if (>= i (vec-len seen))
+        #f
+        (if (str= (vec-at seen i) p) #t (loop (+ i 1))))))
+
+;;; One `-M <module-root>=P/<root>` line for a scanned `(lib ...)` entry.
+(define [(build:lib-map [p String] [f (Vec String)]) String]
+  (let ((id #:of String (if (> (vec-len f) 0) (vec-at f 0) ""))
+        (root #:of String (if (> (vec-len f) 1) (vec-at f 1) ""))
+        (mr #:of String (if (> (vec-len f) 2) (vec-at f 2) "")))
+    (let ((prefix #:of String (if (= (str-len mr) 0) id mr))
+          (dir #:of String (if (= (str-len root) 0) p (str-concat p (str-concat "/" root)))))
+      (str-concat "-M " (str-concat prefix (str-concat "=" dir))))))
+
+;;; Expand one dependency path into `-M` lines plus the `@@OBJ` / `@@LD`
+;;; markers `build:dep-bundle` turns into compiled objects and link flags.
+(define [(build:dep-expand [id String] [path String] [seen (Vec String)] [depth Int]) String]
+  ;; Dependencies are deduplicated by *id* (the identity a `(dep ...)` clause
+  ;; names), so `A -> B -> A` terminates even when the relative spellings of
+  ;; the two paths differ; the depth cap is a second line of defence.
+  (if (or (> depth 16) (build:seen-path? seen id))
+      ""
+      (let ((mf #:of String (str-concat path "/build.irq")))
+        (if (not (build:file-exists? mf))
+            (str-concat "-M " (str-concat id (str-concat "=" path)))
+            (begin
+              (vec-push! seen id)
+              (let ((libs #:of (Vec String) (vec-new))
+                    (deps #:of (Vec String) (vec-new))
+                    (objs #:of (Vec String) (vec-new))
+                    (lds #:of (Vec String) (vec-new))
+                    (out #:of (Vec String) (vec-new)))
+                (begin
+                  (build:scan-manifest (read-file mf) libs deps objs lds)
+                  ;; `lib` clauses give the prefix mapping; a dependency with
+                  ;; no `lib` keeps the historical flat `-M id=P` fallback.
+                  (let loop ((i #:of Int 0))
+                    (if (>= i (vec-len libs))
+                        (Unit)
+                        (begin
+                          (vec-push! out (build:lib-map path (build:split (vec-at libs i) 9)))
+                          (loop (+ i 1)))))
+                  (if (= (vec-len libs) 0)
+                      (vec-push! out (str-concat "-M " (str-concat id (str-concat "=" path))))
+                      (Unit))
+                  ;; Transitive dependencies, with `P/` relative resolution.
+                  (let loop ((i #:of Int 0))
+                    (if (>= i (vec-len deps))
+                        (Unit)
+                        (let ((f #:of (Vec String) (build:split (vec-at deps i) 9)))
+                          (begin
+                            (vec-push! out
+                              (build:dep-expand (if (> (vec-len f) 0) (vec-at f 0) "")
+                                (build:resolve-rel path (if (> (vec-len f) 1) (vec-at f 1) ""))
+                                seen (+ depth 1)))
+                            (loop (+ i 1))))))
+                  ;; C objects are compiled lazily into the *current* project's
+                  ;; `target/obj` (never into the dependency's source tree).
+                  (let loop ((i #:of Int 0))
+                    (if (>= i (vec-len objs))
+                        (Unit)
+                        (let ((f #:of (Vec String) (build:split (vec-at objs i) 9)))
+                          (let ((oid #:of String (if (> (vec-len f) 0) (vec-at f 0) ""))
+                                (src #:of String (if (> (vec-len f) 1) (vec-at f 1) ""))
+                                (cflags #:of String (if (> (vec-len f) 2) (vec-at f 2) "")))
+                            (begin
+                              (vec-push! out
+                                (str-concat "@@OBJ\t"
+                                  (str-concat "target/obj/"
+                                    (str-concat id
+                                      (str-concat "__"
+                                        (str-concat oid
+                                          (str-concat ".o\t"
+                                            (str-concat (build:resolve-rel path src)
+                                              (str-concat "\t" cflags)))))))))
+                              (loop (+ i 1)))))))
+                  (let loop ((i #:of Int 0))
+                    (if (>= i (vec-len lds))
+                        (Unit)
+                        (begin
+                          (vec-push! out (str-concat "@@LD\t" (vec-at lds i)))
+                          (loop (+ i 1)))))
+                  (build:join-nl out))))))))
+
+;;; Replace each `-M id=P` dep spec whose `P/build.irq` exists with its
+;;; expanded flags, recursively and cycle-safely.
+(define [(build:expand-deps [deps String]) String]
+  (let ((w #:of (Vec String) (build:words deps))
+        (out #:of (Vec String) (vec-new))
+        (seen #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len w))
+          (build:join-space out)
+          (let ((x #:of String (vec-at w i)))
+            (if (and (str= x "-M") (< (+ i 1) (vec-len w)))
+                (let ((spec #:of String (vec-at w (+ i 1)))
+                      (eq #:of Int (str-find (vec-at w (+ i 1)) "=")))
+                  (if (>= eq 0)
+                      (let ((id #:of String (str-sub spec 0 eq))
+                            (p #:of String (str-sub spec (+ eq 1) (- (str-len spec) (+ eq 1)))))
+                        (let ((one #:of String
+                                (if (build:file-exists? (str-concat p "/build.irq"))
+                                    (build:dep-expand id p seen 0)
+                                    (str-concat "-M " spec))))
+                          (begin
+                            (vec-push! out one)
+                            (loop (+ i 2)))))
+                      (begin (vec-push! out x) (loop (+ i 1)))))
+                (begin (vec-push! out x) (loop (+ i 1)))))))))
+
+;;; Compile the dependency c-objects and split the expanded deps into
+;;; `-M`/`-I` flags, object files and link flags.
+(define [(build:dep-bundle [deps String]) DepBundle]
+  (let ((lines #:of (Vec String) (build:split (build:expand-deps deps) 10))
+        (flags #:of (Vec String) (vec-new))
+        (objects #:of (Vec String) (vec-new))
+        (ld #:of (Vec String) (vec-new)))
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len lines))
+          (DepBundle (build:join-space flags) objects (build:join-space ld))
+          (let ((ln #:of String (vec-at lines i)))
+            (if (= (str-len ln) 0)
+                (loop (+ i 1))
+                (if (build:prefix? ln "@@OBJ\t")
+                    (let ((f #:of (Vec String) (build:split ln 9)))
+                      (let ((out #:of String (if (> (vec-len f) 1) (vec-at f 1) ""))
+                            (src #:of String (if (> (vec-len f) 2) (vec-at f 2) ""))
+                            (cflags #:of String (if (> (vec-len f) 3) (vec-at f 3) "")))
+                        (begin
+                          (build:sh
+                            (str-concat (build:cc)
+                              (str-concat " -c "
+                                (str-concat src
+                                  (str-concat " -o "
+                                    (str-concat out
+                                      (if (= (str-len cflags) 0) "" (str-concat " " cflags))))))))
+                          (vec-push! objects out)
+                          (loop (+ i 1)))))
+                    (if (build:prefix? ln "@@LD\t")
+                        (begin
+                          (vec-push! ld (str-sub ln 5 (- (str-len ln) 5)))
+                          (loop (+ i 1)))
+                        (begin (vec-push! flags ln) (loop (+ i 1)))))))))))
+
+(define-type DepBundle
+  (DepBundle [flags String] [objects (Vec String)] [ld String]))
+
 ;;; `"<s>"` — a quoted argument.
 (define [(q [s String]) String]
   (str-concat "\"" (str-concat s "\"")))
@@ -163,21 +562,66 @@
 ;;; The two-phase exe command: the driver compiles and links the root with
 ;;; the c-objects and link flags carried in `IRQ_LD_EXTRA` (both drivers
 ;;; splice that variable into a shell command, so `$(...)` still expands).
+;;; `IRQ_STD_DIR`, or the tree's own `std` when unset.
+(define [(build:std-dir) String]
+  (let ((e #:of String (manual-proof "IRQ_STD_DIR names the std tree; unset reads as the default"
+                       (irq_getenv "IRQ_STD_DIR"))))
+    (if (> (str-len e) 0) e "std")))
+
+;;; The `selfhost` source directory next to `std/` (or `selfhost` in-tree).
+(define [(build:selfhost-dir) String]
+  (let ((cand #:of String (str-concat (build:std-dir) "/../selfhost")))
+    (if (build:file-exists? (str-concat cand "/driver.irq"))
+        cand
+        "selfhost")))
+
+;;; Append every non-empty link flag in order.
+(define [(build:ld-join [parts (Vec String)]) String]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len parts))
+            (Unit)
+            (let ((p #:of String (vec-at parts i)))
+              (begin
+                (if (> (str-len p) 0) (vec-push! out p) (Unit))
+                (loop (+ i 1))))))
+      (build:join-space out))))
+
+;;; The two-phase exe command: the driver compiles and links the root with
+;;; the c-objects and link flags carried in `IRQ_LD_EXTRA` (both drivers
+;;; splice that variable into a shell command, so `$(...)` still expands).
+;;; Any `IRQ_LD_EXTRA` already in the environment is preserved and extended,
+;;; never overwritten, and dependency `(c-obj ...)` / `#:link-flags` inputs
+;;; are folded in from the expanded `(dep ...)` clauses.
 (define [(build:exe-cmd [id String] [root String] [module-root String]
                         [deps String] [objects String] [link-flags String]) String]
-  (let ((ld #:of String (if (= (str-len link-flags) 0)
-                         objects
-                         (str-concat objects (str-concat " " link-flags)))))
-    (str-concat "IRQ_LD_EXTRA='" 
-      (str-concat ld
-        (str-concat "' "
-          (str-concat (build:compiler)
-            (str-concat " "
-              (str-concat root
-                (str-concat " --build -o "
-                  (str-concat (build:bin-file id)
-                    (str-concat " "
-                      (str-concat deps (build:mr-flag root module-root)))))))))))))
+  (let ((b #:of DepBundle (build:dep-bundle deps))
+        (ext #:of String (manual-proof "IRQ_LD_EXTRA carries extra link flags; unset reads as empty"
+                           (irq_getenv "IRQ_LD_EXTRA")))
+        (parts #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! parts ext)
+      (vec-push! parts objects)
+      (vec-push! parts link-flags)
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len (. b objects)))
+            (Unit)
+            (begin
+              (vec-push! parts (vec-at (. b objects) i))
+              (loop (+ i 1)))))
+      (vec-push! parts (. b ld))
+      (str-concat "IRQ_LD_EXTRA='"
+        (str-concat (build:ld-join parts)
+          (str-concat "' "
+            (str-concat (build:compiler)
+              (str-concat " "
+                (str-concat root
+                  (str-concat " --build -o "
+                    (str-concat (build:bin-file id)
+                      (str-concat " "
+                        (str-concat (. b flags)
+                          (build:mr-flag root module-root))))))))))))))
 
 ;;; --- `#:elab (...)`: the generated, selectively-linked compiler entry ------
 ;;;
@@ -370,7 +814,11 @@
             (if (write-file entry (build:elab-entry id elab))
               (Unit)
               (begin (eprint "irq-build: cannot write ") (eprint entry) (exit 1)))
-            (build:sh (build:exe-cmd id entry module-root (str-concat deps " -M selfhost=selfhost -M std=std") objects link-flags)))
+            (build:sh (build:exe-cmd id entry module-root
+                        (str-concat deps
+                          (str-concat " -M selfhost=" (str-concat (build:selfhost-dir)
+                            (str-concat " -M std=" (build:std-dir)))))
+                        objects link-flags)))
           (Unit))
         (continue k (Exe id root module-root deps objects link-flags out)))))
   (define #:effect (build-step [name String] [body (fn Unit)] #:cont k)

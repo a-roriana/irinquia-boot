@@ -25,6 +25,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <pthread.h>
 
 /* ------------------------------------------------------------------------- */
 /* Support                                                                   */
@@ -39,12 +45,8 @@ static void* irq_alloc(size_t bytes) {
   return memory;
 }
 
-static char* irq_strdup(const char* text) {
-  size_t length = strlen(text);
-  char* copy = (char*)irq_alloc(length + 1);
-  memcpy(copy, text, length + 1);
-  return copy;
-}
+static char* irq_strdup(const char* text);
+static void irq_note_len(const char* text, size_t length);
 
 void irq_abort(const char* message) {
   fprintf(stderr, "irq: %s\n", message ? message : "aborted");
@@ -110,6 +112,7 @@ char* irq_read_file(const char* path) {
   size_t read = fread(buffer, 1, (size_t)size, file);
   fclose(file);
   buffer[read] = '\0';
+  irq_note_len(buffer, read);
   return buffer;
 }
 
@@ -147,6 +150,7 @@ const char* irq_str_concat(const char* a, const char* b) {
   char* out = (char*)irq_alloc(left_len + right_len + 1);
   memcpy(out, left, left_len);
   memcpy(out + left_len, right, right_len + 1);
+  irq_note_len(out, left_len + right_len);
   return out;
 }
 
@@ -156,18 +160,110 @@ _Bool irq_str_eq(const char* a, const char* b) {
   return strcmp(a, b) == 0;
 }
 
-int64_t irq_str_len(const char* text) { return text ? (int64_t)strlen(text) : 0; }
+/* Length cache for String values.
+ *
+ * `String` is a plain NUL-terminated `char*` crossing the C ABI, so there is no
+ * header to read: a re-computed `strlen` is the only way to know the length.
+ * Every string this runtime *creates* (`irq_strdup`, `irq_str_concat`,
+ * `irq_str_sub`, `irq_read_file`, ...) comes from `irq_alloc` and is never
+ * freed, so its address stays valid and its bytes stay immutable for the whole
+ * process.  Remembering `address -> length` therefore turns the per-character
+ * loops of the lexer, the tokenizer and `std/elab` from
+ * `O(bytes * strlen)` into `O(bytes)`.
+ *
+ * Only lengths recorded *at allocation time* are trusted.  A pointer the cache
+ * does not know (an LLVM string literal, `argv`, `getenv`, or a block produced
+ * by `raw-alloc`/`raw-mem*`) always re-runs `strlen`, so a caller-mutable raw
+ * block keeps the old, byte-accurate semantics.  A buffer that is freed by its
+ * owner (`irq_mkdir_p`'s scratch copy, `irq_list_dir_free`'s entries) is
+ * allocated without registering, so a recycled address can never surface a
+ * stale length.
+ */
+#define IRQ_LEN_INITIAL ((size_t)1 << 12)
+
+typedef struct {
+  const char* text;
+  size_t length;
+} IrqLenEntry;
+
+/* Open-addressed `address -> length` table of every string this runtime
+ * allocated.  Entries are never removed (arena strings are never freed) and the
+ * table doubles when it is half full. */
+static _Thread_local IrqLenEntry* irq_len_table;
+static _Thread_local size_t irq_len_cap;
+static _Thread_local size_t irq_len_used;
+
+static size_t irq_ptr_hash(const char* text) {
+  uintptr_t x = (uintptr_t)text;
+  x ^= x >> 33;
+  x *= (uintptr_t)0xff51afd7ed558ccdULL;
+  x ^= x >> 29;
+  return (size_t)x;
+}
+
+static void irq_len_grow(void) {
+  size_t old_cap = irq_len_cap;
+  IrqLenEntry* old = irq_len_table;
+  size_t cap = old_cap ? old_cap * 2 : IRQ_LEN_INITIAL;
+  IrqLenEntry* table = (IrqLenEntry*)irq_alloc(cap * sizeof(IrqLenEntry));
+  memset(table, 0, cap * sizeof(IrqLenEntry));
+  irq_len_table = table;
+  irq_len_cap = cap;
+  for (size_t i = 0; i < old_cap; i++) {
+    if (!old[i].text) continue;
+    size_t j = irq_ptr_hash(old[i].text) & (cap - 1);
+    while (table[j].text) j = (j + 1) & (cap - 1);
+    table[j] = old[i];
+  }
+}
+
+/* Remember the length of a string this runtime just allocated. */
+static void irq_note_len(const char* text, size_t length) {
+  if (!text) return;
+  if ((irq_len_used + 1) * 2 > irq_len_cap) irq_len_grow();
+  size_t i = irq_ptr_hash(text) & (irq_len_cap - 1);
+  while (irq_len_table[i].text && irq_len_table[i].text != text) {
+    i = (i + 1) & (irq_len_cap - 1);
+  }
+  if (!irq_len_table[i].text) irq_len_used++;
+  irq_len_table[i].text = text;
+  irq_len_table[i].length = length;
+}
+
+/* The length of `text`: an exact lookup for an interned string, `strlen` for a
+ * pointer the table does not know (an LLVM literal, `argv`, `getenv`, or a
+ * caller-mutable `raw-alloc` block).  Only lengths recorded at allocation time
+ * are trusted, so a raw block keeps byte-accurate semantics. */
+static size_t irq_strlen_of(const char* text) {
+  if (!text) return 0;
+  if (!irq_len_cap) return strlen(text);
+  size_t i = irq_ptr_hash(text) & (irq_len_cap - 1);
+  for (;;) {
+    if (!irq_len_table[i].text) return strlen(text);
+    if (irq_len_table[i].text == text) return irq_len_table[i].length;
+    i = (i + 1) & (irq_len_cap - 1);
+  }
+}
+
+static char* irq_strdup(const char* text) {
+  size_t length = strlen(text);
+  char* copy = (char*)irq_alloc(length + 1);
+  memcpy(copy, text, length + 1);
+  irq_note_len(copy, length);
+  return copy;
+}
+
+int64_t irq_str_len(const char* text) { return (int64_t)irq_strlen_of(text); }
 
 int64_t irq_str_at(const char* text, int64_t index) {
   if (!text || index < 0) return 0;
-  size_t length = strlen(text);
-  if ((size_t)index >= length) return 0;
+  if ((size_t)index >= irq_strlen_of(text)) return 0;
   return (int64_t)(unsigned char)text[index];
 }
 
 const char* irq_str_sub(const char* text, int64_t start, int64_t length) {
   if (!text) return irq_strdup("");
-  size_t size = strlen(text);
+  size_t size = irq_strlen_of(text);
   if (start < 0) start = 0;
   if ((size_t)start > size) start = (int64_t)size;
   if (length < 0) length = 0;
@@ -175,6 +271,7 @@ const char* irq_str_sub(const char* text, int64_t start, int64_t length) {
   char* out = (char*)irq_alloc((size_t)length + 1);
   memcpy(out, text + start, (size_t)length);
   out[length] = '\0';
+  irq_note_len(out, (size_t)length);
   return out;
 }
 
@@ -405,6 +502,303 @@ void irq_resume(irq_ctx_t* ctx, void* value) {
   if (!ctx) irq_abort("resume without a continuation");
   ctx->result = value;
   longjmp(*(jmp_buf*)&ctx->jmp[0], 1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Host: filesystem                                                          */
+/* ------------------------------------------------------------------------- */
+/* These are deliberately small POSIX wrappers.  Names are compared as plain
+ * byte strings; UTF-8 paths work because the host filesystem does.
+ * `irq_list_dir` returns a handle holding the directory's entry *names* (no
+ * `.`/`..`), sorted with strcmp so a build is deterministic; the caller pairs
+ * a name with `irq_is_dir(path/name)` if it needs the entry kind. */
+
+typedef struct {
+  char** names;
+  int64_t len;
+  int64_t cap;
+} irq_names_t;
+
+_Bool irq_path_exists(const char* path) {
+  if (!path) return 0;
+  struct stat st;
+  return stat(path, &st) == 0;
+}
+
+_Bool irq_is_dir(const char* path) {
+  if (!path) return 0;
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+_Bool irq_is_file(const char* path) {
+  if (!path) return 0;
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int64_t irq_file_mtime(const char* path) {
+  if (!path) return 0;
+  struct stat st;
+  if (stat(path, &st) != 0) return 0;
+  return (int64_t)st.st_mtime;
+}
+
+static char* irq_dirname_of(const char* path) {
+  const char* slash = path ? strrchr(path, '/') : NULL;
+  if (!slash) return irq_strdup(".");
+  if (slash == path) return irq_strdup("/");
+  size_t length = (size_t)(slash - path);
+  char* out = (char*)irq_alloc(length + 1);
+  memcpy(out, path, length);
+  out[length] = '\0';
+  return out;
+}
+
+_Bool irq_mkdir_p(const char* path) {
+  if (!path || !*path) return 1;
+  /* A private, mutable copy: not an interned `String`, so it must not take a
+   * length-cache entry (it is truncated below and freed at the end). */
+  size_t source_len = strlen(path);
+  char* copy = (char*)irq_alloc(source_len + 1);
+  memcpy(copy, path, source_len + 1);
+  size_t length = source_len;
+  while (length > 1 && copy[length - 1] == '/') copy[--length] = '\0';
+  for (char* p = copy + 1; *p; p++) {
+    if (*p != '/') continue;
+    *p = '\0';
+    if (mkdir(copy, 0777) != 0 && errno != EEXIST) {
+      free(copy);
+      return 0;
+    }
+    *p = '/';
+  }
+  _Bool ok = mkdir(copy, 0777) == 0 || errno == EEXIST;
+  free(copy);
+  return ok;
+}
+
+static _Bool irq_copy_stream(const char* from, const char* to) {
+  FILE* in = fopen(from, "rb");
+  if (!in) return 0;
+  FILE* out = fopen(to, "wb");
+  if (!out) {
+    fclose(in);
+    return 0;
+  }
+  char buffer[65536];
+  _Bool ok = 1;
+  for (;;) {
+    size_t got = fread(buffer, 1, sizeof(buffer), in);
+    if (got > 0 && fwrite(buffer, 1, got, out) != got) {
+      ok = 0;
+      break;
+    }
+    if (got < sizeof(buffer)) {
+      if (ferror(in)) ok = 0;
+      break;
+    }
+  }
+  fclose(in);
+  if (fclose(out) != 0) ok = 0;
+  return ok;
+}
+
+_Bool irq_copy_file(const char* from, const char* to) {
+  if (!from || !to) return 0;
+  char* parent = irq_dirname_of(to);
+  irq_mkdir_p(parent);
+  free(parent);
+  return irq_copy_stream(from, to);
+}
+
+/* Remove recursively, never following a symlink.  Missing paths are success. */
+_Bool irq_remove_rf(const char* path) {
+  if (!path || !*path) return 1;
+  struct stat st;
+  if (lstat(path, &st) != 0) return errno == ENOENT;
+  if (!S_ISDIR(st.st_mode)) return unlink(path) == 0 || errno == ENOENT;
+  DIR* dir = opendir(path);
+  if (!dir) return 0;
+  _Bool ok = 1;
+  struct dirent* entry;
+  while ((entry = readdir(dir)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+      continue;
+    size_t need = strlen(path) + strlen(entry->d_name) + 2;
+    char* child = (char*)irq_alloc(need);
+    snprintf(child, need, "%s/%s", path, entry->d_name);
+    if (!irq_remove_rf(child)) ok = 0;
+    free(child);
+  }
+  closedir(dir);
+  if (rmdir(path) != 0 && errno != ENOENT) ok = 0;
+  return ok;
+}
+
+static int irq_name_cmp(const void* a, const void* b) {
+  return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+void* irq_list_dir(const char* path) {
+  irq_names_t* out = (irq_names_t*)irq_alloc(sizeof(irq_names_t));
+  out->names = NULL;
+  out->len = 0;
+  out->cap = 0;
+  if (!path) return out;
+  DIR* dir = opendir(path);
+  if (!dir) return out;
+  struct dirent* entry;
+  while ((entry = readdir(dir)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+      continue;
+    if (out->len == out->cap) {
+      int64_t cap = out->cap ? out->cap * 2 : 16;
+      char** names = (char**)irq_alloc((size_t)cap * sizeof(char*));
+      if (out->names) {
+        memcpy(names, out->names, (size_t)out->len * sizeof(char*));
+        free(out->names);
+      }
+      out->names = names;
+      out->cap = cap;
+    }
+    /* the entries are freed by `irq_list_dir_free`, so they must not take a
+     * length-cache entry */
+    size_t name_len = strlen(entry->d_name);
+    char* name_copy = (char*)irq_alloc(name_len + 1);
+    memcpy(name_copy, entry->d_name, name_len + 1);
+    out->names[out->len++] = name_copy;
+  }
+  closedir(dir);
+  if (out->len > 1) qsort(out->names, (size_t)out->len, sizeof(char*), irq_name_cmp);
+  return out;
+}
+
+int64_t irq_list_dir_len(void* handle) {
+  irq_names_t* names = (irq_names_t*)handle;
+  return names ? names->len : 0;
+}
+
+const char* irq_list_dir_at(void* handle, int64_t index) {
+  irq_names_t* names = (irq_names_t*)handle;
+  if (!names || index < 0 || index >= names->len) return "";
+  return names->names[index];
+}
+
+void irq_list_dir_free(void* handle) {
+  irq_names_t* names = (irq_names_t*)handle;
+  if (!names) return;
+  for (int64_t i = 0; i < names->len; i++) free(names->names[i]);
+  free(names->names);
+  free(names);
+}
+
+_Bool irq_setenv(const char* name, const char* value) {
+  if (!name) return 0;
+  return setenv(name, value ? value : "", 1) == 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Host: bounded parallel task runner                                        */
+/* ------------------------------------------------------------------------- */
+/* The task body is the program's optional `irq-parallel-worker` entry: a
+ * top-level `(define #:abi C [(irq_parallel_worker [ctx String] [i Int]) Int]
+ * ...)` in the *entry* module lowers to the unmangled C symbol
+ * `irq_parallel_worker`, exactly like `main`.  A weak declaration keeps the
+ * runtime linkable for every program that does not spawn parallel tasks.  A
+ * non-zero task result counts as one failure; the return value is the number
+ * of failed indices.  The runner shares only the immutable `ctx` pointer, so
+ * tasks must write distinct files or synchronise themselves. */
+
+__attribute__((weak)) extern int64_t irq_parallel_worker(const char* ctx, int64_t index);
+
+typedef int64_t (*irq_par_cb)(void* env, const char* ctx, int64_t index);
+
+typedef struct {
+  int64_t next;
+  int64_t n;
+  int64_t failures;
+  const char* ctx;
+  irq_par_cb cb;
+  void* env;
+  pthread_mutex_t lock;
+} irq_par_state_t;
+
+static void* irq_par_worker(void* arg) {
+  irq_par_state_t* state = (irq_par_state_t*)arg;
+  for (;;) {
+    pthread_mutex_lock(&state->lock);
+    int64_t index = state->next;
+    state->next++;
+    pthread_mutex_unlock(&state->lock);
+    if (index >= state->n) break;
+    if (state->cb(state->env, state->ctx, index) != 0) {
+      pthread_mutex_lock(&state->lock);
+      state->failures++;
+      pthread_mutex_unlock(&state->lock);
+    }
+  }
+  return NULL;
+}
+
+static int64_t irq_par_run(int64_t n, int64_t jobs, irq_par_cb cb, void* env,
+                           const char* ctx) {
+  if (n <= 0) return 0;
+  if (!cb) return n;
+  if (jobs <= 0) jobs = 4;
+  if (jobs > n) jobs = n;
+  if (jobs > 64) jobs = 64;
+  irq_par_state_t state;
+  state.next = 0;
+  state.n = n;
+  state.failures = 0;
+  state.ctx = ctx;
+  state.cb = cb;
+  state.env = env;
+  pthread_mutex_init(&state.lock, NULL);
+  pthread_t* threads = (pthread_t*)irq_alloc((size_t)jobs * sizeof(pthread_t));
+  int64_t started = 0;
+  for (int64_t i = 0; i < jobs; i++) {
+    if (pthread_create(&threads[i], NULL, irq_par_worker, &state) != 0) break;
+    started++;
+  }
+  if (started == 0) irq_par_worker(&state);
+  for (int64_t i = 0; i < started; i++) pthread_join(threads[i], NULL);
+  free(threads);
+  int64_t failures = state.failures;
+  pthread_mutex_destroy(&state.lock);
+  return failures;
+}
+
+static int64_t irq_par_weak_adapter(void* env, const char* ctx, int64_t index) {
+  (void)env;
+  if (!irq_parallel_worker) return 1;
+  return irq_parallel_worker(ctx, index);
+}
+
+/* The link-time worker used by `std/par` (`irq-parallel-worker` in the entry
+ * module, defined as `irq_parallel_worker`). */
+int64_t irq_par_for(int64_t n, int64_t jobs, const char* ctx) {
+  return irq_par_run(n, jobs, irq_par_weak_adapter, NULL, ctx);
+}
+
+typedef struct {
+  int64_t (*fn)(const char* ctx, int64_t index);
+} irq_par_fn_box_t;
+
+static int64_t irq_par_fn_adapter(void* env, const char* ctx, int64_t index) {
+  irq_par_fn_box_t* box = (irq_par_fn_box_t*)env;
+  return box->fn(ctx, index);
+}
+
+/* The explicit C callback form: `fn(ctx, i)`, called by up to `jobs` threads. */
+int64_t irq_par_for_fn(int64_t n, int64_t jobs,
+                       int64_t (*fn)(const char* ctx, int64_t index),
+                       const char* ctx) {
+  if (!fn) return n;
+  irq_par_fn_box_t box;
+  box.fn = fn;
+  return irq_par_run(n, jobs, irq_par_fn_adapter, &box, ctx);
 }
 
 /* ------------------------------------------------------------------------- */

@@ -1,0 +1,19 @@
+{
+  "grammars": [
+    {
+      "name": "irinquia",
+      "camelCase": "irinquia",
+      "scope": "source.irq",
+      "path": ".",
+      "file-types": ["irq"],
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the Irinquia language",
+    "authors": [{ "name": "irinquia" }]
+  }
+}

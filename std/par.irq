@@ -1,0 +1,27 @@
+;;; std/par.irq — a bounded pthread task runner.
+;;;
+;;; `par-for` calls the program's optional `irq-parallel-worker` entry for
+;;; every `i in [0, n)` using at most `jobs` OS threads (the runtime clamps
+;;; `jobs` to [1, 64] and defaults to 4).  The worker is a plain C-ABI entry
+;;; in the *program* (not a library):
+;;;
+;;;   (define #:abi C [(irq-parallel-worker [ctx String] [i Int]) Int] ...)
+;;;
+;;; so a task cannot capture; it gets the immutable `ctx` string and its own
+;;; index, and writes its result to a distinct file.  The runtime resolves the
+;;; symbol weakly, so importing `std/par` without defining a worker is legal
+;;; (every task then reports failure).  A non-zero task result counts as a
+;;; failure; the return value is the number of failed tasks (0 = all done).
+
+(module std:par)
+
+(extern #:abi C
+  [(irq_par_for [n Int] [jobs Int] [ctx String]) Int])
+
+(define #:pub [(par-for [n Int] [jobs Int] [ctx String]) Int]
+  (manual-proof "irq_par_for joins every worker before returning"
+    (irq_par_for n jobs ctx)))
+
+;;; A single-threaded fallback with the same shape, useful for debugging.
+(define #:pub [(par-for-serial [n Int] [ctx String]) Int]
+  (par-for n 1 ctx))

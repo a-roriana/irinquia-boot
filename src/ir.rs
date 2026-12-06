@@ -87,10 +87,7 @@ pub enum DataKind {
     /// Reference types
     Ref(RefKind),
     /// Dynamic-length array in a specific data space
-    Vec {
-        elem: ConsVal<DataKind>,
-        space: DataSpace,
-    },
+    Vec { elem: ConsVal<DataKind>, space: DataSpace },
     /// First-class continuation with fixed dual entry (resume and in-band cleanup)
     Cont {
         resume_arg: ConsVal<DataKind>,
@@ -164,9 +161,7 @@ pub enum DataSpace {
     /// Traced garbage-collected heap (managed / image snapshot roots)
     Managed,
     /// Alien data, with optionally type tagged origin
-    Alien {
-        origin: Option<TypeId>,
-    },
+    Alien { origin: Option<TypeId> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -178,13 +173,9 @@ pub enum FuncSpace {
     /// LC lambda that takes closure, not escaping, thus more lightweight than full closures
     Block,
     /// Non-escaping closure strictly bound to a region
-    ScopedBlock {
-        region: RegionId,
-    },
+    ScopedBlock { region: RegionId },
     /// Alien fn, with optionally type tagged origin
-    Alien {
-        origin: Option<TypeId>,
-    },
+    Alien { origin: Option<TypeId> },
 }
 
 #[derive(Debug, Clone)]
@@ -287,10 +278,7 @@ pub enum ModItem {
 /// instr id, multi value id
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ValueId {
-    Instr {
-        instr: usize,
-        result: usize,
-    },
+    Instr { instr: usize, result: usize },
     Arg(usize),
 }
 

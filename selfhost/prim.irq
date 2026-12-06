@@ -190,8 +190,14 @@
 
 (define [(prim-vec-param [pid Int] [k Int]) Int]
   (cond
-    ((or (= pid PRIM-VEC-AT) (= pid PRIM-VEC-SET))
-      (if (= k 0) TY-HANDLE TY-INT))
+    ;; The element slot of a vector is representation-erased: `Vec T` stores
+    ;; one 64-bit word, so `vec-set!` accepts an `Int` or a handle (`String`,
+    ;; record, `Vec`, ...) exactly like `vec-push!`.  Only the *index* is an
+    ;; `Int`.  Typing the value slot as `Int` rejected e.g. `(vec-set! keys i
+    ;; "name")` for a `(Vec String)` key table.
+    ((= pid PRIM-VEC-AT) (if (= k 0) TY-HANDLE TY-INT))
+    ((= pid PRIM-VEC-SET)
+      (cond ((= k 0) TY-HANDLE) ((= k 1) TY-INT) (else TY-HANDLE)))
     (else TY-HANDLE)))
 
 (define [(prim-print-param [pid Int]) Int]

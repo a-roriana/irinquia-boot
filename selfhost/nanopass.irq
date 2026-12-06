@@ -212,14 +212,17 @@
 
 ;;; Is `code` a tail position of `node`?  Bodies, continuations and the last
 ;;; item of a `begin` are tails; everything else is a value position.
-(define [(np-tail? [p Prog] [node Int] [code Int]) Int]
+(define [(np-tail? [p Prog] [node Int] [code Int] [slen Int]) Int]
   (let ((c #:of Core (. p core)))
     (let ((op #:of Int (p-op c node)))
     (cond
       ((= op 8) (if (>= code (np-direct 1)) 1 0))
+      ;; `slen` is the node's own slot count, which `np-children` already has:
+      ;; the last item of a `begin` is the last spine slot.  (Re-deriving it with
+      ;; `list-length` per child made a long `begin` quadratic in its length.)
       ((= op 9)
         (if (>= code 10000)
-          (if (= (np-spine-index code) (- (list-length c (p-a c node)) 1)) 1 0)
+          (if (= (np-spine-index code) (- slen 1)) 1 0)
           0))
       ((or (= op 10) (= op 11)) (if (= code (np-direct 1)) 1 0))
       ((= op 12) (if (= code (np-direct 1)) 1 0))
@@ -375,7 +378,7 @@
       (if (>= i (vec-len slots))
         -1
         (let ((code #:of Int (vec-at slots i)))
-          (if (= (np-tail-ctx p node code tail) 1)
+          (if (= (np-tail-ctx p node code tail (vec-len slots)) 1)
             (loop (+ i 1))
             (let ((kid #:of Int (np-child p node code)))
               ;; an optional child (an unwritten clause body) is not a position
@@ -654,8 +657,8 @@
 ;;; looked like "control in a tail position" to `pass-tail-check`, while the
 ;;; lowering evaluated it with `lc-val`, which yields a dummy constant for a
 ;;; control node.
-(define [(np-tail-ctx [p Prog] [node Int] [code Int] [ptail Int]) Int]
-  (if (not (= (np-tail? p node code) 1))
+(define [(np-tail-ctx [p Prog] [node Int] [code Int] [ptail Int] [slen Int]) Int]
+  (if (not (= (np-tail? p node code slen) 1))
     0
     (let ((op #:of Int (p-op (. p core) node)))
       (if (or (= op 9) (= op 10) (= op 11) (= op 17) (= op 52)) ptail 1))))
@@ -673,34 +676,178 @@
         (let ((r #:of Int (np-hook p f kind i cur (fu-st f 3))))
           (loop (+ i 1) (if (= kind 1) cur r)))))))
 
+;;; First res index of the run of same-kind spine slots that starts at `i`.
+;;; `np-slots` emits one run per field, with `k` increasing from 0, so the run
+;;; position is the slot's index inside the run.
+(define [(np-run-end [slots (Vec Int)] [i Int] [n Int] [wrap Int] [fld Int]) Int]
+  (let loop ((j #:of Int i))
+    (if (>= j n)
+      j
+      (let ((code #:of Int (vec-at slots j)))
+        (if (if (= wrap 1)
+              (and (>= code 1000000) (= (/ (- code 1000000) 10000) fld))
+              (and (>= code 10000) (< code 1000000) (= (/ (- code 10000) 100) fld)))
+          (loop (+ j 1))
+          j)))))
+
+;;; Rebuild one plain spine, replacing the slots whose walk produced a value.
+;;; The spine is copied once for the whole run instead of once per slot.
+(define [(np-spine-build-plain [p Prog] [head Int] [slots (Vec Int)] [res (Vec Int)] [idx Int] [end Int]) Int]
+  (let ((c #:of Core (. p core)))
+    (if (< head 0)
+      -1
+      (let ((next #:of Int (np-spine-build-plain p (p-b c head) slots res (+ idx 1) end))
+            (v #:of Int (p-a c head)))
+        (if (and (< idx end) (>= (vec-at res idx) 0))
+          (c-list p (vec-at res idx) next)
+          (c-list p v next))))))
+
+;;; Rebuild one wrapper spine: untouched wrappers stay shared, a touched one
+;;; is copied before its field is replaced.
+(define [(np-spine-build-wrap [p Prog] [head Int] [slots (Vec Int)] [res (Vec Int)] [idx Int] [end Int] [g Int]) Int]
+  (let ((c #:of Core (. p core)))
+    (if (< head 0)
+      -1
+      (let ((next #:of Int (np-spine-build-wrap p (p-b c head) slots res (+ idx 1) end g))
+            (w #:of Int (p-a c head)))
+        (if (and (< idx end) (>= (vec-at res idx) 0))
+          (let ((w2 #:of Int (np-copy p w)))
+            (begin
+              (np-field-set c w2 g (vec-at res idx))
+              (c-list p w2 next)))
+          (c-list p w next))))))
+
 (define [(np-children [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int]) Int]
-  (let ((slots #:of (Vec Int) (np-slots p node))
+  (let ((c #:of Core (. p core))
+      (slots #:of (Vec Int) (np-slots p node))
       ;; the node's own context (recursing overwrites scratch slot 3)
       (ptail #:of Int (fu-st f 3)))
-    (let ((n #:of Int (vec-len slots)))
+    (let ((n #:of Int (vec-len slots))
+          (res #:of (Vec Int) (vec-new)))
     (begin
+      ;; Walk every child first, in source order, recording its new id.
+      (let loop ((i #:of Int 0))
+        (if (>= i n)
+          0
+          (begin
+            (vec-push! res -1)
+            (let ((code #:of Int (vec-at slots i)))
+              (let ((kid #:of Int (np-child p node code)))
+                (if (>= kid 0)
+                  (begin
+                    (vec-set! res i
+                      (np-walk1 p f kind lo hi kid
+                        (np-tail-ctx p node code ptail n)))
+                    0)
+                  0)))
+            (loop (+ i 1)))))
+      ;; Then write the results back: one spine copy per field, not per slot.
       (let loop ((i #:of Int 0))
         (if (>= i n)
           0
           (let ((code #:of Int (vec-at slots i)))
-            (let ((kid #:of Int (np-child p node code)))
-              (begin
-                (if (>= kid 0)
-                  (np-set-child p node code
-                    (np-walk1 p f kind lo hi kid
-                      (np-tail-ctx p node code ptail)))
+            (cond
+              ((< code 10000)
+                (if (>= (vec-at res i) 0)
+                  (np-field-set c node (- code 100) (vec-at res i))
                   0)
-                (loop (+ i 1)))))))
+                (loop (+ i 1)))
+              ((>= code 1000000)
+                (let ((fld #:of Int (/ (- code 1000000) 10000))
+                      (g #:of Int (rem (- code 1000000) 100))
+                      (j #:of Int (np-run-end slots i n 1 (/ (- code 1000000) 10000))))
+                  (np-field-set c node fld
+                    (np-spine-build-wrap p (np-field c node fld) slots res i j g))
+                  (loop j)))
+              (else
+                (let ((fld #:of Int (/ (- code 10000) 100))
+                      (j #:of Int (np-run-end slots i n 0 (/ (- code 10000) 100))))
+                  (np-field-set c node fld
+                    (np-spine-build-plain p (np-field c node fld) slots res i j))
+                  (loop j)))))))
       node))))
+
+;;; --- shared-value memoisation ---------------------------------------------
+;;;
+;;; A top-level value `(define v (+ prev prev))` inlines the *same* Core node at
+;;; both operand positions, so the body of a chain of such definitions is a DAG:
+;;; `n` distinct nodes but `2^n` root-to-leaf paths.  Walking it position by
+;;; position is therefore exponential — 24 chained doublings used to take longer
+;;; than a minute to `--check`.
+;;;
+;;; `np-walk1` memoises the result of visiting a node, which collapses those
+;;; paths back to one visit per distinct node.  The memo is only used for
+;;; **control-free** nodes: sharing an already-rewritten `if`/`join` between two
+;;; positions would give one join point two continuations, so control nodes keep
+;;; the (position-local) walk and are never shared.  Purity is itself memoised,
+;;; and both memos are cleared at every group because a group rewrites the tree.
+
+;;; --- shared-value memoisation (read-only walks) ----------------------------
+;;;
+;;; A top-level value `(define v (+ prev prev))` inlines the *same* Core node at
+;;; both operand positions, so a chain of such definitions is a DAG: `n` distinct
+;;; nodes but `2^n` root-to-leaf paths.  The read-only group (the check passes and
+;;; `--check`) walks it position by position, which is exponential — 24 chained
+;;; doublings took longer than a minute to `--check`.
+;;;
+;;; The read-only walk is memoised per node (one visit per distinct node).  That
+;;; is sound by construction: those hooks only *record diagnostics* and never
+;;; rewrite, so a second visit could only duplicate diagnostics.  The rewrite
+;;; groups are deliberately left alone: sharing an already-rewritten `if`/`join`
+;;; between two positions would give one join point two continuations.
+;;;
+;;; The table is dense (node ids index it) and epoch stamped, so a lookup is a
+;;; couple of array reads; the epoch is bumped whenever a group starts, which
+;;; clears the memo in O(1).
+
+(define [(np-slot-ref [v (Vec Int)] [node Int] [fill Int]) Int]
+  (begin
+    (let loop ((k #:of Int (vec-len v)))
+      (if (> k node) 0 (begin (vec-push! v fill) (loop (+ k 1)))))
+    (vec-at v node)))
+
+(define [(np-slot-set [v (Vec Int)] [node Int] [fill Int] [val Int]) Int]
+  (begin
+    (let loop ((k #:of Int (vec-len v)))
+      (if (> k node) 0 (begin (vec-push! v fill) (loop (+ k 1)))))
+    (vec-set! v node val)
+    0))
+
+(define [(np-memo-epoch [p Prog]) Int] (vec-at (. p p-np-epoch) 0))
+
+(define [(np-memo-reset [p Prog]) Int]
+  (begin (vec-set! (. p p-np-epoch) 0 (+ (np-memo-epoch p) 1)) 0))
+
+(define [(np-cache-get [p Prog] [node Int]) Int]
+  (if (= (np-slot-ref (. p p-np-mark) node -1) (np-memo-epoch p))
+    (np-slot-ref (. p p-np-cache) node -1)
+    -1))
+
+(define [(np-cache-set [p Prog] [node Int] [val Int]) Int]
+  (begin
+    (np-slot-set (. p p-np-cache) node -1 val)
+    (np-slot-set (. p p-np-mark) node -1 (np-memo-epoch p))
+    0))
 
 (define [(np-walk1 [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int] [tail Int]) Int]
   (begin
     (fu-st-set f 3 tail)
-    (cond
-      ((= kind 1) (np-walk-check p f lo hi node))
-      ((= kind 2) (np-walk-bu p f lo hi node))
-      ((= kind 3) (np-walk-td p f lo hi node))
-      (else node))))
+    (if (= kind 1)
+      ;; read-only: one visit per distinct node serves every position that
+      ;; shares it (no rewriting, so the result is position-independent)
+      (let ((hit #:of Int (np-cache-get p node)))
+        (if (>= hit 0)
+          hit
+          (let ((r #:of Int (np-walk1-do p f kind lo hi node)))
+            (begin (np-cache-set p node r) r))))
+      (np-walk1-do p f kind lo hi node))))
+
+(define [(np-walk1-do [p Prog] [f Fuser] [kind Int] [lo Int] [hi Int] [node Int]) Int]
+  (cond
+    ((= kind 1) (np-walk-check p f lo hi node))
+    ((= kind 2) (np-walk-bu p f lo hi node))
+    ((= kind 3) (np-walk-td p f lo hi node))
+    (else node)))
 
 ;;; Read-only analysis: run the fused hooks, then keep walking.
 (define [(np-walk-check [p Prog] [f Fuser] [lo Int] [hi Int] [node Int]) Int]
@@ -737,6 +884,7 @@
             (lo #:of Int (fu-group-lo f g))
             (hi #:of Int (fu-group-hi f g)))
           (begin
+            (np-memo-reset p)
             (fu-st-set f 0 lo)
             (fu-st-set f 1 hi)
             (fu-st-set f 2 kind)
@@ -760,6 +908,7 @@
             (let ((lo #:of Int (fu-group-lo f g))
                 (hi #:of Int (fu-group-hi f g)))
               (begin
+                (np-memo-reset p)
                 (fu-st-set f 0 lo)
                 (fu-st-set f 1 hi)
                 (fu-st-set f 2 kind)

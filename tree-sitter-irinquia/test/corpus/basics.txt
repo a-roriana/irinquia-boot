@@ -1,0 +1,108 @@
+==================
+comments and literals
+==================
+
+; line comment
+#| nested #| inner |# done |#
+#;ignored-datum
+(define [(f [x Int]) Int]
+  (let ((s "hi") (c #\a) (n #x1f) (b #t) (k #:pub))
+    (if b n 0)))
+
+---
+
+(source_file
+  (line_comment)
+  (block_comment)
+  (datum_comment
+    (identifier))
+  (special_form
+    (special_head)
+    (bracket_list
+      (list
+        (identifier)
+        (bracket_list
+          (identifier)
+          (identifier)))
+      (identifier))
+    (special_form
+      (special_head)
+      (list
+        (list
+          (identifier)
+          (string))
+        (list
+          (identifier)
+          (character))
+        (list
+          (identifier)
+          (number))
+        (list
+          (identifier)
+          (boolean))
+        (list
+          (identifier)
+          (keyword)))
+      (special_form
+        (special_head)
+        (identifier)
+        (identifier)
+        (number)))))
+
+==================
+special forms, brackets and quote
+==================
+
+(module demo:test)
+(import std/box)
+(project "x" (lib l #:root "src") (exe e #:root "main.irq" #:deps (l)))
+(define [(g [x f64]) f64] (+ x 1.5))
+'(quote me)
+[1 2 3]
+
+---
+
+(source_file
+  (special_form
+    (special_head)
+    (identifier))
+  (special_form
+    (special_head)
+    (identifier))
+  (special_form
+    (special_head)
+    (string)
+    (list
+      (identifier)
+      (identifier)
+      (keyword)
+      (string))
+    (list
+      (identifier)
+      (identifier)
+      (keyword)
+      (string)
+      (keyword)
+      (list
+        (identifier))))
+  (special_form
+    (special_head)
+    (bracket_list
+      (list
+        (identifier)
+        (bracket_list
+          (identifier)
+          (identifier)))
+      (identifier))
+    (list
+      (operator)
+      (identifier)
+      (number)))
+  (quote
+    (list
+      (identifier)
+      (identifier)))
+  (bracket_list
+    (number)
+    (number)
+    (number)))

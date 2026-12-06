@@ -1,0 +1,153 @@
+;;; std/fs.irq — filesystem helpers over the C runtime.
+;;;
+;;; The runtime owns the POSIX calls (`irq_runtime.c`); this module exposes a
+;;; small, typed surface: path splitting/joining, directory listing (sorted,
+;;; no `.`/`..`), stat/mtime, mkdir -p, recursive copy/remove, and the two
+;;; whole-file primitives.  All entries cross the C boundary inside
+;;; `manual-proof`, exactly like `std/raw`.
+
+(module std:fs)
+
+(import str)
+
+(extern #:abi C
+  [(irq_path_exists [path String]) Bool]
+  [(irq_is_dir [path String]) Bool]
+  [(irq_is_file [path String]) Bool]
+  [(irq_file_mtime [path String]) Int]
+  [(irq_mkdir_p [path String]) Bool]
+  [(irq_copy_file [from String] [to String]) Bool]
+  [(irq_remove_rf [path String]) Bool]
+  [(irq_list_dir [path String]) Int]
+  [(irq_list_dir_len [handle Int]) Int]
+  [(irq_list_dir_at [handle Int] [index Int]) String]
+  [(irq_list_dir_free [handle Int]) Unit])
+
+;;; --- strings used as paths ------------------------------------------------
+
+(define #:pub [(path-join [a String] [b String]) String]
+  (if (= (str-len a) 0)
+      b
+      (if (= (str-len b) 0)
+          a
+          (if (= (str-at a (- (str-len a) 1)) 47)
+              (str-concat a b)
+              (str-concat (str-concat a "/") b)))))
+
+(define #:pub [(path-dirname [path String]) String]
+  (let ((n (str-len path)))
+    (if (= n 0)
+        "."
+        (let loop ((i (- n 1)))
+          (if (< i 0)
+              "."
+              (if (= (str-at path i) 47)
+                  (if (= i 0) "/" (str-sub path 0 i))
+                  (loop (- i 1))))))))
+
+(define #:pub [(path-basename [path String]) String]
+  (let ((n (str-len path)))
+    (if (= n 0)
+        ""
+        (let loop ((i (- n 1)))
+          (if (< i 0)
+              path
+              (if (= (str-at path i) 47)
+                  (str-sub path (+ i 1) (- n (+ i 1)))
+                  (loop (- i 1))))))))
+
+;;; The extension of the basename including its dot (`""` when there is none).
+(define #:pub [(path-ext [path String]) String]
+  (let ((base (path-basename path))
+        (n (: (str-len (path-basename path)) Int)))
+    (let loop ((i (- n 1)))
+      (if (<= i 0)
+          ""
+          (if (= (str-at base i) 46)
+              (str-sub base i (- n i))
+              (loop (- i 1)))))))
+
+(define #:pub [(path-stem [path String]) String]
+  (let ((base (path-basename path))
+        (ext (path-ext path)))
+    (if (= (str-len ext) 0)
+        base
+        (str-sub base 0 (- (str-len base) (str-len ext))))))
+
+(define #:pub [(path-without-ext [path String]) String]
+  (let ((ext (path-ext path)))
+    (if (= (str-len ext) 0)
+        path
+        (str-sub path 0 (- (str-len path) (str-len ext))))))
+
+(define #:pub [(path-replace-ext [path String] [ext String]) String]
+  (str-concat (path-without-ext path) ext))
+
+;;; --- stat / directory ----------------------------------------------------
+
+(define #:pub [(path-exists? [path String]) Bool]
+  (manual-proof "irq_path_exists stats path and reports ENOENT as #f"
+    (irq_path_exists path)))
+
+(define #:pub [(dir? [path String]) Bool]
+  (manual-proof "irq_is_dir stats path"
+    (irq_is_dir path)))
+
+(define #:pub [(file? [path String]) Bool]
+  (manual-proof "irq_is_file stats path"
+    (irq_is_file path)))
+
+(define #:pub [(file-mtime [path String]) Int]
+  (manual-proof "irq_file_mtime returns 0 for a missing path"
+    (irq_file_mtime path)))
+
+;;; Entry names in `path`, sorted; the caller joins with the directory path and
+;;; asks `dir?` for the kind.  Names are copied before the listing is freed.
+(define #:pub [(list-dir [path String]) (Vec String)]
+  (let ((handle (: (manual-proof "irq_list_dir opens the directory and returns an empty list on failure"
+                      (irq_list_dir path)) Int)))
+    (let ((n (: (manual-proof "the handle came from irq_list_dir"
+                   (irq_list_dir_len handle)) Int)))
+      (let ((out (: (vec-new) (Vec String))))
+        (begin
+          (let loop ((i 0))
+            (if (>= i n)
+                (Unit)
+                (begin
+                  (vec-push! out
+                    (str-concat ""
+                      (manual-proof "i is inside the handle's length"
+                        (irq_list_dir_at handle i))))
+                  (loop (+ i 1)))))
+          (manual-proof "freeing the listing after copying every name"
+            (irq_list_dir_free handle))
+          out)))))
+
+;;; --- mutations -----------------------------------------------------------
+
+(define #:pub [(mkdir-p [path String]) Bool]
+  (manual-proof "irq_mkdir_p creates every missing component"
+    (irq_mkdir_p path)))
+
+(define #:pub [(copy-file [from String] [to String]) Bool]
+  (manual-proof "irq_copy_file creates the destination's parent and copies bytes"
+    (irq_copy_file from to)))
+
+(define #:pub [(remove-rf [path String]) Bool]
+  (manual-proof "irq_remove_rf never follows a symlink and treats ENOENT as success"
+    (irq_remove_rf path)))
+
+;;; --- whole-file I/O (runtime primitives) ---------------------------------
+
+(define #:pub [(read-text [path String]) String]
+  (read-file path))
+
+(define #:pub [(write-text [path String] [contents String]) Bool]
+  (write-file path contents))
+
+(define #:pub [(write-text! [path String] [contents String]) Unit]
+  (if (write-file path contents) (Unit) (Unit)))
+
+(define #:pub [(append-text [path String] [contents String]) Bool]
+  (let ((old (: (if (path-exists? path) (read-file path) "") String)))
+    (write-file path (str-concat old contents))))

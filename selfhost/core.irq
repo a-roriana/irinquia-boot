@@ -30,6 +30,7 @@
 
 (import sexp)
 (import consts)
+(import std:hashmap)
 
 (define-type Types
   (Types
@@ -39,10 +40,13 @@
     [in-args (Vec Int)]
     [in-n (Vec Int)]
     [mv-parent (Vec Int)]
-    [mv-ty (Vec Int)]))
+    [mv-ty (Vec Int)]
+    ;; canonical `(adt args...)` text -> interned instance (O(1) `adt-inst`)
+    [in-key HashMap]))
 
 (define [(new-types) Types]
-  (Types (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
+  (Types (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+         (hm-new)))
 
 (define [(ty-instance [i Int]) Int] (+ TY-INST-BASE i))
 (define [(ty-mvar [i Int]) Int] (+ TY-MVAR-BASE i))
@@ -100,9 +104,64 @@
         (if (< bound 0) r (ty-solved tt bound))))
     ty))
 
+;;; Does `ty` contain the metavariable `mv`?  The depth bound treats an
+;;; already-cyclic structure as an occurrence, so the check itself terminates
+;;; even on a malformed store.
+(define [(ty-occurs* [tt Types] [mv Int] [ty Int] [d Int]) Int]
+  (if (> d 4096)
+    1
+    (let ((t #:of Int (ty-solved tt ty)))
+      (cond
+        ((= (ty-is-mvar t) 1) (if (= t mv) 1 0))
+        ((= (ty-is-instance t) 1)
+          (let loop ((k #:of Int 0))
+            (if (>= k (ty-arity tt t))
+              0
+              (if (= (ty-occurs* tt mv (ty-arg tt t k) (+ d 1)) 1)
+                1
+                (loop (+ k 1))))))
+        (else 0)))))
+
+(define [(ty-occurs [tt Types] [mv Int] [ty Int]) Int]
+  (ty-occurs* tt (mvar-root tt mv) ty 0))
+
+;;; Bind `mv` to `ty`, refusing cyclic bindings.  Returns 1 on success and 0
+;;; when the occurs check fires (the caller reports the diagnostic).
 (define [(ty-bind [tt Types] [mv Int] [ty Int]) Int]
   (let ((r #:of Int (mvar-root tt mv)))
-    (begin (vec-set! (. tt mv-ty) (- r TY-MVAR-BASE) ty) 0)))
+    (if (= (ty-occurs tt r ty) 1)
+      0
+      (begin (vec-set! (. tt mv-ty) (- r TY-MVAR-BASE) ty) 1))))
+
+;;; Depth and size of a resolved type, bounded so a pathological (or already
+;;; cyclic) structure cannot blow the stack.
+(define [(ty-depth* [tt Types] [ty Int] [d Int] [limit Int]) Int]
+  (if (>= d limit)
+    limit
+    (let ((t #:of Int (ty-solved tt ty)))
+      (if (= (ty-is-instance t) 1)
+        (let loop ((k #:of Int 0) (m #:of Int d))
+          (if (>= k (ty-arity tt t))
+            (+ m 1)
+            (let ((x #:of Int (ty-depth* tt (ty-arg tt t k) (+ d 1) limit)))
+              (loop (+ k 1) (if (> x m) x m)))))
+        d))))
+
+(define [(ty-depth [tt Types] [ty Int] [limit Int]) Int]
+  (ty-depth* tt ty 0 limit))
+
+(define [(ty-size* [tt Types] [ty Int] [d Int] [limit Int]) Int]
+  (if (>= d limit)
+    limit
+    (let ((t #:of Int (ty-solved tt ty)))
+      (if (= (ty-is-instance t) 1)
+        (let loop ((k #:of Int 0) (n #:of Int 1))
+          (if (>= k (ty-arity tt t))
+            n
+            (let ((add #:of Int (ty-size* tt (ty-arg tt t k) (+ d 1) limit)))
+              (let ((n2 #:of Int (+ n add)))
+                (loop (+ k 1) (if (> n2 limit) limit n2))))))
+        1))))
 
 ;;; The codegen-facing shape of a resolved type:
 ;;;   0 Int (i64)  1 Bool (i1)  2 String (ptr)  3 Unit (void)  4 Handle (i64)
@@ -252,9 +311,24 @@
     [gv-names (Vec Int)]
     [gv-kinds (Vec Int)]      ; 0 global, 1 constructor, 2 algebra
     [gv-ids (Vec Int)]
+    ;; per `gv` entry: the previous entry with the same *name text* (a chain
+    ;; through the declaration table).  `gv-find-vis` used to scan every entry
+    ;; and run `name-reach` on it, so one lookup cost O(all globals x imports);
+    ;; the chain makes it O(entries with that name x imports).
+    [gv-prevs (Vec Int)]
     ;; the signature marked `#:lang drop` (the language's destructor hook);
     ;; -1 until one is declared, so `drop-impl` never spells a stdlib name.
-    [sg-lang (Vec Int)]))
+    [sg-lang (Vec Int)]
+    ;; name -> first table index, for the flat (single-unit) lookup fast path
+    [ad-find HashMap]
+    [ct-find HashMap]
+    [gl-find HashMap]
+    [sg-find HashMap]
+    [ef-find HashMap]
+    ;; `gv-find-flat` is last-wins, so this one is overwritten on every add
+    [gv-find HashMap]
+    ;; `(template, targs...)` text -> monomorphic instance id
+    [gl-inst-index HashMap]))
 
 (define [(new-globals) Globals]
   (Globals
@@ -267,8 +341,10 @@
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-    (vec-new)))
+    (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+    (vec-new)
+    ;; the six flat name indexes and the instance index
+    (hm-new) (hm-new) (hm-new) (hm-new) (hm-new) (hm-new) (hm-new)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Diagnostics (`Diag` of `docs/compiler.md` §3, pruned: no severity levels)
@@ -321,8 +397,8 @@
     [p-rel-stack (Vec Int)]  ; live `rel` binding stack (-1 = scope boundary)
     [p-rel-sp (Vec Int)]     ; live top of `p-rel-stack` (single slot)
     ;; SH-5: `#:mode #:flat` sessions and the handler bodies they inline
-    [p-flat (Vec Int)]       ; (algebra id, `#:id` node, mode) triples, -1 popped
-    [p-flat-k (Vec Int)]     ; (k var, answer type, effect id) inline frames
+    [p-flat (Vec Int)]       ; (algebra id, `#:id` node, with-alg, sig, clauses, live) frames
+    [p-flat-k (Vec Int)]     ; (k var, answer type, effect id, with-alg) inline frames
     ;; SH-6 `manual-proof` boundary: the facts `pass-manual-proof-check` reads
     [p-manual-proof (Vec Int)] ; (core node, surface node, depth) triples
     [p-manual-proof-d (Vec Int)] ; single slot: the current `manual-proof` depth
@@ -347,7 +423,50 @@
     [v-drops (Vec Int)]      ; var id -> `std:Drop` impl template, -1 if none
     ;; SH-6 `manual-proof` signature obligations: (algebra form node, signature)
     [p-mp-sig (Vec Int)]
-    [p-mp-sig-once (Vec Int)])) ; single slot (len 1): the facts were reported
+    [p-mp-sig-once (Vec Int)] ; single slot (len 1): the facts were reported
+    ;; live local name -> var id, plus the undo stack that restores the outer
+    ;; binding on `scope-pop` (2 slots per bind: name node, previous var)
+    [p-scope-map HashMap]
+    [p-scope-undo (Vec Int)]
+    [p-scope-undo-n (Vec Int)] ; single slot (len 1): live undo entries
+    ;; single slot: number of live slots in `p-ret-stack` (3 per frame)
+    [p-ret-sp (Vec Int)]
+    ;; single slots: instances created so far / 1 once the limit was reported
+    [p-inst-n (Vec Int)]
+    [p-inst-warn (Vec Int)]
+    ;; single slot: 1 once the module-scoped manual-proof call facts were reported
+    [p-mp-call-once (Vec Int)]
+    ;; SH-8 place elaboration, first pass: which `let` binders a `set!` writes.
+    ;; Built once over the whole surface tree (`box-prepass`, `elab_expr.irq`),
+    ;; keyed by the binder's *name node* so two binders of the same name stay
+    ;; distinct.  `p-box-scope` is the DFS's live name -> binder map and the
+    ;; `p-box-undo` pairs restore it on scope exit.
+    [p-box-flags IntHashMap]
+    [p-box-scope HashMap]
+    [p-box-undo (Vec Int)]
+    [p-box-undo-n (Vec Int)]
+    ;; `pass-dce` reference scan: one flag per variable (`(local v)` seen) and
+    ;; the index of the first Core node not scanned yet.  Every node is scanned
+    ;; exactly once, instead of re-scanning the whole `p-op` table per binding.
+    [p-dce-mentions (Vec Int)]
+    [p-dce-scan (Vec Int)]
+    ;; Single slots: the logical tops of `p-flat` / `p-flat-k`.  A pop only
+    ;; lowers a top, so the finders never walk popped frames (they used `-1`
+    ;; tombstones and scanned the whole frame history on every lookup).
+    [p-flat-sp (Vec Int)]
+    [p-flatk-sp (Vec Int)]
+    ;; Nanopass walk memo (cleared at every group): a Core *value* node can be
+    ;; shared by several positions — a top-level `(define v (+ prev prev))`
+    ;; inlines the same Core node twice — so a per-node memo is what keeps the
+    ;; downstream traversals linear instead of exponential in the sharing depth.
+    ;; Only control-free nodes are memoised: sharing a rewritten `if`/`join`
+    ;; between two positions would give one join point two continuations.
+    ;; Read-only-walk memo, dense and epoch stamped (a hit is a couple of array
+    ;; reads instead of a hash lookup): `p-np-cache` caches the visited node,
+    ;; `p-np-mark` the group epoch it belongs to.
+    [p-np-cache (Vec Int)]
+    [p-np-mark (Vec Int)]
+    [p-np-epoch (Vec Int)]))
 
 (define [(new-prog [arena Arena]) Prog]
   (let ((v0 #:of (Vec Int) (vec-new))
@@ -363,7 +482,17 @@
         (manual-proof-d #:of (Vec Int) (vec-new))
         (cur #:of (Vec Int) (vec-new))
         (sigcur #:of (Vec Int) (vec-new))
-        (filt #:of (Vec Int) (vec-new)))
+        (filt #:of (Vec Int) (vec-new))
+        (undo-n #:of (Vec Int) (vec-new))
+        (retsp #:of (Vec Int) (vec-new))
+        (inst-n #:of (Vec Int) (vec-new))
+        (inst-warn #:of (Vec Int) (vec-new))
+        (mp-call-once #:of (Vec Int) (vec-new))
+        (box-undo-n #:of (Vec Int) (vec-new))
+        (dce-scan #:of (Vec Int) (vec-new))
+        (flat-sp #:of (Vec Int) (vec-new))
+        (flatk-sp #:of (Vec Int) (vec-new))
+        (np-epoch #:of (Vec Int) (vec-new)))
     (begin
       (vec-push! v6 0)
       ;; region 0 is the static/global region: the root of every region chain
@@ -379,6 +508,17 @@
       (vec-push! sigcur -1)
       ;; no `import` carries `#:only`/`#:except`/`#:prefix`/`#:renaming` yet
       (vec-push! filt 0)
+      ;; the scope undo stack and the return-frame stack start empty
+      (vec-push! undo-n 0)
+      (vec-push! retsp 0)
+      (vec-push! inst-n 0)
+      (vec-push! inst-warn 0)
+      (vec-push! mp-call-once 0)
+      (vec-push! box-undo-n 0)
+      (vec-push! dce-scan 0)
+      (vec-push! flat-sp 0)
+      (vec-push! flatk-sp 0)
+      (vec-push! np-epoch 0)
       (Prog arena (new-core) (new-types) (new-globals) (new-diags)
             v0 v1 v2 v3 v4 v5 v6 (vec-new) (vec-new)
             (vec-new) (vec-new) (vec-new) regs (vec-new) regn (vec-new)
@@ -394,7 +534,14 @@
             (vec-new)
             ;; SH-6 `manual-proof` signature obligations stay empty until
             ;; `register-alg` / `elab-alg-value` records one
-            (vec-new) (vec-new)))))
+            (vec-new) (vec-new)
+            ;; the live-scope index and its undo stack, then the return stack
+            ;; and the two monomorphisation counters
+            (hm-new) (vec-new) undo-n retsp inst-n inst-warn mp-call-once
+            ;; the `set!`-boxing prepass tables, then the DCE reference scan
+            (ihm-new) (hm-new) (vec-new) box-undo-n
+            (vec-new) dce-scan flat-sp flatk-sp
+            (vec-new) (vec-new) np-epoch))))
 
 (define [(prog-mk [p Prog] [op Int] [a Int] [b Int] [c Int] [d Int] [ty Int]) Int]
   (mk (. p core) op a b c d ty))
@@ -595,29 +742,31 @@
 ;;; it, so no closure, no escape and no runtime cost is involved (`OP-JOIN` /
 ;;; `OP-JUMP`, types `Bot`).
 
-(define [(ret-push [p Prog] [name Int] [join Int] [rty Int]) Int]
-  (begin
-    (vec-push! (. p p-ret-stack) name)
-    (vec-push! (. p p-ret-stack) join)
-    (vec-push! (. p p-ret-stack) rty)
-    0))
+(define [(ret-sp [p Prog]) Int] (vec-at (. p p-ret-sp) 0))
 
-(define [(ret-pop [p Prog]) Int]
-  (let ((n #:of Int (vec-len (. p p-ret-stack))))
-    (if (>= n 3)
-      (begin
-        (vec-set! (. p p-ret-stack) (- n 1) -1)
-        (vec-set! (. p p-ret-stack) (- n 2) -1)
-        (vec-set! (. p p-ret-stack) (- n 3) -1)
-        0)
+(define [(ret-push [p Prog] [name Int] [join Int] [rty Int]) Int]
+  (let ((v #:of (Vec Int) (. p p-ret-stack)))
+    (begin
+      (vec-push! v name)
+      (vec-push! v join)
+      (vec-push! v rty)
+      (vec-set! (. p p-ret-sp) 0 (vec-len v))
       0)))
 
-;;; The join point (or -1) and result type of the innermost frame called `name`.
+;;; Pop one frame by lowering the logical top; the dead slots stay in the
+;;; vector and are overwritten by the next push.
+(define [(ret-pop [p Prog]) Int]
+  (let ((n #:of Int (ret-sp p)))
+    (if (>= n 3)
+      (begin (vec-set! (. p p-ret-sp) 0 (- n 3)) 0)
+      0)))
+
 (define [(ret-slot [p Prog] [name Int] [field Int]) Int]
   (let ((a #:of Arena (. p arena))
-      (v #:of (Vec Int) (. p p-ret-stack)))
+        (v #:of (Vec Int) (. p p-ret-stack))
+        (n #:of Int (ret-sp p)))
     (let ((text #:of String (if (< name 0) "" (node-text a name))))
-      (let loop ((i #:of Int (- (vec-len v) 3)))
+      (let loop ((i #:of Int (- n 3)))
         (if (< i 0)
           -1
           (let ((nm #:of Int (vec-at v i)))
@@ -683,19 +832,65 @@
     -1
     (vec-at (. p p-reg-parent) r)))
 
-;;; Scopes: `v-scopes` is an append-only stack of entries (`>= 0` var id,
-;;; `-1` scope boundary, `-2` closed, `<= -3` named-loop index).  `p-sp` is the
-;;; live top: pushes always append (and refresh `p-sp` when it is read), while
-;;; `scope-pop` only walks the live region down to its boundary — so closing an
-;;; inner scope can never eat an enclosing frame.
+;;; Scopes: `v-scopes` is a stack of entries (`>= 0` var id, `-1` scope
+;;; boundary, `-2` closed, `<= -3` named-loop index).  `p-sp` is the live top and
+;;; the stack is written **at** that top instead of at `vec-len`: the backing
+;;; vector is never shrunk, so a slot freed by `scope-pop` is reused by the next
+;;; push.  Before that, every function body appended its binders past the
+;;; previous body's entries, so the live top grew with the *whole program* and
+;;; `loop-lookup` (a scan of the live region performed for every non-local
+;;; identifier) became quadratic in the number of definitions.  Reusing slots
+;;; bounds the live region by the actual lexical depth.
+(define [(v-scope-push [p Prog] [v Int]) Int]
+  (let ((vsc #:of (Vec Int) (. p v-scopes))
+        (sp #:of Int (vec-at (. p p-sp) 0)))
+    (begin
+      (if (< sp (vec-len vsc))
+        (vec-set! vsc sp v)
+        (vec-push! vsc v))
+      (vec-set! (. p p-sp) 0 (+ sp 1))
+      0)))
+
 (define [(scope-push [p Prog]) Int]
-  (begin
-    (vec-push! (. p v-scopes) -1)
-    (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
-    0))
+  (v-scope-push p -1))
 
 (define [(scope-close [p Prog] [i Int]) Int]
   (begin (vec-set! (. p v-scopes) i -2) 0))
+
+;;; Push one `(name node, previous var)` pair onto the scope undo stack.  The
+;;; backing vector is never shrunk, so a pop only lowers the logical top and a
+;;; later bind writes back over the dead entries.
+(define [(scope-undo-push [p Prog] [nm Int] [old Int]) Int]
+  (let ((un #:of (Vec Int) (. p p-scope-undo))
+        (ncell #:of (Vec Int) (. p p-scope-undo-n)))
+    (let ((n #:of Int (vec-at ncell 0)))
+      (begin
+        (if (< n (vec-len un))
+          (vec-set! un n nm)
+          (vec-push! un nm))
+        (if (< (+ n 1) (vec-len un))
+          (vec-set! un (+ n 1) old)
+          (vec-push! un old))
+        (vec-set! ncell 0 (+ n 2))
+        0))))
+
+;;; Restore the binding that was shadowed by the last `scope-bind`.
+(define [(scope-undo-pop [p Prog]) Int]
+  (let ((un #:of (Vec Int) (. p p-scope-undo))
+        (ncell #:of (Vec Int) (. p p-scope-undo-n))
+        (a #:of Arena (. p arena)))
+    (let ((n #:of Int (vec-at ncell 0)))
+      (if (< n 2)
+        0
+        (let ((old #:of Int (vec-at un (- n 1)))
+              (nm #:of Int (vec-at un (- n 2)))
+              (text #:of String (node-text a (vec-at un (- n 2)))))
+          (begin
+            (if (>= old 0)
+              (begin (hm-set! (. p p-scope-map) text old) 0)
+              (begin (hm-remove! (. p p-scope-map) text) 0))
+            (vec-set! ncell 0 (- n 2))
+            0))))))
 
 (define [(scope-pop [p Prog]) Int]
   (let ((n #:of Int (vec-at (. p p-sp) 0)))
@@ -705,35 +900,31 @@
         (let ((entry #:of Int (vec-at (. p v-scopes) i)))
           (begin
             (scope-close p i)
+            ;; a var entry shadowed an outer binding (or introduced a name):
+            ;; restore the map entry before moving past its scope boundary
+            (if (>= entry 0) (scope-undo-pop p) 0)
             (if (= entry -1)
               (begin (vec-set! (. p p-sp) 0 i) 0)
               (loop (- i 1)))))))))
 
-;;; Bind `v` in the innermost scope (keeping the cursor at the live top).
+;;; Bind `v` in the innermost scope (keeping the cursor at the live top).  The
+;;; live name -> var index makes lookup O(1); the undo stack restores the
+;;; shadowed binding when the scope closes.
 (define [(scope-bind [p Prog] [v Int]) Int]
-  (begin
-    (vec-push! (. p v-scopes) v)
-    (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
-    0))
+  (let ((a #:of Arena (. p arena))
+        (nm #:of Int (var-name p v)))
+    (let ((text #:of String (node-text a nm)))
+      (begin
+        (scope-undo-push p nm (hm-get-or (. p p-scope-map) text -1))
+        (hm-set! (. p p-scope-map) text v)
+        (v-scope-push p v)
+        0))))
 
+;;; Not a live local: the identifier is global (`gv-find` / `global-find`
+;;; resolve it).  The index only ever contains live bindings, so no backwards
+;;; scan of `v-names` (which keeps every finished scope's locals) is needed.
 (define [(scope-lookup [p Prog] [name Int]) Int]
-  (let ((a #:of Arena (. p arena)))
-    (let ((n #:of Int (vec-at (. p p-sp) 0))
-          (text #:of String (node-text a name)))
-      (let loop ((i #:of Int (- n 1)))
-        (if (< i 0)
-          ;; Not a live local: the identifier is global (`gv-find` /
-          ;; `global-find` resolve it).  Deliberately not a backward scan of
-          ;; `v-names`: that table keeps the locals of every finished scope, so
-          ;; a global whose name matches some other function's parameter used
-          ;; to resolve to that stale local instead of the global.
-          -1
-          (let ((entry #:of Int (vec-at (. p v-scopes) i)))
-            (if (< entry 0)
-              (loop (- i 1))
-              (if (str= (node-text a (var-name p entry)) text)
-                entry
-                (loop (- i 1))))))))))
+  (hm-get-or (. p p-scope-map) (node-text (. p arena) name) -1))
 
 ;;; Named-`let` loops are scoped like variables; a live entry `<= -3` encodes
 ;;; the loop index as `-3 - idx`.
@@ -742,9 +933,8 @@
     (begin
       (vec-push! (. p p-loop-names) name)
       (vec-push! (. p p-loop-ids) id)
-      (vec-push! (. p v-scopes) -1)
-      (vec-push! (. p v-scopes) (- -3 idx))
-      (vec-set! (. p p-sp) 0 (vec-len (. p v-scopes)))
+      (v-scope-push p -1)
+      (v-scope-push p (- -3 idx))
       idx)))
 
 (define [(loop-lookup [p Prog] [name Int]) Int]

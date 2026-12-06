@@ -19,6 +19,7 @@
 (import core)
 (import consts)
 (import prim)
+(import std:hashmap)
 
 ;; ---------------------------------------------------------------------------
 ;;; Diagnostics
@@ -300,13 +301,7 @@
   (if (= (legacy-names? p) 1) (adt-find-flat p name) (adt-find-vis p name)))
 
 (define [(adt-find-flat [p Prog] [name String]) Int]
-  (let ((g #:of Globals (. p globals))
-      (a #:of Arena (. p arena)))
-    (let ((n #:of Int (vec-len (. g ad-names))))
-      (let loop ((i #:of Int 0))
-        (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. g ad-names) i)) name) i (loop (+ i 1))))))))
+  (hm-get-or (. (. p globals) ad-find) name -1))
 
 (define [(adt-find-vis [p Prog] [name String]) Int]
   (let ((g #:of Globals (. p globals))
@@ -339,27 +334,41 @@
       ((str= name "RawPtr") TY-HANDLE)
       (else -1))))
 
+;;; Canonical text for one type application, e.g. `"7:2,1003"`.  Building it
+;;; costs O(arity); scanning every interned instance used to cost O(N) per
+;;; application and made generic elaboration quadratic in the instance count.
+(define [(ty-key [ad Int] [args (Vec Int)]) String]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! out (int->str ad))
+      (vec-push! out ":")
+      (let loop ((k #:of Int 0))
+        (if (>= k (vec-len args))
+          0
+          (begin
+            (if (> k 0) (begin (vec-push! out ",") 0) 0)
+            (vec-push! out (int->str (vec-at args k)))
+            (loop (+ k 1)))))
+      (let loop ((i #:of Int 0) (acc #:of String ""))
+        (if (>= i (vec-len out))
+          acc
+          (loop (+ i 1) (str-concat acc (vec-at out i))))))))
+
 ;;; Instantiate `(adt args...)`, interning the instance so identical
-;;; applications share one type id.
+;;; applications share one type id.  The canonical key is the map index.
 (define [(adt-inst [p Prog] [ad Int] [args (Vec Int)]) Int]
   (let ((tt #:of Types (. p types)))
     (let ((found #:of Int (adt-inst-scan p ad args)))
       (if (>= found 0)
         found
-        (ty-new tt TYKIND-ADT ad args)))))
+        (let ((ty #:of Int (ty-new tt TYKIND-ADT ad args)))
+          (begin
+            (hm-set! (. tt in-key) (ty-key ad args) ty)
+            ty))))))
 
-;;; Scan the interned instances for `(ad args...)`.
+;;; Look up the interned instance for `(ad args...)`.
 (define [(adt-inst-scan [p Prog] [ad Int] [args (Vec Int)]) Int]
-  (let ((tt #:of Types (. p types)))
-    (let ((n #:of Int (vec-len (. tt in-kinds))))
-      (let loop ((i #:of Int 0))
-        (if (>= i n)
-          -1
-          (if (and (= (vec-at (. tt in-kinds) i) 0)
-              (= (vec-at (. tt in-heads) i) ad)
-              (= (ty-args-match p i args) 1))
-            (ty-instance i)
-            (loop (+ i 1))))))))
+  (hm-get-or (. (. p types) in-key) (ty-key ad args) -1))
 
 (define [(ty-args-match [p Prog] [inst Int] [args (Vec Int)]) Int]
   (let ((tt #:of Types (. p types))
@@ -668,8 +677,14 @@
         (y #:of Int (ty-solved tt b)))
       (cond
         ((= x y) 1)
-        ((= (ty-is-mvar x) 1) (begin (ty-bind tt x y) 1))
-        ((= (ty-is-mvar y) 1) (begin (ty-bind tt y x) 1))
+        ((= (ty-is-mvar x) 1)
+          (if (= (ty-bind tt x y) 1)
+            1
+            (begin (diag p at "occurs check: cyclic type") 0)))
+        ((= (ty-is-mvar y) 1)
+          (if (= (ty-bind tt y x) 1)
+            1
+            (begin (diag p at "occurs check: cyclic type") 0)))
         ((or (= x TY-BOT) (= y TY-BOT)) 1)
         ((or (= x TY-HANDLE) (= y TY-HANDLE)) 1)
         ;; `(dyn Sig)` is representation-identical to the concrete algebra it
@@ -801,7 +816,10 @@
       (vec-push! (. g gl-flags) 0)
       (vec-push! (. g gl-links) -1)
       (vec-push! (. g gl-units) (cur-unit p))
-      (- (vec-len (. g gl-names)) 1))))
+      (let ((gid #:of Int (- (vec-len (. g gl-names)) 1)))
+        (begin
+          (hm-add! (. g gl-find) (node-text (. p arena) name) gid)
+          gid)))))
 
 ;;; The leaf unit a global function was declared in.
 (define [(gl-unit-of [p Prog] [gid Int]) Int]
@@ -941,13 +959,7 @@
   (if (= (legacy-names? p) 1) (global-find-flat p name) (global-find-vis p name)))
 
 (define [(global-find-flat [p Prog] [name String]) Int]
-  (let ((g #:of Globals (. p globals))
-      (a #:of Arena (. p arena)))
-    (let ((n #:of Int (vec-len (. g gl-names))))
-      (let loop ((i #:of Int 0))
-        (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. g gl-names) i)) name) i (loop (+ i 1))))))))
+  (hm-get-or (. (. p globals) gl-find) name -1))
 
 (define [(global-find-vis [p Prog] [name String]) Int]
   (let ((g #:of Globals (. p globals))
@@ -975,19 +987,16 @@
       (vec-push! (. g ct-nfields) nfields)
       (vec-push! (. g ct-next) next)
       (vec-push! (. g ct-privs) 0)
-      (- (vec-len (. g ct-names)) 1))))
+      (let ((ct #:of Int (- (vec-len (. g ct-names)) 1)))
+        (begin
+          (hm-add! (. g ct-find) (node-text (. p arena) name) ct)
+          ct)))))
 
 (define [(ctor-find [p Prog] [name String]) Int]
   (if (= (legacy-names? p) 1) (ctor-find-flat p name) (ctor-find-vis p name)))
 
 (define [(ctor-find-flat [p Prog] [name String]) Int]
-  (let ((g #:of Globals (. p globals))
-      (a #:of Arena (. p arena)))
-    (let ((n #:of Int (vec-len (. g ct-names))))
-      (let loop ((i #:of Int 0))
-        (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. g ct-names) i)) name) i (loop (+ i 1))))))))
+  (hm-get-or (. (. p globals) ct-find) name -1))
 
 (define [(ctor-find-vis [p Prog] [name String]) Int]
   (let ((g #:of Globals (. p globals))
@@ -1067,13 +1076,7 @@
   (if (= (legacy-names? p) 1) (sig-find-flat p name) (sig-find-vis p name)))
 
 (define [(sig-find-flat [p Prog] [name String]) Int]
-  (let ((g #:of Globals (. p globals))
-      (a #:of Arena (. p arena)))
-    (let ((n #:of Int (vec-len (. g sg-names))))
-      (let loop ((i #:of Int 0))
-        (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. g sg-names) i)) name) i (loop (+ i 1))))))))
+  (hm-get-or (. (. p globals) sg-find) name -1))
 
 (define [(sig-find-vis [p Prog] [name String]) Int]
   (let ((g #:of Globals (. p globals))
@@ -1095,13 +1098,7 @@
   (if (= (legacy-names? p) 1) (effect-find-flat p name) (effect-find-vis p name)))
 
 (define [(effect-find-flat [p Prog] [name String]) Int]
-  (let ((g #:of Globals (. p globals))
-      (a #:of Arena (. p arena)))
-    (let ((n #:of Int (vec-len (. g ef-names))))
-      (let loop ((i #:of Int 0))
-        (if (>= i n)
-          -1
-          (if (str= (node-text a (vec-at (. g ef-names) i)) name) i (loop (+ i 1))))))))
+  (hm-get-or (. (. p globals) ef-find) name -1))
 
 (define [(effect-find-vis [p Prog] [name String]) Int]
   (let ((g #:of Globals (. p globals))
@@ -1123,11 +1120,19 @@
 ;;; Name resolution for top-level value references (0 global, 1 ctor, 2 algebra).
 (define [(gv-add [p Prog] [name Int] [kind Int] [id Int]) Int]
   (let ((g #:of Globals (. p globals)))
-    (begin
-      (vec-push! (. g gv-names) name)
-      (vec-push! (. g gv-kinds) kind)
-      (vec-push! (. g gv-ids) id)
-      (- (vec-len (. g gv-names)) 1))))
+    (let ((key #:of String (node-text (. p arena) name)))
+      (begin
+        (vec-push! (. g gv-names) name)
+        (vec-push! (. g gv-kinds) kind)
+        (vec-push! (. g gv-ids) id)
+        ;; `gv-prevs` links every entry to the previous entry with the same name,
+        ;; so `gv-find-vis` walks only the declarations it has to consider.
+        (vec-push! (. g gv-prevs) (hm-get-or (. g gv-find) key -1))
+        (let ((i #:of Int (- (vec-len (. g gv-names)) 1)))
+          (begin
+            ;; `gv-find-flat` is last-wins, so overwrite the index entry
+            (hm-set! (. g gv-find) key i)
+            i))))))
 
 ;;; Resolve a top-level name **by text**.  Registration and every use site are
 ;;; different arena nodes, so comparing node ids never matched — a global
@@ -1143,68 +1148,72 @@
 
 ;;; The flat (pre-module) lookup: the last declaration of that name wins.
 (define [(gv-find-flat [p Prog] [name Int]) Int]
-  (let ((g #:of Globals (. p globals))
-      (a #:of Arena (. p arena))
-      (text #:of String (node-text (. p arena) name)))
-    (let ((n #:of Int (vec-len (. g gv-names))))
-      (let loop ((i #:of Int (- n 1)))
-        (if (< i 0)
-          -1
-          (if (str= (node-text a (vec-at (. g gv-names) i)) text)
-            i
-            (loop (- i 1))))))))
+  (hm-get-or (. (. p globals) gv-find) (node-text (. p arena) name) -1))
 
 (define [(gv-find-vis [p Prog] [name Int]) Int]
   (let ((g #:of Globals (. p globals))
       (a #:of Arena (. p arena))
       (text #:of String (node-text (. p arena) name)))
-    (let ((n #:of Int (vec-len (. g gv-names))))
-      (let loop ((i #:of Int (- n 1)) (hit #:of Int -1) (own #:of Int -1) (foreign #:of Int 0) (shadowed #:of Int 0))
-        (if (< i 0)
-          (cond
-            ((>= own 0)
-              ;; a `#:shadow` declaration wins outright; otherwise it shadows a
-              ;; `#:shadowable` import silently and anything else only in the
-              ;; pre-module (open unit) world, where shadowing never diagnosed
-              (if (or (= shadowed 1) (= foreign 0)
-                      (= (gv-shadow-flag p own) GLF-SHADOW))
+    ;; Walk the same-name chain from the last declaration backwards (`gv-prevs`
+    ;; links equal-named entries); a `-1` ends both the chain and the scan.
+    (let loop ((i #:of Int (hm-get-or (. g gv-find) text -1))
+               (hit #:of Int -1) (own #:of Int -1) (foreign #:of Int 0)
+               (shadowed #:of Int 0))
+      (if (< i 0)
+        (cond
+          ((>= own 0)
+            ;; a `#:shadow` declaration wins outright; otherwise it shadows a
+            ;; `#:shadowable` import silently and anything else only in the
+            ;; pre-module (open unit) world, where shadowing never diagnosed
+            (if (or (= shadowed 1) (= foreign 0)
+                    (= (gv-shadow-flag p own) GLF-SHADOW))
+              own
+              (if (and (= (unit-strict? p (cur-unit p)) 0)
+                       (= (unit-strict? p (gv-decl-unit p own)) 0))
                 own
-                (if (and (= (unit-strict? p (cur-unit p)) 0)
-                         (= (unit-strict? p (gv-decl-unit p own)) 0))
-                  own
-                  (begin (vis-note p name VIS-AMBIGUOUS name) own))))
-            (else hit))
+                (begin (vis-note p name VIS-AMBIGUOUS name) own))))
+          (else hit))
+        (let ((next #:of Int (vec-at (. g gv-prevs) i)))
           (let ((r #:of Int (name-reach p (gv-decl-unit p i)
                            (node-text a (vec-at (. g gv-names) i)) text
                            (gv-decl-pub p i))))
             (cond
-              ((= r 0) (loop (- i 1) hit own foreign shadowed))
+              ((= r 0) (loop next hit own foreign shadowed))
               ((= r 2)
                 (begin
                   (vis-note p name VIS-PRIVATE (vec-at (. g gv-names) i))
                   (if (= (gv-decl-unit p i) (cur-unit p))
-                    (loop (- i 1) i i foreign shadowed)
-                    (loop (- i 1) (if (< hit 0) i hit) own (+ foreign 1) shadowed))))
+                    (loop next i i foreign shadowed)
+                    (loop next (if (< hit 0) i hit) own (+ foreign 1) shadowed))))
               ((= (gv-decl-unit p i) (cur-unit p))
-                (loop (- i 1) hit i foreign shadowed))
+                (loop next hit i foreign shadowed))
               (else
-                (loop (- i 1) (if (< hit 0) i hit) own (+ foreign 1)
+                (loop next (if (< hit 0) i hit) own (+ foreign 1)
                   (if (= (gv-shadow-flag p i) GLF-SHADOWABLE) 1 shadowed))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;;; Instantiation (monomorphisation) of `#:forall` functions
 ;; ---------------------------------------------------------------------------
 
+(define [(inst-key [tmpl Int] [targs (Vec Int)]) String]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin
+      (vec-push! out (int->str tmpl))
+      (vec-push! out ":")
+      (let loop ((k #:of Int 0))
+        (if (>= k (vec-len targs))
+          0
+          (begin
+            (if (> k 0) (begin (vec-push! out ",") 0) 0)
+            (vec-push! out (int->str (vec-at targs k)))
+            (loop (+ k 1)))))
+      (let loop ((i #:of Int 0) (acc #:of String ""))
+        (if (>= i (vec-len out))
+          acc
+          (loop (+ i 1) (str-concat acc (vec-at out i))))))))
+
 (define [(inst-find [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
-  (let ((g #:of Globals (. p globals))
-        (c #:of Core (. p core)))
-    (let loop ((cur #:of Int (vec-at (. g gl-insts) tmpl)))
-      (if (< cur 0)
-        -1
-        (let ((inst #:of Int (p-a c cur)))
-          (if (= (targs-equal p (vec-at (. g gl-targs) inst) targs) 1)
-            inst
-            (loop (p-b c cur))))))))
+  (hm-get-or (. (. p globals) gl-inst-index) (inst-key tmpl targs) -1))
 
 (define [(targs-equal [p Prog] [spine Int] [targs (Vec Int)]) Int]
   (let ((c #:of Core (. p core)))

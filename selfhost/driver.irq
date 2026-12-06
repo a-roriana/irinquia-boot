@@ -118,17 +118,21 @@
 ;;; Every candidate file for `(import name)` read from a file in `dir`, in
 ;;; resolution order:
 ;;;
-;;; 1. registered `-M <prefix>=<dir>` mappings (canonical prefix imports),
-;;; 2. `IRQ_STD_DIR` / `dir/std` / `dir/../std` fallbacks for `std:` imports,
-;;; 3. `-I` include dirs (and `IRQ_STD_DIR` as one of them),
-;;; 4. the importing file's directory — the legacy flat rule last, so every
-;;;    existing flat import resolves exactly as before.
+;;; 1. the importing file's directory — the legacy flat rule first, so every
+;;;    existing flat import resolves exactly as before;
+;;; 2. registered `-M <prefix>=<dir>` mappings (canonical prefix imports);
+;;; 3. `IRQ_STD_DIR` / `dir/std` / `dir/../std` fallbacks for `std:` imports,
+;;; 4. `-I` include dirs (and `IRQ_STD_DIR` as one of them).
 ;;;
 ;;; A flat `std/box` is treated as the `std:` import `std:box`, so the same
 ;;; `-M std=<dir>` / `IRQ_STD_DIR` / sibling `std/` fallbacks resolve it.
+;;; Any other `prefix/rest` flat import additionally consults the registered
+;;; `-M prefix=<dir>` mapping, so `(import doc/render)` finds `doc:render`'s
+;;; directory without changing the relative-path precedence.
 (define [(import-candidates [name String] [dir String] [mods (Vec String)] [incs (Vec String)]) (Vec String)]
   (let ((out #:of (Vec String) (vec-new))
       (colon #:of Int (str-find name ":"))
+      (slash #:of Int (str-find name "/"))
       (last #:of String (last-segment name)))
     (begin
       (if (< colon 0)
@@ -148,7 +152,15 @@
                     (vec-push! out (path-join dir (str-concat "std/" rest)))
                     (vec-push! out (path-join dir (str-concat "../std/" rest)))
                     (Unit)))
-                (Unit))
+                ;; `doc/render`: also try the registered `doc=<dir>` mapping,
+                ;; after the relative and `-I` candidates above.
+                (if (>= slash 0)
+                    (let ((prefix #:of String (str-sub name 0 slash))
+                          (rest #:of String (str-sub name (+ slash 1) (- (str-len name) (+ slash 1)))))
+                      (begin
+                        (imp-push-mapped out prefix rest (last-segment rest) mods)
+                        (Unit)))
+                    (Unit)))
             (Unit))
           (let ((prefix #:of String (str-sub name 0 colon))
               (rest #:of String (imp-subst (str-sub name (+ colon 1) (- (str-len name) (+ colon 1))) 58 "/")))
@@ -198,12 +210,17 @@
         0
         (begin (vec-push! out (path-join (vec-at incs i) sub)) (loop (+ i 1))))))
 
-;;; Push `IRQ_STD_DIR/sub.irq` when the variable is set.
+;;; Push `IRQ_STD_DIR/sub.irq` when the variable is set; otherwise fall back
+;;; to the `std/` tree next to the running compiler (`<argv0-dir>/../std`),
+;;; so a relocated binary still finds its standard library.
 (define [(imp-push-env [out (Vec String)] [sub String]) Int]
   (manual-proof
     (let ((d #:of String (irq_getenv "IRQ_STD_DIR")))
       (if (= 0 (str-len d))
-          0
+          (let ((adir #:of String (path-dir (if (> (argc) 0) (argv 0) ""))))
+            (if (> (str-len adir) 0)
+                (begin (vec-push! out (path-join (str-concat adir "/../std") sub)) 0)
+                0))
           (begin (vec-push! out (path-join d sub)) 0)))))
 
 ;;; The first existing candidate for `(import name)` from `path`, or "".
@@ -211,7 +228,8 @@
   (first-existing (import-candidates name (path-dir path) mods incs)))
 
 ;;; `IRQ_RUNTIME_O`, else `IRQ_RUNTIME_DIR/irq_runtime.o`, else the runtime
-;;; next to the source's repository root — so `--build` works from any cwd.
+;;; next to the source's repository root or the running compiler — so
+;;; `--build` works from any cwd, including a relocated `irq` binary.
 (define [(runtime-object [src String]) String]
   (manual-proof
     (let ((o #:of String (irq_getenv "IRQ_RUNTIME_O")))
@@ -221,7 +239,8 @@
             (if (> (str-len d) 0)
                 (str-concat d "/irq_runtime.o")
                 (let ((cands #:of (Vec String) (vec-new))
-                    (sdir #:of String (path-dir src)))
+                    (sdir #:of String (path-dir src))
+                    (adir #:of String (path-dir (if (> (argc) 0) (argv 0) ""))))
                   (begin
                     (if (> (str-len sdir) 0)
                         (begin
@@ -229,6 +248,17 @@
                           (Unit))
                         (Unit))
                     (vec-push! cands "runtime/irq_runtime.o")
+                    ;; next to the running compiler, in the layouts a staged
+                    ;; or installed `irq` uses: `<dir>/..`, `.. /runtime`,
+                    ;; `../lib`, and the compiler's own directory.
+                    (if (> (str-len adir) 0)
+                        (begin
+                          (vec-push! cands (str-concat adir "/irq_runtime.o"))
+                          (vec-push! cands (str-concat adir "/../runtime/irq_runtime.o"))
+                          (vec-push! cands (str-concat adir "/../lib/irq_runtime.o"))
+                          (vec-push! cands (str-concat adir "/../irq_runtime.o"))
+                          (Unit))
+                        (Unit))
                     (first-existing cands)))))))))
 
 ;;; ---------------------------------------------------------------------------

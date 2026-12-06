@@ -340,3 +340,16 @@
 (define PRIMK-LOGIC 2)    ; inline `and`/`or`
 (define PRIMK-NOT 3)      ; inline `not`
 (define PRIMK-CALL 4)     ; call the C runtime (`irq_*`)
+
+;;; ---------------------------------------------------------------------------
+;;; Monomorphisation guards
+;;; ---------------------------------------------------------------------------
+;;;
+;;; Polymorphic recursion (`T -> (Vec T)` in the recursive call) would otherwise
+;;; keep creating fresh instances forever.  The worklist is bounded, and each
+;;; instantiation's type arguments are bounded in depth and size, so the
+;;; elaborator reports a diagnostic instead of exhausting the stack/heap.
+(define MAX-INSTANCES 20000)
+(define MAX-INST-DECLS 20000)
+(define MAX-INST-TY-DEPTH 48)
+(define MAX-INST-TY-SIZE 512)

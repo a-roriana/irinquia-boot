@@ -10,8 +10,7 @@
 
 use std::{
     collections::BTreeSet,
-    env,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -208,9 +207,7 @@ fn compile_text_with_self(
     fs::create_dir_all(&scratch)
         .map_err(|err| format!("cannot create {}: {err}", scratch.display()))?;
     let program_object = scratch.join("program.o");
-    backend
-        .write_object(&program_object)
-        .map_err(|err| err.to_string())?;
+    backend.write_object(&program_object).map_err(|err| err.to_string())?;
     // `IRQ_RUNTIME_O` reuses a prebuilt `irq_runtime.o` (the self-hosted
     // driver reads the same variable), saving a rebuild per compilation.
     let runtime_object = match std::env::var("IRQ_RUNTIME_O") {
@@ -287,9 +284,8 @@ fn load_forms(
     forms: &mut Vec<Ast>,
     visited: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let parsed = parse(source, symbols)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| err.to_string())?;
+    let parsed =
+        parse(source, symbols).collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?;
 
     let mut imports = Vec::new();
     let mut body = Vec::new();
@@ -326,7 +322,8 @@ fn load_forms(
                 }
                 Err(err) => {
                     if first_err.is_empty() {
-                        first_err = format!("cannot read imported module {}: {err}", file.display());
+                        first_err =
+                            format!("cannot read imported module {}: {err}", file.display());
                     }
                 }
             }
@@ -363,12 +360,10 @@ fn import_target(symbols: &SymbolCons, form: &Ast) -> Option<String> {
 fn uses_llvm_shim(symbols: &SymbolCons, forms: &[Ast]) -> bool {
     fn walk(symbols: &SymbolCons, form: &Ast) -> bool {
         match &form.elem {
-            Elem::Ident(symbol) => symbols
-                .proj_cloned(*symbol)
-                .is_some_and(|name| name.starts_with("irq_llvm")),
-            Elem::List(items) => {
-                items.iter().any(|item| walk(symbols, item))
+            Elem::Ident(symbol) => {
+                symbols.proj_cloned(*symbol).is_some_and(|name| name.starts_with("irq_llvm"))
             }
+            Elem::List(items) => items.iter().any(|item| walk(symbols, item)),
             Elem::Lit(_) | Elem::Comment(..) => false,
         }
     }

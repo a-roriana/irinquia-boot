@@ -25,6 +25,7 @@
 ;;; elaborating, exactly like Stage 0's `src/parse.rs`.
 
 (import lex)
+(import std:str)
 
 (define-type Arena
   (Arena
@@ -32,6 +33,7 @@
     [texts (Vec String)]
     [values (Vec Int)]
     [heads (Vec Int)]
+    [tails (Vec Int)]       ; last child of each list node (O(1) append)
     [nexts (Vec Int)]
     [roots (Vec Int)]
     [units (Vec Int)]
@@ -43,7 +45,7 @@
 
 (define [(new-arena) Arena]
   (Arena (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
-         (vec-new) (vec-new) (vec-new) (vec-new)))
+         (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))
 
 (define [(ar-units [a Arena]) (Vec Int)] (. a units))
 (define [(ar-unames [a Arena]) (Vec Int)] (. a unames))
@@ -86,6 +88,7 @@
     (vec-push! (. a texts) text)
     (vec-push! (. a values) value)
     (vec-push! (. a heads) -1)
+    (vec-push! (. a tails) -1)
     (vec-push! (. a nexts) -1)
     (let ((index #:of Int (- (vec-len (. a kinds)) 1)))
       (begin (set-node-head a index -1) index))))
@@ -97,16 +100,33 @@
       (if (> index 0) (set-node-next a (vec-at (. a roots) (- index 1)) node) 0)
       index)))
 
-;;; Append `child` to `parent`'s child list, keeping order.
+;;; Append `child` to `parent`'s child list, keeping order.  The last child is
+;;; cached in `tails`, so appending is O(1) instead of walking the whole list
+;;; (parsing a long top-level form used to be quadratic in its length).
 (define [(append-child [a Arena] [parent Int] [child Int]) Int]
   (let ((head #:of Int (node-head a parent)))
     (if (< head 0)
-        (set-node-head a parent child)
-        (let loop ((cur #:of Int head))
-          (let ((next #:of Int (node-next a cur)))
-            (if (< next 0)
-                (set-node-next a cur child)
-                (loop next)))))))
+        (begin
+          (set-node-head a parent child)
+          (vec-set! (. a tails) parent child)
+          0)
+        (let ((tail #:of Int (vec-at (. a tails) parent)))
+          ;; A synthetic form can set its head (or re-link a child) directly,
+          ;; leaving the cached tail unset/stale.  Fall back to a walk in that
+          ;; case instead of writing `next` of node -1.
+          (if (and (>= tail 0) (< (node-next a tail) 0))
+              (begin
+                (set-node-next a tail child)
+                (vec-set! (. a tails) parent child)
+                0)
+              (let loop ((cur #:of Int (if (>= tail 0) tail head)))
+                (let ((next #:of Int (node-next a cur)))
+                  (if (< next 0)
+                      (begin
+                        (set-node-next a cur child)
+                        (vec-set! (. a tails) parent child)
+                        0)
+                      (loop next)))))))))
 
 ;;; Parse one datum starting at token `i`; returns (node, next-token).
 (define [(parse-form [toks Toks] [src String] [a Arena] [i Int]) Int2]
@@ -212,13 +232,11 @@
       (else (vec-push! out (node-text a i))))
     (vec-len out)))
 
-;;; Concatenate the pieces collected in `out`.
+;;; Concatenate the pieces collected in `out`.  `str-join` allocates each
+;;; prefix once; the old `str-concat` loop copied the accumulated prefix on
+;;; every piece (quadratic in the rendered size).
 (define [(join-pieces [out (Vec String)]) String]
-  (let loop ((i #:of Int 0) (acc #:of String ""))
-    (if (>= i (vec-len out))
-        acc
-        (let ((piece #:of String (vec-at out i)))
-          (loop (+ i 1) (str-concat acc piece))))))
+  (str-join out ""))
 
 ;;; Render the arena as indented source text.
 (define [(print-arena [a Arena]) String]

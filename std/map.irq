@@ -1,0 +1,48 @@
+;;; std/map.irq — the `Map` capability: one passive signature for every map.
+;;;
+;;; A map is a *capability*, exactly like `Eq`/`Ord` (`std/ord.irq`): the
+;;; signature is passive and type-indexed by the map type `M`, so a call site
+;;; that declares `#:row ((Map HashMap))` (or `(Map BTreeMap)`) resolves `lookup`
+;;; / `insert!` / ... statically against the concrete instance, with no
+;;; dictionary and no runtime dispatch.  The key and value types `K`/`V` are
+;;; witnesses the call site infers from the arguments.
+;;;
+;;; The method names are deliberately *unprefixed*: they describe the operation,
+;;; not one implementation.  (`get`/`set!` are language forms — the reference
+;;; cell read/write and the place update — so the map spellings are `lookup` and
+;;; `insert!`.)  Each implementation keeps its own constructors and any extra
+;;; operations: `hm-new`/`hm-cap` for `HashMap`, `ihm-new`/`ihm-cap` for
+;;; `IntHashMap`, `btm-new` for `BTreeMap`, `btim-new` for `IntBTreeMap`, plus
+;;; the ordered traversal of the B-tree maps.
+;;;
+;;; Instances (declared next to the implementations):
+;;;
+;;;   std/hashmap.irq   (Map HashMap String Int)   (Map IntHashMap Int Int)
+;;;   std/btreemap.irq  (Map BTreeMap String Int)  (Map IntBTreeMap Int Int)
+;;;
+;;; Method names are *global* in the bootstrap name resolver (one `gv` entry per
+;;; name), so they share the value namespace with ordinary functions: a program
+;;; that defines its own `len`/`keys`/`vals` would shadow these.  They are
+;;; nevertheless the right names for a *capability*; `get`/`set!` are language
+;;; forms (the reference-cell read and the place update), hence `lookup` and
+;;; `insert!` here.
+;;;
+;;; `docs/syntax.md` §6 ("passive methods") and §8 (capability rows).
+
+(module std:map)
+
+(import option)
+
+;;; `M` is the map, `K`/`V` its key and value types.  Every method takes the map
+;;; as its first parameter, which is what the instance is selected on.
+(define-sig #:pub #:forall (M K V) Map
+  [(lookup [m M] [k K]) (Option V)]
+  [(lookup-or [m M] [k K] [fallback V]) V]
+  [(insert! [m M] [k K] [v V]) Unit]
+  [(add! [m M] [k K] [v V]) Bool]
+  [(contains? [m M] [k K]) Bool]
+  [(remove! [m M] [k K]) Bool]
+  [(clear! [m M]) Unit]
+  [(len [m M]) Int]
+  [(keys [m M]) (Vec K)]
+  [(vals [m M]) (Vec V)])

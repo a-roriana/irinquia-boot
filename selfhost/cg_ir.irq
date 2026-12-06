@@ -30,6 +30,7 @@
 ;;;   3 ret (a=value)   4 ret-void   5 unreachable
 
 (import sexp)
+(import std:hashmap)
 
 (define-type Cg
   (Cg
@@ -60,7 +61,11 @@
     ;; call arguments (append-only, sliced by `cg-ins-b`/`cg-ins-c`)
     [cg-args (Vec Int)]
     ;; interned callee names: call instructions carry this index, not a name
-    [cg-callees (Vec Int)]))
+    [cg-callees (Vec Int)]
+    ;; name -> interned callee index (O(1) interning)
+    [cg-callee-map HashMap]
+    ;; join target node -> `lc-joins` tuple index (cleared per function)
+    [cg-joins IntHashMap]))
 
 (define [(cg-new [a Arena]) Cg]
   (Cg a
@@ -73,8 +78,9 @@
     (vec-new) (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
     ;; terminators
     (vec-new) (vec-new) (vec-new) (vec-new)
-    ;; call arguments, interned callee names
-    (vec-new) (vec-new)))
+    ;; call arguments, interned callee names, the callee-name index and the
+    ;; per-function join index
+    (vec-new) (vec-new) (hm-new) (ihm-new)))
 
 ;; ---------------------------------------------------------------------------
 ;;; Functions and blocks
@@ -148,15 +154,14 @@
 ;;; Intern a callee name: the index is what a `call` instruction stores, so the
 ;;; emitter resolves each distinct callee exactly once.
 (define [(cg-callee [cg Cg] [name String]) Int]
-  (let ((a #:of Arena (. cg cg-arena)))
-    (let loop ((i #:of Int 0))
-      (if (>= i (vec-len (. cg cg-callees)))
-        (begin
-          (vec-push! (. cg cg-callees) (add-node a 0 name 0))
-          (- (vec-len (. cg cg-callees)) 1))
-        (if (str= (node-text a (vec-at (. cg cg-callees) i)) name)
-          i
-          (loop (+ i 1)))))))
+  (let ((found #:of Int (hm-get-or (. cg cg-callee-map) name -1)))
+    (if (>= found 0)
+        found
+        (let ((a #:of Arena (. cg cg-arena)))
+          (begin
+            (vec-push! (. cg cg-callees) (add-node a 0 name 0))
+            (let ((id #:of Int (- (vec-len (. cg cg-callees)) 1)))
+              (begin (hm-set! (. cg cg-callee-map) name id) id)))))))
 
 (define [(cg-callee-name [cg Cg] [id Int]) String]
   (node-text (. cg cg-arena) (vec-at (. cg cg-callees) id)))

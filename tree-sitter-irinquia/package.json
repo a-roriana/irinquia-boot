@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-irinquia",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Irinquia language (common forms)",
+  "license": "MIT",
+  "main": "bindings/node",
+  "keywords": ["tree-sitter", "parser", "irinquia"],
+  "tree-sitter": [
+    {
+      "scope": "source.irq",
+      "file-types": ["irq"],
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm"
+    }
+  ],
+  "devDependencies": {
+    "tree-sitter-cli": "^0.26.0"
+  }
+}

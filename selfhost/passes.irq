@@ -45,6 +45,7 @@
 
 (import sexp)
 (import core)
+(import std:hashmap)
 (import consts)
 (import nanopass)
 (import elab)
@@ -521,14 +522,41 @@
 ;;; Is there any `(local v)` left in the program?  A binding survives as long as
 ;;; *some* node names its variable; the scan is deliberately whole-table, so it
 ;;; cannot miss a mention that a structural walk of one body would.
+;;;
+;;; The scan is **incremental**: `p-dce-scan` is the first Core node not looked
+;;; at yet and every variable it names gets its flag in `p-dce-mentions`, so the
+;;; whole table is walked once instead of once per binding (a `let` with k
+;;; binders used to cost k whole-table passes, and the compiler has tens of
+;;; thousands of them).  Nothing that runs before `pass-dce` rewrites an
+;;; existing node to name a different variable — the cleanup/dyn rewrites only
+;;; *append* nodes — so scanning the newly appended range on demand keeps the
+;;; answer exact and conservative.
+(define [(dce-mark [p Prog] [v Int]) Int]
+  (if (< v 0)
+    0
+    (let ((m #:of (Vec Int) (. p p-dce-mentions)))
+      (begin
+        (let loop ((k #:of Int (vec-len m)))
+          (if (> k v) 0 (begin (vec-push! m 0) (loop (+ k 1)))))
+        (vec-set! m v 1)
+        0))))
+
+(define [(dce-scan-new [p Prog]) Int]
+  (let ((c #:of Core (. p core))
+        (cell #:of (Vec Int) (. p p-dce-scan)))
+    (let ((n #:of Int (vec-len (. c p-op))))
+      (let loop ((i #:of Int (vec-at cell 0)))
+        (if (>= i n)
+          (begin (vec-set! cell 0 n) 0)
+          (begin
+            (if (= (p-op c i) OP-LOCAL) (dce-mark p (p-a c i)) 0)
+            (loop (+ i 1))))))))
+
 (define [(dce-mentions? [p Prog] [v Int]) Int]
-  (let ((c #:of Core (. p core)))
-    (let loop ((i #:of Int 0))
-      (if (>= i (vec-len (. c p-op)))
-        0
-        (if (and (= (p-op c i) OP-LOCAL) (= (p-a c i) v))
-          1
-          (loop (+ i 1)))))))
+  (let ((m #:of (Vec Int) (. p p-dce-mentions)))
+    (begin
+      (dce-scan-new p)
+      (if (and (>= v 0) (< v (vec-len m))) (vec-at m v) 0))))
 
 ;;; Keep every binding whose variable is still mentioned, plus every binding
 ;;; whose initialiser has an effect.  `live` counts the survivors.
@@ -1309,8 +1337,10 @@
     ((= ty TY-STRING) 1)
     (else 0)))
 
-;;; `c-abi-able` on one resolved type.
-(define [(c-abi-able? [p Prog] [ty Int] [depth Int]) Int]
+;;; `c-abi-able` on one resolved type.  `seen` is the current *path* of ADT
+;;; instances: a by-value cycle (`A` containing `B` containing `A`) is rejected
+;;; explicitly, in addition to the depth cap that bounds the recursion.
+(define [(c-abi-able? [p Prog] [ty Int] [depth Int] [seen IntHashMap]) Int]
   (let ((tt #:of Types (. p types)))
     (let ((t #:of Int (ty-solved tt ty)))
       (if (> depth CABI-DEPTH)
@@ -1322,24 +1352,30 @@
             (let ((k #:of Int (ty-kind tt t)))
               (cond
                 ((= k TYKIND-FN) 1)
-                ((= k TYKIND-ADT) (cabi-able-adt? p (ty-head tt t) t depth))
+                ((= k TYKIND-ADT)
+                  (if (ihm-contains? seen t)
+                    0
+                    (begin
+                      (ihm-set! seen t 1)
+                      (let ((r #:of Int (cabi-able-adt? p (ty-head tt t) t depth seen)))
+                        (begin (ihm-remove! seen t) r)))))
                 (else 0)))))))))
 
 ;;; A C result type: a C-compatible value, or `Unit` (which is `void`).
 (define [(cabi-ret? [p Prog] [ty Int]) Int]
   (if (= (ty-solved (. p types) ty) TY-UNIT)
     1
-    (c-abi-able? p ty 0)))
+    (c-abi-able? p ty 0 (ihm-new))))
 
 ;;; Every variant of an `#:abi C` type is a C enum arm, or the single product's
 ;;; fields are all C-compatible.
-(define [(cabi-able-adt? [p Prog] [ad Int] [ty Int] [depth Int]) Int]
+(define [(cabi-able-adt? [p Prog] [ad Int] [ty Int] [depth Int] [seen IntHashMap]) Int]
   (let ((n #:of Int (ctor-count p ad)))
     (if (= n 0)
       0
       (if (> n 1)
         (cabi-empty-variants? p ad 0 n)
-        (cabi-able-fields? p (ctor-at p ad 0) ty 0 (+ depth 1))))))
+        (cabi-able-fields? p (ctor-at p ad 0) ty 0 (+ depth 1) seen)))))
 
 (define [(cabi-empty-variants? [p Prog] [ad Int] [k Int] [n Int]) Int]
   (if (>= k n)
@@ -1348,11 +1384,11 @@
       (cabi-empty-variants? p ad (+ k 1) n)
       0)))
 
-(define [(cabi-able-fields? [p Prog] [ct Int] [ty Int] [k Int] [depth Int]) Int]
+(define [(cabi-able-fields? [p Prog] [ct Int] [ty Int] [k Int] [depth Int] [seen IntHashMap]) Int]
   (if (>= k (ctor-field-count p ct))
     1
-    (if (= (c-abi-able? p (field-ty p (ctor-field p ct k) ty) depth) 1)
-      (cabi-able-fields? p ct ty (+ k 1) depth)
+    (if (= (c-abi-able? p (field-ty p (ctor-field p ct k) ty) depth seen) 1)
+      (cabi-able-fields? p ct ty (+ k 1) depth seen)
       0)))
 
 ;;; One `define-type #:abi C`: a monomorphic type, a C enum or a C struct whose
@@ -1373,7 +1409,7 @@
         (diag p at "a `#:abi C` coproduct may only have empty variants (a C enum)")
         0)
       (if (and (= n 1) (= np 0)
-               (= (cabi-able-fields? p (ctor-at p ad 0) (adt-inst p ad (vec-new)) 0 0) 0))
+               (= (cabi-able-fields? p (ctor-at p ad 0) (adt-inst p ad (vec-new)) 0 0 (ihm-new)) 0))
         (diag p at "a `#:abi C` field type is not C-ABI compatible")
         0)))))
 
@@ -1400,7 +1436,7 @@
               (if (>= k n)
                 0
                 (begin
-                  (if (= (c-abi-able? p (ty-arg tt fty k) 0) 0)
+                  (if (= (c-abi-able? p (ty-arg tt fty k) 0 (ihm-new)) 0)
                     (diag p at
                       (str-concat "`#:abi C` parameter "
                         (str-concat (int->str (+ k 1)) " is not C-ABI compatible")))
@@ -1481,16 +1517,37 @@
                   "` is `#:manual-proof`, so its algebra must be marked `#:manual-proof` too")))
             (loop (+ i 2) (+ n 1))))))))
 
+;;; Report every recorded call site once (the facts are module-scoped, so a
+;;; per-node scan was O(nodes * facts)).  The signature side keeps its own
+;;; one-shot flag.
+(define [(manual-proof-report-all [p Prog] [facts (Vec Int)]) Int]
+  (let loop ((i #:of Int 0) (n #:of Int 0))
+    (if (>= i (- (vec-len facts) 2))
+      n
+      (loop (+ i 3)
+        (+ n
+          (if (= (vec-at facts (+ i 2)) 0)
+            (begin
+              (diag p (vec-at facts (+ i 1))
+                "this call is only allowed inside a `(manual-proof ...)` block")
+              1)
+            0))))))
+
 (define [(pass-manual-proof-check [p Prog] [f Fuser] [node Int] [tail Int]) Int]
   (let ((facts #:of (Vec Int) (. p p-manual-proof))
       (sfacts #:of (Vec Int) (. p p-mp-sig))
-      (once #:of (Vec Int) (. p p-mp-sig-once)))
-    (let ((n #:of Int (manual-proof-report-calls p facts node)))
-      (if (= (vec-len once) 0)
-        (begin
-          (vec-push! once 1)
-          (+ n (manual-proof-report-sigs p sfacts)))
-        n))))
+      (once #:of (Vec Int) (. p p-mp-sig-once))
+      (call-once #:of (Vec Int) (. p p-mp-call-once)))
+    (if (= (vec-at call-once 0) 1)
+      0
+      (begin
+        (vec-set! call-once 0 1)
+        (let ((n #:of Int (manual-proof-report-all p facts)))
+          (if (= (vec-len once) 0)
+            (begin
+              (vec-push! once 1)
+              (+ n (manual-proof-report-sigs p sfacts)))
+            n))))))
 
 ;;; --- pass-drop-check ------------------------------------------------------
 ;;;

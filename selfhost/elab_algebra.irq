@@ -7,6 +7,7 @@
 (import core)
 (import consts)
 (import prim)
+(import std:hashmap)
 
 ;;; ---------------------------------------------------------------------------
 ;;; SH-2b2: signatures, protocols, algebras, references and closures
@@ -39,7 +40,10 @@
         (vec-push! (. g ef-proto) proto)
         (vec-push! (. g ef-state) -1)
         (vec-push! (. g ef-polar) -1)
-        (- (vec-len (. g ef-names)) 1)))))
+        (let ((ef #:of Int (- (vec-len (. g ef-names)) 1)))
+          (begin
+            (hm-add! (. g ef-find) (node-text (. p arena) name) ef)
+            ef))))))
 
 ;;; The protocol state an action belongs to (`pass-proto-verify` coverage check).
 (define [(ef-set-state [p Prog] [ef Int] [idx Int] [polarity Int]) Int]
@@ -402,6 +406,9 @@
       (vec-push! (. g ef-state) (vec-at (. g ef-state) ef))
       (vec-push! (. g ef-polar) (vec-at (. g ef-polar) ef))
       (gv-add p nm GV-EFFECT n)
+      ;; the clone is addressed by its namespaced text, so the flat index
+      ;; must learn it too
+      (hm-add! (. g ef-find) (node-text (. p arena) nm) n)
       n))))
 
 ;;; The effect key an algebra with id `idn` installs for the signature effect
@@ -566,7 +573,7 @@
         (coerce-to p node (c-unit p) expected))
       (let ((hs #:of (Vec Int) (vec-new))
           (ty #:of Int (if (< expected 0) (ty-mvar-fresh p) expected))
-          (base #:of Int (vec-len (. p p-flat)))
+          (base #:of Int (fp-top p))
           (rowbase #:of Int (vec-len (. p p-row))))
         ;; the Core node exists *before* its bindings/body: the `#:mode #:flat`
         ;; checks of `pass-proto-verify` attach facts to its id
@@ -886,40 +893,39 @@
 ;;; --- `#:mode #:flat`: algebra frames and inlined handler bodies ------------
 
 ;;; `p-flat` frames: (algebra id, `#:id` node, with-alg node, signature,
-;;; clause spine, 1).  `-1` marks a popped frame.
+;;; clause spine, live).  `p-flat-sp` is the logical top: a pop only lowers it,
+;;; so the finders never walk popped frames.  (They used `-1`/`-2` tombstone
+;;; markers and scanned the whole frame history on every lookup, which made a
+;;; deeply nested `#:mode #:flat` program quadratic.)
+(define [(fp-top [p Prog]) Int] (vec-at (. p p-flat-sp) 0))
+
 (define [(fp-push [p Prog] [al Int] [idn Int] [at Int] [sg Int] [clauses Int]) Int]
-  (begin
-    (vec-push! (. p p-flat) al)
-    (vec-push! (. p p-flat) idn)
-    (vec-push! (. p p-flat) at)
-    (vec-push! (. p p-flat) sg)
-    (vec-push! (. p p-flat) clauses)
-    (vec-push! (. p p-flat) 1)
-    0))
+  (let ((base #:of Int (fp-top p))
+        (v #:of (Vec Int) (. p p-flat)))
+    (begin
+      (if (< base (vec-len v)) (vec-set! v base al) (vec-push! v al))
+      (if (< (+ base 1) (vec-len v)) (vec-set! v (+ base 1) idn) (vec-push! v idn))
+      (if (< (+ base 2) (vec-len v)) (vec-set! v (+ base 2) at) (vec-push! v at))
+      (if (< (+ base 3) (vec-len v)) (vec-set! v (+ base 3) sg) (vec-push! v sg))
+      (if (< (+ base 4) (vec-len v)) (vec-set! v (+ base 4) clauses) (vec-push! v clauses))
+      (if (< (+ base 5) (vec-len v)) (vec-set! v (+ base 5) 1) (vec-push! v 1))
+      (vec-set! (. p p-flat-sp) 0 (+ base 6))
+      0)))
 
 (define [(fp-pop [p Prog]) Int]
-  (let ((n #:of Int (vec-len (. p p-flat))))
-    (if (>= n 6)
-      ;; `-2` is the popped marker: an inline `(alg ...)` install stores `-1`
-      ;; (it has no named algebra id) and stays findable
-      (begin
-        (vec-set! (. p p-flat) (- n 6) -2)
-        0)
+  (let ((top #:of Int (fp-top p)))
+    (if (>= top 6)
+      (begin (vec-set! (. p p-flat-sp) 0 (- top 6)) 0)
       0)))
 
 (define [(fp-trunc [p Prog] [base Int]) Int]
-  (let ((d #:of Int (/ (- (vec-len (. p p-flat)) base) 6)))
-    (let loop ((i #:of Int 0))
-      (if (>= i d) 0 (begin (fp-pop p) (loop (+ i 1)))))))
+  (begin (vec-set! (. p p-flat-sp) 0 base) 0))
 
 (define [(fp-find [p Prog] [sg Int]) Int]
-  (let loop ((i #:of Int (- (vec-len (. p p-flat)) 6)))
+  (let loop ((i #:of Int (- (fp-top p) 6)))
     (if (< i 0)
       -1
-      (if (and (> (vec-at (. p p-flat) i) -2)
-               (= (vec-at (. p p-flat) (+ i 3)) sg))
-        i
-        (loop (- i 6))))))
+      (if (= (vec-at (. p p-flat) (+ i 3)) sg) i (loop (- i 6))))))
 
 (define [(fp-al [p Prog] [i Int]) Int] (vec-at (. p p-flat) i))
 (define [(fp-idn [p Prog] [i Int]) Int] (vec-at (. p p-flat) (+ i 1)))
@@ -930,36 +936,38 @@
   (if (< (fp-find p sg) 0) 0 1))
 
 ;;; Inlined handler frames: (k var, answer type, effect id, with-alg node).
+(define [(fk-top [p Prog]) Int] (vec-at (. p p-flatk-sp) 0))
+
 (define [(fk-push [p Prog] [kvar Int] [rty Int] [ef Int] [at Int]) Int]
-  (begin
-    (vec-push! (. p p-flat-k) kvar)
-    (vec-push! (. p p-flat-k) rty)
-    (vec-push! (. p p-flat-k) ef)
-    (vec-push! (. p p-flat-k) at)
-    0))
+  (let ((base #:of Int (fk-top p))
+        (v #:of (Vec Int) (. p p-flat-k)))
+    (begin
+      (if (< base (vec-len v)) (vec-set! v base kvar) (vec-push! v kvar))
+      (if (< (+ base 1) (vec-len v)) (vec-set! v (+ base 1) rty) (vec-push! v rty))
+      (if (< (+ base 2) (vec-len v)) (vec-set! v (+ base 2) ef) (vec-push! v ef))
+      (if (< (+ base 3) (vec-len v)) (vec-set! v (+ base 3) at) (vec-push! v at))
+      (vec-set! (. p p-flatk-sp) 0 (+ base 4))
+      0)))
 
 (define [(fk-pop [p Prog]) Int]
-  (let ((n #:of Int (vec-len (. p p-flat-k))))
-    (if (>= n 4)
-      (begin (vec-set! (. p p-flat-k) (- n 4) -1) 0)
+  (let ((top #:of Int (fk-top p)))
+    (if (>= top 4)
+      (begin (vec-set! (. p p-flatk-sp) 0 (- top 4)) 0)
       0)))
 
 (define [(fk-find [p Prog]) Int]
-  (let loop ((i #:of Int (- (vec-len (. p p-flat-k)) 4)))
-    (if (< i 0) -1 (if (>= (vec-at (. p p-flat-k) i) 0) i (loop (- i 4))))))
+  (let ((top #:of Int (fk-top p)))
+    (if (>= top 4) (- top 4) -1)))
 
 (define [(fk-kvar [p Prog]) Int]
   (let ((i #:of Int (fk-find p))) (if (< i 0) -1 (vec-at (. p p-flat-k) i))))
 (define [(fk-rty [p Prog]) Int]
   (let ((i #:of Int (fk-find p))) (if (< i 0) -1 (vec-at (. p p-flat-k) (+ i 1)))))
 (define [(fk-active? [p Prog] [ef Int]) Int]
-  (let loop ((i #:of Int (- (vec-len (. p p-flat-k)) 4)))
+  (let loop ((i #:of Int (fk-find p)))
     (if (< i 0)
       0
-      (if (and (>= (vec-at (. p p-flat-k) i) 0)
-               (= (vec-at (. p p-flat-k) (+ i 2)) ef))
-        1
-        (loop (- i 4))))))
+      (if (= (vec-at (. p p-flat-k) (+ i 2)) ef) 1 (loop (- i 4))))))
 
 ;;; `(with-alg ((al #:mode #:flat)) body)`: remember the algebra, install no
 ;;; handlers (every action inside is inlined).

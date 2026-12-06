@@ -40,15 +40,11 @@ pub fn cc() -> String {
 }
 
 fn run(command: &mut Command) -> NativeResult<()> {
-    let output = command
-        .output()
-        .map_err(|err| fail(format!("failed to run {:?}: {err}", command)))?;
+    let output =
+        command.output().map_err(|err| fail(format!("failed to run {:?}: {err}", command)))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(fail(format!(
-            "{:?} failed with {}:\n{}",
-            command, output.status, stderr
-        )));
+        return Err(fail(format!("{:?} failed with {}:\n{}", command, output.status, stderr)));
     }
     Ok(())
 }
@@ -74,8 +70,7 @@ pub fn build_runtime(dir: &Path) -> NativeResult<PathBuf> {
     fs::create_dir_all(dir).map_err(|err| fail(format!("cannot create {dir:?}: {err}")))?;
     let source = dir.join("irq_runtime.c");
     let object = dir.join("irq_runtime.o");
-    fs::write(&source, RUNTIME_C)
-        .map_err(|err| fail(format!("cannot write {source:?}: {err}")))?;
+    fs::write(&source, RUNTIME_C).map_err(|err| fail(format!("cannot write {source:?}: {err}")))?;
     run(Command::new(cc())
         .arg("-c")
         .arg("-O2")
@@ -131,19 +126,14 @@ fn llvm_config_args(args: &[&str]) -> NativeResult<Vec<String>> {
     let program = llvm_config();
     let mut command = Command::new(&program);
     command.args(args);
-    let output = command
-        .output()
-        .map_err(|err| fail(format!("failed to run {program}: {err}")))?;
+    let output = command.output().map_err(|err| fail(format!("failed to run {program}: {err}")))?;
     if !output.status.success() {
         return Err(fail(format!(
             "{program} {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .map(str::to_string)
-        .collect())
+    Ok(String::from_utf8_lossy(&output.stdout).split_whitespace().map(str::to_string).collect())
 }
 
 /// Compile the LLVM-C shim into an object next to `dir`.
@@ -175,9 +165,7 @@ pub fn build_llvm_shim(dir: &Path) -> NativeResult<PathBuf> {
 pub fn llvm_link_flags() -> NativeResult<Vec<String>> {
     let mut flags = llvm_config_args(&["--ldflags", "--libs"])?;
     if let Ok(libdir) = llvm_config_args(&["--libdir"]).and_then(|v| {
-        v.into_iter()
-            .next()
-            .ok_or_else(|| fail("llvm-config --libdir printed nothing"))
+        v.into_iter().next().ok_or_else(|| fail("llvm-config --libdir printed nothing"))
     }) {
         flags.push(format!("-Wl,-rpath,{libdir}"));
     }

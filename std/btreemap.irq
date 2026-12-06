@@ -1,0 +1,997 @@
+;;; std/btreemap.irq — ordered maps on a B-tree of order 4 (2-3-4 tree).
+;;;
+;;; Two concrete instantiations, mirroring `std/hashmap.irq`:
+;;;
+;;;   BTreeMap      String -> Int   (ordered name tables: pretty printers, plans)
+;;;   IntBTreeMap   Int    -> Int   (ordered numeric tables: diagnostics, spans)
+;;;
+;;; Both implement the passive `Map` capability (`std/map.irq`) with the same
+;;; unprefixed method names as `HashMap`/`IntHashMap`, and add an *ordered*
+;;; traversal (`btm-keys`/`btm-vals` are sorted; `btm-min`/`btm-max` are the
+;;; extremes).
+;;;
+;;; Layout.  A B-tree node is a record with at most three keys (`T = 2` is the
+;;; minimum degree: `2T-1 = 3` keys, `2T = 4` children).  Instead of one record
+;;; per node — which the bootstrap's immutable products cannot express as a
+;;; tree with back-pointers — the nodes live in parallel vectors, each node
+;;; owning a fixed block of slots:
+;;;
+;;;   nk     key count per node
+;;;   leaf   1 for a leaf, 0 for an internal node
+;;;   keys   `MAXK` key slots per node (sorted, may be fewer than `MAXK`)
+;;;   vals   `MAXK` value slots per node, parallel to `keys`
+;;;   kids   `MAXC` child slots per node (`-1` when unused)
+;;;   root   one-slot cell: the root node (`-1` for the empty tree)
+;;;   size   one-slot cell: the number of live entries
+;;;
+;;; The fixed blocks mean a split copies a block, never reallocates, and no
+;;; tombstone is ever needed: delete borrows from a sibling or merges (`CLRS`
+;;; B-tree deletion, with the "descend only into a non-minimal child" rule), so
+;;; every node always holds between `T-1` and `2T-1` keys.
+;;;
+;;; Complexity: `lookup`, `insert!` and `remove!` are `O(log n)` comparisons;
+;;; `keys`/`vals` are one in-order walk.
+
+(module std:btreemap)
+
+(import option)
+(import ord)
+(import map)
+
+;;; Minimum degree 2: at most 3 keys and 4 children per node.
+(define BTM-T 2)
+(define BTM-MAXK 3)
+(define BTM-MAXC 4)
+
+;;; ---------------------------------------------------------------------------
+;;; String -> Int
+;;; ---------------------------------------------------------------------------
+
+(define-type #:pub BTreeMap
+  (BTreeMap
+    [nk (Vec Int)]
+    [leaf (Vec Int)]
+    [keys (Vec String)]
+    [vals (Vec Int)]
+    [kids (Vec Int)]
+    [root (Vec Int)]
+    [size (Vec Int)]))
+
+(define [(btm-n [m BTreeMap] [nd Int]) Int] (vec-at (. m nk) nd))
+(define [(btm-set-n [m BTreeMap] [nd Int] [v Int]) Unit]
+  (begin (vec-set! (. m nk) nd v) (Unit)))
+(define [(btm-leaf? [m BTreeMap] [nd Int]) Int] (vec-at (. m leaf) nd))
+(define [(btm-k [m BTreeMap] [nd Int] [i Int]) String]
+  (vec-at (. m keys) (+ (* nd BTM-MAXK) i)))
+(define [(btm-set-k [m BTreeMap] [nd Int] [i Int] [v String]) Unit]
+  (begin (vec-set! (. m keys) (+ (* nd BTM-MAXK) i) v) (Unit)))
+(define [(btm-v [m BTreeMap] [nd Int] [i Int]) Int]
+  (vec-at (. m vals) (+ (* nd BTM-MAXK) i)))
+(define [(btm-set-v [m BTreeMap] [nd Int] [i Int] [v Int]) Unit]
+  (begin (vec-set! (. m vals) (+ (* nd BTM-MAXK) i) v) (Unit)))
+(define [(btm-c [m BTreeMap] [nd Int] [i Int]) Int]
+  (vec-at (. m kids) (+ (* nd BTM-MAXC) i)))
+(define [(btm-set-c [m BTreeMap] [nd Int] [i Int] [v Int]) Unit]
+  (begin (vec-set! (. m kids) (+ (* nd BTM-MAXC) i) v) (Unit)))
+(define [(btm-size [m BTreeMap]) Int] (vec-at (. m size) 0))
+(define [(btm-set-size [m BTreeMap] [v Int]) Unit]
+  (begin (vec-set! (. m size) 0 v) (Unit)))
+(define [(btm-root [m BTreeMap]) Int] (vec-at (. m root) 0))
+(define [(btm-set-root [m BTreeMap] [v Int]) Unit]
+  (begin (vec-set! (. m root) 0 v) (Unit)))
+
+;;; Key order: `std/ord`'s `(compare String String)`.
+(define [(btm-lt [a String] [b String]) Int]
+  (let ((o #:of Ordering (str-compare a b)))
+    (elim o
+      ((Less) 1)
+      ((Equal) 0)
+      ((Greater) 0))))
+
+(define [(btm-cmp [a String] [b String]) Int]
+  (let ((o #:of Ordering (str-compare a b)))
+    (elim o
+      ((Less) -1)
+      ((Equal) 0)
+      ((Greater) 1))))
+
+(define [(btm-new-node [m BTreeMap] [leaf Int]) Int]
+  (let ((id #:of Int (vec-len (. m nk))))
+    (begin
+      (vec-push! (. m nk) 0)
+      (vec-push! (. m leaf) leaf)
+      (let loop ((k #:of Int 0))
+        (if (>= k BTM-MAXK)
+          0
+          (begin
+            (vec-push! (. m keys) "")
+            (vec-push! (. m vals) 0)
+            (loop (+ k 1)))))
+      (let loop ((k #:of Int 0))
+        (if (>= k BTM-MAXC)
+          0
+          (begin (vec-push! (. m kids) -1) (loop (+ k 1)))))
+      id)))
+
+(define #:pub [(btm-new) BTreeMap]
+  (let ((nk #:of (Vec Int) (vec-new))
+        (leaf #:of (Vec Int) (vec-new))
+        (keys #:of (Vec String) (vec-new))
+        (vals #:of (Vec Int) (vec-new))
+        (kids #:of (Vec Int) (vec-new))
+        (root #:of (Vec Int) (vec-new))
+        (size #:of (Vec Int) (vec-new)))
+    (begin
+      (vec-push! root -1)
+      (vec-push! size 0)
+      (let ((m #:of BTreeMap (BTreeMap nk leaf keys vals kids root size)))
+        (begin
+          (btm-set-root m (btm-new-node m 1))
+          m)))))
+
+;;; Index of the first key `>= k` (also the child to descend into).
+(define [(btm-lower [m BTreeMap] [nd Int] [k String]) Int]
+  (let ((n #:of Int (btm-n m nd)))
+    (let loop ((j #:of Int 0))
+      (if (>= j n)
+        j
+        (if (= (btm-lt (btm-k m nd j) k) 1) (loop (+ j 1)) j)))))
+
+(define [(btm-exact [m BTreeMap] [nd Int] [k String]) Int]
+  (let ((j #:of Int (btm-lower m nd k)))
+    (if (and (< j (btm-n m nd)) (= (btm-cmp (btm-k m nd j) k) 0))
+      j
+      -1)))
+
+(define #:pub [(btm-get-or [m BTreeMap] [k String] [fallback Int]) Int]
+  (let loop ((nd #:of Int (btm-root m)))
+    (if (< nd 0)
+      fallback
+      (let ((j #:of Int (btm-exact m nd k)))
+        (if (>= j 0)
+          (btm-v m nd j)
+          (if (= (btm-leaf? m nd) 1)
+            fallback
+            (loop (btm-c m nd (btm-lower m nd k)))))))))
+
+(define #:pub [(btm-contains? [m BTreeMap] [k String]) Bool]
+  (let loop ((nd #:of Int (btm-root m)))
+    (if (< nd 0)
+      #f
+      (if (= (btm-leaf? m nd) 1)
+        (if (>= (btm-exact m nd k) 0) #t #f)
+        (let ((j #:of Int (btm-exact m nd k)))
+          (if (>= j 0) #t (loop (btm-c m nd (btm-lower m nd k)))))))))
+
+;;; Split the full child `i` of `nd`: the median key moves up, the upper half
+;;; becomes a new right sibling.
+(define [(btm-split [m BTreeMap] [nd Int] [i Int]) Unit]
+  (let ((child #:of Int (btm-c m nd i)))
+    (let ((z #:of Int (btm-new-node m (btm-leaf? m child)))
+          (cn #:of Int (btm-n m nd)))
+      (begin
+        (btm-set-n m z (- BTM-MAXK BTM-T))
+        (let loop ((j #:of Int 0))
+          (if (>= j (- BTM-MAXK BTM-T))
+            0
+            (begin
+              (btm-set-k m z j (btm-k m child (+ j BTM-T)))
+              (btm-set-v m z j (btm-v m child (+ j BTM-T)))
+              (loop (+ j 1)))))
+        (if (= (btm-leaf? m child) 0)
+          (let loop ((j #:of Int 0))
+            (if (> j (- BTM-MAXK BTM-T))
+              0
+              (begin
+                (btm-set-c m z j (btm-c m child (+ j BTM-T)))
+                (loop (+ j 1)))))
+          0)
+        ;; make room in `nd` for the promoted median and the new child
+        (let loop ((j #:of Int (- cn 1)))
+          (if (< j i)
+            0
+            (begin
+              (btm-set-k m nd (+ j 1) (btm-k m nd j))
+              (btm-set-v m nd (+ j 1) (btm-v m nd j))
+              (loop (- j 1)))))
+        (let loop ((j #:of Int cn))
+          (if (< j i)
+            0
+            (begin
+              (btm-set-c m nd (+ j 1) (btm-c m nd j))
+              (loop (- j 1)))))
+        (btm-set-k m nd i (btm-k m child (- BTM-T 1)))
+        (btm-set-v m nd i (btm-v m child (- BTM-T 1)))
+        (btm-set-c m nd (+ i 1) z)
+        (btm-set-n m nd (+ cn 1))
+        (btm-set-n m child (- BTM-T 1))
+        (Unit)))))
+
+;;; Insert into a non-full node.
+(define [(btm-insert-nonfull [m BTreeMap] [nd Int] [k String] [v Int]) Unit]
+  (let ((j #:of Int (btm-exact m nd k)))
+    (if (>= j 0)
+      (begin (btm-set-v m nd j v) (Unit))
+      (if (= (btm-leaf? m nd) 1)
+        (btm-insert-leaf m nd (btm-lower m nd k) k v)
+        (btm-insert-descend m nd k v)))))
+
+(define [(btm-insert-leaf [m BTreeMap] [nd Int] [j Int] [k String] [v Int]) Unit]
+  (let ((n #:of Int (btm-n m nd)))
+    (begin
+      (let loop ((i #:of Int (- n 1)))
+        (if (< i j)
+          0
+          (begin
+            (btm-set-k m nd (+ i 1) (btm-k m nd i))
+            (btm-set-v m nd (+ i 1) (btm-v m nd i))
+            (loop (- i 1)))))
+      (btm-set-k m nd j k)
+      (btm-set-v m nd j v)
+      (btm-set-n m nd (+ n 1))
+      (btm-set-size m (+ (btm-size m) 1))
+      (Unit))))
+
+(define [(btm-insert-descend [m BTreeMap] [nd Int] [k String] [v Int]) Unit]
+  (let ((j #:of Int (btm-lower m nd k)))
+    (if (= (btm-n m (btm-c m nd j)) BTM-MAXK)
+      (begin
+        (btm-split m nd j)
+        ;; the promoted median may *be* `k` (it was not in `nd` before the
+        ;; split, so this needs a second exact lookup): overwrite it in place
+        (let ((e #:of Int (btm-exact m nd k)))
+          (if (>= e 0)
+            (begin (btm-set-v m nd e v) (Unit))
+            (if (= (btm-cmp k (btm-k m nd j)) 1)
+              (btm-insert-nonfull m (btm-c m nd (+ j 1)) k v)
+              (btm-insert-nonfull m (btm-c m nd j) k v)))))
+      (btm-insert-nonfull m (btm-c m nd j) k v))))
+
+(define #:pub [(btm-set! [m BTreeMap] [k String] [v Int]) Unit]
+  (let ((r #:of Int (btm-root m)))
+    (if (= (btm-n m r) BTM-MAXK)
+      (let ((s #:of Int (btm-new-node m 0)))
+        (begin
+          (btm-set-c m s 0 r)
+          (btm-set-root m s)
+          (btm-split m s 0)
+          (btm-insert-nonfull m s k v)))
+      (btm-insert-nonfull m r k v))))
+
+(define #:pub [(btm-add! [m BTreeMap] [k String] [v Int]) Bool]
+  (if (btm-contains? m k)
+    #f
+    (begin (btm-set! m k v) #t)))
+
+(define #:pub [(btm-len [m BTreeMap]) Int] (btm-size m))
+
+;;; ---------------------------------------------------------------------------
+;;; Deletion (CLRS): borrow from a sibling or merge before descending, so the
+;;; key always sits in a node with at least `T` keys when it is removed.
+;;; ---------------------------------------------------------------------------
+
+(define [(btm-remove-at [m BTreeMap] [nd Int] [i Int]) Unit]
+  (let ((n #:of Int (btm-n m nd)))
+    (begin
+      (let loop ((j #:of Int i))
+        (if (>= j (- n 1))
+          0
+          (begin
+            (btm-set-k m nd j (btm-k m nd (+ j 1)))
+            (btm-set-v m nd j (btm-v m nd (+ j 1)))
+            (loop (+ j 1)))))
+      (btm-set-n m nd (- n 1))
+      (Unit))))
+
+(define [(btm-min-key [m BTreeMap] [nd Int]) String]
+  (if (= (btm-leaf? m nd) 1) (btm-k m nd 0) (btm-min-key m (btm-c m nd 0))))
+(define [(btm-min-val [m BTreeMap] [nd Int]) Int]
+  (if (= (btm-leaf? m nd) 1) (btm-v m nd 0) (btm-min-val m (btm-c m nd 0))))
+(define [(btm-max-key [m BTreeMap] [nd Int]) String]
+  (if (= (btm-leaf? m nd) 1)
+    (btm-k m nd (- (btm-n m nd) 1))
+    (btm-max-key m (btm-c m nd (btm-n m nd)))))
+(define [(btm-max-val [m BTreeMap] [nd Int]) Int]
+  (if (= (btm-leaf? m nd) 1)
+    (btm-v m nd (- (btm-n m nd) 1))
+    (btm-max-val m (btm-c m nd (btm-n m nd)))))
+
+;;; `nd` holds `k` at slot `i` and is internal: replace it with its predecessor
+;;; (or successor), or merge the two children and recurse.
+(define [(btm-del-internal [m BTreeMap] [nd Int] [i Int] [k String]) Unit]
+  (let ((c #:of Int (btm-c m nd i)))
+    (if (>= (btm-n m c) BTM-T)
+      (let ((pk #:of String (btm-max-key m c)))
+        (begin
+          (btm-set-k m nd i pk)
+          (btm-set-v m nd i (btm-max-val m c))
+          (btm-del m c pk)))
+      (let ((nx #:of Int (btm-c m nd (+ i 1))))
+        (if (>= (btm-n m nx) BTM-T)
+          (let ((sk #:of String (btm-min-key m nx)))
+            (begin
+              (btm-set-k m nd i sk)
+              (btm-set-v m nd i (btm-min-val m nx))
+              (btm-del m nx sk)))
+          (begin
+            (btm-merge m nd i)
+            (btm-del m c k)))))))
+
+(define [(btm-shift-prev [m BTreeMap] [nd Int] [i Int]) Unit]
+  (let ((c #:of Int (btm-c m nd i))
+        (p #:of Int (btm-c m nd (- i 1))))
+    (let ((cn #:of Int (btm-n m c))
+          (pn #:of Int (- (btm-n m p) 1)))
+      (begin
+        (let loop ((j #:of Int cn))
+          (if (<= j 0)
+            0
+            (begin
+              (btm-set-k m c j (btm-k m c (- j 1)))
+              (btm-set-v m c j (btm-v m c (- j 1)))
+              (loop (- j 1)))))
+        (if (= (btm-leaf? m c) 0)
+          (let loop ((j #:of Int cn))
+            (if (< j 0)
+              0
+              (begin
+                (btm-set-c m c (+ j 1) (btm-c m c j))
+                (loop (- j 1)))))
+          0)
+        (btm-set-k m c 0 (btm-k m nd (- i 1)))
+        (btm-set-v m c 0 (btm-v m nd (- i 1)))
+        (if (= (btm-leaf? m c) 0) (begin (btm-set-c m c 0 (btm-c m p (+ pn 1))) 0) 0)
+        (btm-set-n m c (+ cn 1))
+        (btm-set-k m nd (- i 1) (btm-k m p pn))
+        (btm-set-v m nd (- i 1) (btm-v m p pn))
+        (btm-set-n m p pn)
+        (Unit)))))
+
+(define [(btm-shift-next [m BTreeMap] [nd Int] [i Int]) Unit]
+  (let ((c #:of Int (btm-c m nd i))
+        (z #:of Int (btm-c m nd (+ i 1))))
+    (let ((cn #:of Int (btm-n m c))
+          (zn #:of Int (btm-n m z)))
+      (begin
+        (btm-set-k m c cn (btm-k m nd i))
+        (btm-set-v m c cn (btm-v m nd i))
+        (if (= (btm-leaf? m c) 0) (begin (btm-set-c m c (+ cn 1) (btm-c m z 0)) 0) 0)
+        (btm-set-n m c (+ cn 1))
+        (btm-set-k m nd i (btm-k m z 0))
+        (btm-set-v m nd i (btm-v m z 0))
+        (let loop ((j #:of Int 0))
+          (if (>= j (- zn 1))
+            0
+            (begin
+              (btm-set-k m z j (btm-k m z (+ j 1)))
+              (btm-set-v m z j (btm-v m z (+ j 1)))
+              (loop (+ j 1)))))
+        (if (= (btm-leaf? m z) 0)
+          (let loop ((j #:of Int 0))
+            (if (>= j zn)
+              0
+              (begin
+                (btm-set-c m z j (btm-c m z (+ j 1)))
+                (loop (+ j 1)))))
+          0)
+        (btm-set-n m z (- zn 1))
+        (Unit)))))
+
+;;; Merge `nd`'s key `i` and children `i`, `i+1` into child `i`.
+(define [(btm-merge [m BTreeMap] [nd Int] [i Int]) Unit]
+  (let ((c #:of Int (btm-c m nd i))
+        (d #:of Int (btm-c m nd (+ i 1))))
+    (let ((cn #:of Int (btm-n m c))
+          (dn #:of Int (btm-n m d)))
+      (begin
+        (btm-set-k m c cn (btm-k m nd i))
+        (btm-set-v m c cn (btm-v m nd i))
+        (let loop ((j #:of Int 0))
+          (if (>= j dn)
+            0
+            (begin
+              (btm-set-k m c (+ cn 1 j) (btm-k m d j))
+              (btm-set-v m c (+ cn 1 j) (btm-v m d j))
+              (loop (+ j 1)))))
+        (if (= (btm-leaf? m c) 0)
+          (let loop ((j #:of Int 0))
+            (if (> j dn)
+              0
+              (begin
+                (btm-set-c m c (+ cn 1 j) (btm-c m d j))
+                (loop (+ j 1)))))
+          0)
+        (btm-set-n m c (+ cn dn 1))
+        (let loop ((j #:of Int (+ i 1)))
+          (if (>= j (btm-n m nd))
+            0
+            (begin
+              (btm-set-k m nd (- j 1) (btm-k m nd j))
+              (btm-set-v m nd (- j 1) (btm-v m nd j))
+              (loop (+ j 1)))))
+        (let loop ((j #:of Int (+ i 2)))
+          (if (> j (btm-n m nd))
+            0
+            (begin
+              (btm-set-c m nd (- j 1) (btm-c m nd j))
+              (loop (+ j 1)))))
+        (btm-set-n m nd (- (btm-n m nd) 1))
+        (Unit)))))
+
+;;; Delete `k` from the subtree rooted at `nd` (which has at least `T` keys).
+(define [(btm-del [m BTreeMap] [nd Int] [k String]) Unit]
+  (let ((j #:of Int (btm-exact m nd k)))
+    (if (>= j 0)
+      (if (= (btm-leaf? m nd) 1)
+        (begin
+          (btm-remove-at m nd j)
+          (btm-set-size m (- (btm-size m) 1))
+          (Unit))
+        (btm-del-internal m nd j k))
+      (if (= (btm-leaf? m nd) 1)
+        (Unit)
+        (btm-del-descend m nd (btm-lower m nd k) k)))))
+
+(define [(btm-del-descend [m BTreeMap] [nd Int] [j Int] [k String]) Unit]
+  (if (>= (btm-n m (btm-c m nd j)) BTM-T)
+    (btm-del m (btm-c m nd j) k)
+    (let ((n #:of Int (btm-n m nd)))
+      (cond
+        ((and (> j 0) (>= (btm-n m (btm-c m nd (- j 1))) BTM-T))
+          (begin
+            (btm-shift-prev m nd j)
+            (btm-del m (btm-c m nd j) k)))
+        ((and (< j n) (>= (btm-n m (btm-c m nd (+ j 1))) BTM-T))
+          (begin
+            (btm-shift-next m nd j)
+            (btm-del m (btm-c m nd j) k)))
+        ((> j 0)
+          (begin
+            (btm-merge m nd (- j 1))
+            (btm-del m (btm-c m nd (- j 1)) k)))
+        (else
+          (begin
+            (btm-merge m nd j)
+            (btm-del m (btm-c m nd j) k)))))))
+
+(define #:pub [(btm-remove! [m BTreeMap] [k String]) Bool]
+  (if (btm-contains? m k)
+    (begin
+      (btm-del m (btm-root m) k)
+      ;; a root that lost its last key and is internal hands its single child up
+      (let ((r #:of Int (btm-root m)))
+        (if (and (= (btm-leaf? m r) 0) (= (btm-n m r) 0))
+          (begin (btm-set-root m (btm-c m r 0)) 0)
+          0))
+      #t)
+    #f))
+
+(define #:pub [(btm-clear! [m BTreeMap]) Unit]
+  (begin
+    (btm-set-root m (btm-new-node m 1))
+    (btm-set-size m 0)
+    (Unit)))
+
+(define [(btm-keys-into [m BTreeMap] [nd Int] [out (Vec String)]) Int]
+  (if (< nd 0)
+    0
+    (let ((n #:of Int (btm-n m nd))
+          (leaf #:of Int (btm-leaf? m nd)))
+      (begin
+        (let loop ((j #:of Int 0))
+          (if (>= j n)
+            0
+            (begin
+              (if (= leaf 0) (btm-keys-into m (btm-c m nd j) out) 0)
+              (vec-push! out (btm-k m nd j))
+              (loop (+ j 1)))))
+        (if (= leaf 0) (btm-keys-into m (btm-c m nd n) out) 0)
+        0))))
+
+(define [(btm-vals-into [m BTreeMap] [nd Int] [out (Vec Int)]) Int]
+  (if (< nd 0)
+    0
+    (let ((n #:of Int (btm-n m nd))
+          (leaf #:of Int (btm-leaf? m nd)))
+      (begin
+        (let loop ((j #:of Int 0))
+          (if (>= j n)
+            0
+            (begin
+              (if (= leaf 0) (btm-vals-into m (btm-c m nd j) out) 0)
+              (vec-push! out (btm-v m nd j))
+              (loop (+ j 1)))))
+        (if (= leaf 0) (btm-vals-into m (btm-c m nd n) out) 0)
+        0))))
+
+;;; Live keys, in ascending order.
+(define #:pub [(btm-keys [m BTreeMap]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin (btm-keys-into m (btm-root m) out) out)))
+
+;;; Live values, ordered by their key.
+(define #:pub [(btm-vals [m BTreeMap]) (Vec Int)]
+  (let ((out #:of (Vec Int) (vec-new)))
+    (begin (btm-vals-into m (btm-root m) out) out)))
+
+(define #:pub [(btm-min [m BTreeMap]) (Option String)]
+  (if (= (btm-size m) 0) (None) (Some (btm-min-key m (btm-root m)))))
+
+(define #:pub [(btm-max [m BTreeMap]) (Option String)]
+  (if (= (btm-size m) 0) (None) (Some (btm-max-key m (btm-root m)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Int -> Int
+;;; ---------------------------------------------------------------------------
+
+(define-type #:pub IntBTreeMap
+  (IntBTreeMap
+    [nk (Vec Int)]
+    [leaf (Vec Int)]
+    [keys (Vec Int)]
+    [vals (Vec Int)]
+    [kids (Vec Int)]
+    [root (Vec Int)]
+    [size (Vec Int)]))
+
+(define [(btim-n [m IntBTreeMap] [nd Int]) Int] (vec-at (. m nk) nd))
+(define [(btim-set-n [m IntBTreeMap] [nd Int] [v Int]) Unit]
+  (begin (vec-set! (. m nk) nd v) (Unit)))
+(define [(btim-leaf? [m IntBTreeMap] [nd Int]) Int] (vec-at (. m leaf) nd))
+(define [(btim-k [m IntBTreeMap] [nd Int] [i Int]) Int]
+  (vec-at (. m keys) (+ (* nd BTM-MAXK) i)))
+(define [(btim-set-k [m IntBTreeMap] [nd Int] [i Int] [v Int]) Unit]
+  (begin (vec-set! (. m keys) (+ (* nd BTM-MAXK) i) v) (Unit)))
+(define [(btim-v [m IntBTreeMap] [nd Int] [i Int]) Int]
+  (vec-at (. m vals) (+ (* nd BTM-MAXK) i)))
+(define [(btim-set-v [m IntBTreeMap] [nd Int] [i Int] [v Int]) Unit]
+  (begin (vec-set! (. m vals) (+ (* nd BTM-MAXK) i) v) (Unit)))
+(define [(btim-c [m IntBTreeMap] [nd Int] [i Int]) Int]
+  (vec-at (. m kids) (+ (* nd BTM-MAXC) i)))
+(define [(btim-set-c [m IntBTreeMap] [nd Int] [i Int] [v Int]) Unit]
+  (begin (vec-set! (. m kids) (+ (* nd BTM-MAXC) i) v) (Unit)))
+(define [(btim-size [m IntBTreeMap]) Int] (vec-at (. m size) 0))
+(define [(btim-set-size [m IntBTreeMap] [v Int]) Unit]
+  (begin (vec-set! (. m size) 0 v) (Unit)))
+(define [(btim-root [m IntBTreeMap]) Int] (vec-at (. m root) 0))
+(define [(btim-set-root [m IntBTreeMap] [v Int]) Unit]
+  (begin (vec-set! (. m root) 0 v) (Unit)))
+
+(define [(btim-new-node [m IntBTreeMap] [leaf Int]) Int]
+  (let ((id #:of Int (vec-len (. m nk))))
+    (begin
+      (vec-push! (. m nk) 0)
+      (vec-push! (. m leaf) leaf)
+      (let loop ((k #:of Int 0))
+        (if (>= k BTM-MAXK)
+          0
+          (begin
+            (vec-push! (. m keys) 0)
+            (vec-push! (. m vals) 0)
+            (loop (+ k 1)))))
+      (let loop ((k #:of Int 0))
+        (if (>= k BTM-MAXC)
+          0
+          (begin (vec-push! (. m kids) -1) (loop (+ k 1)))))
+      id)))
+
+(define #:pub [(btim-new) IntBTreeMap]
+  (let ((nk #:of (Vec Int) (vec-new))
+        (leaf #:of (Vec Int) (vec-new))
+        (keys #:of (Vec Int) (vec-new))
+        (vals #:of (Vec Int) (vec-new))
+        (kids #:of (Vec Int) (vec-new))
+        (root #:of (Vec Int) (vec-new))
+        (size #:of (Vec Int) (vec-new)))
+    (begin
+      (vec-push! root -1)
+      (vec-push! size 0)
+      (let ((m #:of IntBTreeMap (IntBTreeMap nk leaf keys vals kids root size)))
+        (begin
+          (btim-set-root m (btim-new-node m 1))
+          m)))))
+
+(define [(btim-lower [m IntBTreeMap] [nd Int] [k Int]) Int]
+  (let ((n #:of Int (btim-n m nd)))
+    (let loop ((j #:of Int 0))
+      (if (>= j n)
+        j
+        (if (<= k (btim-k m nd j)) j (loop (+ j 1)))))))
+
+(define [(btim-exact [m IntBTreeMap] [nd Int] [k Int]) Int]
+  (let ((j #:of Int (btim-lower m nd k)))
+    (if (and (< j (btim-n m nd)) (= (btim-k m nd j) k)) j -1)))
+
+(define #:pub [(btim-get-or [m IntBTreeMap] [k Int] [fallback Int]) Int]
+  (let loop ((nd #:of Int (btim-root m)))
+    (if (< nd 0)
+      fallback
+      (let ((j #:of Int (btim-exact m nd k)))
+        (if (>= j 0)
+          (btim-v m nd j)
+          (if (= (btim-leaf? m nd) 1)
+            fallback
+            (loop (btim-c m nd (btim-lower m nd k)))))))))
+
+(define #:pub [(btim-contains? [m IntBTreeMap] [k Int]) Bool]
+  (let loop ((nd #:of Int (btim-root m)))
+    (if (< nd 0)
+      #f
+      (if (= (btim-leaf? m nd) 1)
+        (if (>= (btim-exact m nd k) 0) #t #f)
+        (let ((j #:of Int (btim-exact m nd k)))
+          (if (>= j 0) #t (loop (btim-c m nd (btim-lower m nd k)))))))))
+
+(define [(btim-split [m IntBTreeMap] [nd Int] [i Int]) Unit]
+  (let ((child #:of Int (btim-c m nd i)))
+    (let ((z #:of Int (btim-new-node m (btim-leaf? m child)))
+          (cn #:of Int (btim-n m nd)))
+      (begin
+        (btim-set-n m z (- BTM-MAXK BTM-T))
+        (let loop ((j #:of Int 0))
+          (if (>= j (- BTM-MAXK BTM-T))
+            0
+            (begin
+              (btim-set-k m z j (btim-k m child (+ j BTM-T)))
+              (btim-set-v m z j (btim-v m child (+ j BTM-T)))
+              (loop (+ j 1)))))
+        (if (= (btim-leaf? m child) 0)
+          (let loop ((j #:of Int 0))
+            (if (> j (- BTM-MAXK BTM-T))
+              0
+              (begin
+                (btim-set-c m z j (btim-c m child (+ j BTM-T)))
+                (loop (+ j 1)))))
+          0)
+        (let loop ((j #:of Int (- cn 1)))
+          (if (< j i)
+            0
+            (begin
+              (btim-set-k m nd (+ j 1) (btim-k m nd j))
+              (btim-set-v m nd (+ j 1) (btim-v m nd j))
+              (loop (- j 1)))))
+        (let loop ((j #:of Int cn))
+          (if (< j i)
+            0
+            (begin
+              (btim-set-c m nd (+ j 1) (btim-c m nd j))
+              (loop (- j 1)))))
+        (btim-set-k m nd i (btim-k m child (- BTM-T 1)))
+        (btim-set-v m nd i (btim-v m child (- BTM-T 1)))
+        (btim-set-c m nd (+ i 1) z)
+        (btim-set-n m nd (+ cn 1))
+        (btim-set-n m child (- BTM-T 1))
+        (Unit)))))
+
+(define [(btim-insert-nonfull [m IntBTreeMap] [nd Int] [k Int] [v Int]) Unit]
+  (let ((j #:of Int (btim-exact m nd k)))
+    (if (>= j 0)
+      (begin (btim-set-v m nd j v) (Unit))
+      (if (= (btim-leaf? m nd) 1)
+        (btim-insert-leaf m nd (btim-lower m nd k) k v)
+        (btim-insert-descend m nd k v)))))
+
+(define [(btim-insert-leaf [m IntBTreeMap] [nd Int] [j Int] [k Int] [v Int]) Unit]
+  (let ((n #:of Int (btim-n m nd)))
+    (begin
+      (let loop ((i #:of Int (- n 1)))
+        (if (< i j)
+          0
+          (begin
+            (btim-set-k m nd (+ i 1) (btim-k m nd i))
+            (btim-set-v m nd (+ i 1) (btim-v m nd i))
+            (loop (- i 1)))))
+      (btim-set-k m nd j k)
+      (btim-set-v m nd j v)
+      (btim-set-n m nd (+ n 1))
+      (btim-set-size m (+ (btim-size m) 1))
+      (Unit))))
+
+(define [(btim-insert-descend [m IntBTreeMap] [nd Int] [k Int] [v Int]) Unit]
+  (let ((j #:of Int (btim-lower m nd k)))
+    (if (= (btim-n m (btim-c m nd j)) BTM-MAXK)
+      (begin
+        (btim-split m nd j)
+        ;; the promoted median may *be* `k`: overwrite it in place instead of
+        ;; descending again (that would store the key twice)
+        (let ((e #:of Int (btim-exact m nd k)))
+          (if (>= e 0)
+            (begin (btim-set-v m nd e v) (Unit))
+            (if (< (btim-k m nd j) k)
+              (btim-insert-nonfull m (btim-c m nd (+ j 1)) k v)
+              (btim-insert-nonfull m (btim-c m nd j) k v)))))
+      (btim-insert-nonfull m (btim-c m nd j) k v))))
+
+(define #:pub [(btim-set! [m IntBTreeMap] [k Int] [v Int]) Unit]
+  (let ((r #:of Int (btim-root m)))
+    (if (= (btim-n m r) BTM-MAXK)
+      (let ((s #:of Int (btim-new-node m 0)))
+        (begin
+          (btim-set-c m s 0 r)
+          (btim-set-root m s)
+          (btim-split m s 0)
+          (btim-insert-nonfull m s k v)))
+      (btim-insert-nonfull m r k v))))
+
+(define #:pub [(btim-add! [m IntBTreeMap] [k Int] [v Int]) Bool]
+  (if (btim-contains? m k)
+    #f
+    (begin (btim-set! m k v) #t)))
+
+(define #:pub [(btim-len [m IntBTreeMap]) Int] (btim-size m))
+
+(define [(btim-remove-at [m IntBTreeMap] [nd Int] [i Int]) Unit]
+  (let ((n #:of Int (btim-n m nd)))
+    (begin
+      (let loop ((j #:of Int i))
+        (if (>= j (- n 1))
+          0
+          (begin
+            (btim-set-k m nd j (btim-k m nd (+ j 1)))
+            (btim-set-v m nd j (btim-v m nd (+ j 1)))
+            (loop (+ j 1)))))
+      (btim-set-n m nd (- n 1))
+      (Unit))))
+
+(define [(btim-min-key [m IntBTreeMap] [nd Int]) Int]
+  (if (= (btim-leaf? m nd) 1) (btim-k m nd 0) (btim-min-key m (btim-c m nd 0))))
+(define [(btim-min-val [m IntBTreeMap] [nd Int]) Int]
+  (if (= (btim-leaf? m nd) 1) (btim-v m nd 0) (btim-min-val m (btim-c m nd 0))))
+(define [(btim-max-key [m IntBTreeMap] [nd Int]) Int]
+  (if (= (btim-leaf? m nd) 1)
+    (btim-k m nd (- (btim-n m nd) 1))
+    (btim-max-key m (btim-c m nd (btim-n m nd)))))
+(define [(btim-max-val [m IntBTreeMap] [nd Int]) Int]
+  (if (= (btim-leaf? m nd) 1)
+    (btim-v m nd (- (btim-n m nd) 1))
+    (btim-max-val m (btim-c m nd (btim-n m nd)))))
+
+(define [(btim-del-internal [m IntBTreeMap] [nd Int] [i Int] [k Int]) Unit]
+  (let ((c #:of Int (btim-c m nd i)))
+    (if (>= (btim-n m c) BTM-T)
+      (let ((pk #:of Int (btim-max-key m c)))
+        (begin
+          (btim-set-k m nd i pk)
+          (btim-set-v m nd i (btim-max-val m c))
+          (btim-del m c pk)))
+      (let ((nx #:of Int (btim-c m nd (+ i 1))))
+        (if (>= (btim-n m nx) BTM-T)
+          (let ((sk #:of Int (btim-min-key m nx)))
+            (begin
+              (btim-set-k m nd i sk)
+              (btim-set-v m nd i (btim-min-val m nx))
+              (btim-del m nx sk)))
+          (begin
+            (btim-merge m nd i)
+            (btim-del m c k)))))))
+
+(define [(btim-shift-prev [m IntBTreeMap] [nd Int] [i Int]) Unit]
+  (let ((c #:of Int (btim-c m nd i))
+        (p #:of Int (btim-c m nd (- i 1))))
+    (let ((cn #:of Int (btim-n m c))
+          (pn #:of Int (- (btim-n m p) 1)))
+      (begin
+        (let loop ((j #:of Int cn))
+          (if (<= j 0)
+            0
+            (begin
+              (btim-set-k m c j (btim-k m c (- j 1)))
+              (btim-set-v m c j (btim-v m c (- j 1)))
+              (loop (- j 1)))))
+        (if (= (btim-leaf? m c) 0)
+          (let loop ((j #:of Int cn))
+            (if (< j 0)
+              0
+              (begin
+                (btim-set-c m c (+ j 1) (btim-c m c j))
+                (loop (- j 1)))))
+          0)
+        (btim-set-k m c 0 (btim-k m nd (- i 1)))
+        (btim-set-v m c 0 (btim-v m nd (- i 1)))
+        (if (= (btim-leaf? m c) 0) (begin (btim-set-c m c 0 (btim-c m p (+ pn 1))) 0) 0)
+        (btim-set-n m c (+ cn 1))
+        (btim-set-k m nd (- i 1) (btim-k m p pn))
+        (btim-set-v m nd (- i 1) (btim-v m p pn))
+        (btim-set-n m p pn)
+        (Unit)))))
+
+(define [(btim-shift-next [m IntBTreeMap] [nd Int] [i Int]) Unit]
+  (let ((c #:of Int (btim-c m nd i))
+        (z #:of Int (btim-c m nd (+ i 1))))
+    (let ((cn #:of Int (btim-n m c))
+          (zn #:of Int (btim-n m z)))
+      (begin
+        (btim-set-k m c cn (btim-k m nd i))
+        (btim-set-v m c cn (btim-v m nd i))
+        (if (= (btim-leaf? m c) 0) (begin (btim-set-c m c (+ cn 1) (btim-c m z 0)) 0) 0)
+        (btim-set-n m c (+ cn 1))
+        (btim-set-k m nd i (btim-k m z 0))
+        (btim-set-v m nd i (btim-v m z 0))
+        (let loop ((j #:of Int 0))
+          (if (>= j (- zn 1))
+            0
+            (begin
+              (btim-set-k m z j (btim-k m z (+ j 1)))
+              (btim-set-v m z j (btim-v m z (+ j 1)))
+              (loop (+ j 1)))))
+        (if (= (btim-leaf? m z) 0)
+          (let loop ((j #:of Int 0))
+            (if (>= j zn)
+              0
+              (begin
+                (btim-set-c m z j (btim-c m z (+ j 1)))
+                (loop (+ j 1)))))
+          0)
+        (btim-set-n m z (- zn 1))
+        (Unit)))))
+
+(define [(btim-merge [m IntBTreeMap] [nd Int] [i Int]) Unit]
+  (let ((c #:of Int (btim-c m nd i))
+        (d #:of Int (btim-c m nd (+ i 1))))
+    (let ((cn #:of Int (btim-n m c))
+          (dn #:of Int (btim-n m d)))
+      (begin
+        (btim-set-k m c cn (btim-k m nd i))
+        (btim-set-v m c cn (btim-v m nd i))
+        (let loop ((j #:of Int 0))
+          (if (>= j dn)
+            0
+            (begin
+              (btim-set-k m c (+ cn 1 j) (btim-k m d j))
+              (btim-set-v m c (+ cn 1 j) (btim-v m d j))
+              (loop (+ j 1)))))
+        (if (= (btim-leaf? m c) 0)
+          (let loop ((j #:of Int 0))
+            (if (> j dn)
+              0
+              (begin
+                (btim-set-c m c (+ cn 1 j) (btim-c m d j))
+                (loop (+ j 1)))))
+          0)
+        (btim-set-n m c (+ cn dn 1))
+        (let loop ((j #:of Int (+ i 1)))
+          (if (>= j (btim-n m nd))
+            0
+            (begin
+              (btim-set-k m nd (- j 1) (btim-k m nd j))
+              (btim-set-v m nd (- j 1) (btim-v m nd j))
+              (loop (+ j 1)))))
+        (let loop ((j #:of Int (+ i 2)))
+          (if (> j (btim-n m nd))
+            0
+            (begin
+              (btim-set-c m nd (- j 1) (btim-c m nd j))
+              (loop (+ j 1)))))
+        (btim-set-n m nd (- (btim-n m nd) 1))
+        (Unit)))))
+
+(define [(btim-del [m IntBTreeMap] [nd Int] [k Int]) Unit]
+  (let ((j #:of Int (btim-exact m nd k)))
+    (if (>= j 0)
+      (if (= (btim-leaf? m nd) 1)
+        (begin
+          (btim-remove-at m nd j)
+          (btim-set-size m (- (btim-size m) 1))
+          (Unit))
+        (btim-del-internal m nd j k))
+      (if (= (btim-leaf? m nd) 1)
+        (Unit)
+        (btim-del-descend m nd (btim-lower m nd k) k)))))
+
+(define [(btim-del-descend [m IntBTreeMap] [nd Int] [j Int] [k Int]) Unit]
+  (if (>= (btim-n m (btim-c m nd j)) BTM-T)
+    (btim-del m (btim-c m nd j) k)
+    (let ((n #:of Int (btim-n m nd)))
+      (cond
+        ((and (> j 0) (>= (btim-n m (btim-c m nd (- j 1))) BTM-T))
+          (begin
+            (btim-shift-prev m nd j)
+            (btim-del m (btim-c m nd j) k)))
+        ((and (< j n) (>= (btim-n m (btim-c m nd (+ j 1))) BTM-T))
+          (begin
+            (btim-shift-next m nd j)
+            (btim-del m (btim-c m nd j) k)))
+        ((> j 0)
+          (begin
+            (btim-merge m nd (- j 1))
+            (btim-del m (btim-c m nd (- j 1)) k)))
+        (else
+          (begin
+            (btim-merge m nd j)
+            (btim-del m (btim-c m nd j) k)))))))
+
+(define #:pub [(btim-remove! [m IntBTreeMap] [k Int]) Bool]
+  (if (btim-contains? m k)
+    (begin
+      (btim-del m (btim-root m) k)
+      (let ((r #:of Int (btim-root m)))
+        (if (and (= (btim-leaf? m r) 0) (= (btim-n m r) 0))
+          (begin (btim-set-root m (btim-c m r 0)) 0)
+          0))
+      #t)
+    #f))
+
+(define #:pub [(btim-clear! [m IntBTreeMap]) Unit]
+  (begin
+    (btim-set-root m (btim-new-node m 1))
+    (btim-set-size m 0)
+    (Unit)))
+
+(define [(btim-keys-into [m IntBTreeMap] [nd Int] [out (Vec Int)]) Int]
+  (if (< nd 0)
+    0
+    (let ((n #:of Int (btim-n m nd))
+          (leaf #:of Int (btim-leaf? m nd)))
+      (begin
+        (let loop ((j #:of Int 0))
+          (if (>= j n)
+            0
+            (begin
+              (if (= leaf 0) (btim-keys-into m (btim-c m nd j) out) 0)
+              (vec-push! out (btim-k m nd j))
+              (loop (+ j 1)))))
+        (if (= leaf 0) (btim-keys-into m (btim-c m nd n) out) 0)
+        0))))
+
+(define [(btim-vals-into [m IntBTreeMap] [nd Int] [out (Vec Int)]) Int]
+  (if (< nd 0)
+    0
+    (let ((n #:of Int (btim-n m nd))
+          (leaf #:of Int (btim-leaf? m nd)))
+      (begin
+        (let loop ((j #:of Int 0))
+          (if (>= j n)
+            0
+            (begin
+              (if (= leaf 0) (btim-vals-into m (btim-c m nd j) out) 0)
+              (vec-push! out (btim-v m nd j))
+              (loop (+ j 1)))))
+        (if (= leaf 0) (btim-vals-into m (btim-c m nd n) out) 0)
+        0))))
+
+(define #:pub [(btim-keys [m IntBTreeMap]) (Vec Int)]
+  (let ((out #:of (Vec Int) (vec-new)))
+    (begin (btim-keys-into m (btim-root m) out) out)))
+
+(define #:pub [(btim-vals [m IntBTreeMap]) (Vec Int)]
+  (let ((out #:of (Vec Int) (vec-new)))
+    (begin (btim-vals-into m (btim-root m) out) out)))
+
+(define #:pub [(btim-min [m IntBTreeMap]) (Option Int)]
+  (if (= (btim-size m) 0) (None) (Some (btim-min-key m (btim-root m)))))
+
+(define #:pub [(btim-max [m IntBTreeMap]) (Option Int)]
+  (if (= (btim-size m) 0) (None) (Some (btim-max-key m (btim-root m)))))
+
+;;; ---------------------------------------------------------------------------
+;;; `Map` instances (std/map.irq)
+;;; ---------------------------------------------------------------------------
+
+(define-alg #:pub (Map BTreeMap String Int)
+  (define [(lookup [m BTreeMap] [k String]) (Option Int)]
+    (if (btm-contains? m k) (Some (btm-get-or m k 0)) (None)))
+  (define [(lookup-or [m BTreeMap] [k String] [fallback Int]) Int]
+    (btm-get-or m k fallback))
+  (define [(insert! [m BTreeMap] [k String] [v Int]) Unit] (btm-set! m k v))
+  (define [(add! [m BTreeMap] [k String] [v Int]) Bool] (btm-add! m k v))
+  (define [(contains? [m BTreeMap] [k String]) Bool] (btm-contains? m k))
+  (define [(remove! [m BTreeMap] [k String]) Bool] (btm-remove! m k))
+  (define [(clear! [m BTreeMap]) Unit] (btm-clear! m))
+  (define [(len [m BTreeMap]) Int] (btm-len m))
+  (define [(keys [m BTreeMap]) (Vec String)] (btm-keys m))
+  (define [(vals [m BTreeMap]) (Vec Int)] (btm-vals m)))
+
+(define-alg #:pub (Map IntBTreeMap Int Int)
+  (define [(lookup [m IntBTreeMap] [k Int]) (Option Int)]
+    (if (btim-contains? m k) (Some (btim-get-or m k 0)) (None)))
+  (define [(lookup-or [m IntBTreeMap] [k Int] [fallback Int]) Int]
+    (btim-get-or m k fallback))
+  (define [(insert! [m IntBTreeMap] [k Int] [v Int]) Unit] (btim-set! m k v))
+  (define [(add! [m IntBTreeMap] [k Int] [v Int]) Bool] (btim-add! m k v))
+  (define [(contains? [m IntBTreeMap] [k Int]) Bool] (btim-contains? m k))
+  (define [(remove! [m IntBTreeMap] [k Int]) Bool] (btim-remove! m k))
+  (define [(clear! [m IntBTreeMap]) Unit] (btim-clear! m))
+  (define [(len [m IntBTreeMap]) Int] (btim-len m))
+  (define [(keys [m IntBTreeMap]) (Vec Int)] (btim-keys m))
+  (define [(vals [m IntBTreeMap]) (Vec Int)] (btim-vals m)))
+

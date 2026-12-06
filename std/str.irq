@@ -1,0 +1,187 @@
+;;; std/str.irq — string helpers for the blog builder and other tools.
+;;;
+;;; Strings are UTF-8 byte strings: `str-len`, `str-at` and `str-sub` work on
+;;; bytes, which is what the builder needs (every syntax character it scans is
+;;; ASCII; prose is only sliced on ASCII separators).  Everything here is pure
+;;; and total on malformed `str->int` input (which yields 0).
+;;;
+;;; Written without `#:of` binding annotations so both the packaged stage 2 and
+;;; a freshly bootstrapped compiler accept it; `(: expr Type)` pins the few
+;;; bindings whose type cannot be inferred from the initializer alone.
+
+(module std:str)
+
+(define #:pub [(str-null? [s String]) Bool]
+  (= (str-len s) 0))
+
+;;; Does `s` spell `p` exactly at byte offset `i`?
+(define #:pub [(str-starts-at? [s String] [i Int] [p String]) Bool]
+  (if (< i 0)
+      #f
+      (let ((n (str-len s))
+            (m (str-len p)))
+        (if (> (+ i m) n)
+            #f
+            (let loop ((k 0))
+              (if (>= k m)
+                  #t
+                  (if (= (str-at s (+ i k)) (str-at p k))
+                      (loop (+ k 1))
+                      #f)))))))
+
+(define #:pub [(str-prefix? [s String] [p String]) Bool]
+  (str-starts-at? s 0 p))
+
+(define #:pub [(str-suffix? [s String] [p String]) Bool]
+  (let ((n (str-len s))
+        (m (str-len p)))
+    (if (> m n)
+        #f
+        (str-starts-at? s (- n m) p))))
+
+(define #:pub [(str-contains? [s String] [p String]) Bool]
+  (str-has? s p))
+
+(define #:pub [(str-index-of [s String] [p String]) Int]
+  (str-find s p))
+
+;;; The first offset >= `from` where `needle` occurs, or -1.
+(define #:pub [(str-find-from [s String] [needle String] [from Int]) Int]
+  (let ((n (str-len s))
+        (m (str-len needle)))
+    (if (= m 0)
+        from
+        (let loop ((i (: (if (< from 0) 0 from) Int)))
+          (if (> (+ i m) n)
+              -1
+              (if (str-starts-at? s i needle)
+                  i
+                  (loop (+ i 1))))))))
+
+(define #:pub [(str-repeat [s String] [n Int]) String]
+  (let loop ((i 0) (acc ""))
+    (if (>= i n) acc (loop (+ i 1) (str-concat acc s)))))
+
+;;; Join a vector with `sep` (byte-stable and allocation-light).
+(define #:pub [(str-join [parts (Vec String)] [sep String]) String]
+  (let ((n (vec-len parts)))
+    (if (= n 0)
+        ""
+        (let loop ((i 1) (acc #:of String (vec-at parts 0)))
+          (if (>= i n)
+              acc
+              (loop (+ i 1)
+                    (str-concat acc (str-concat sep (vec-at parts i)))))))))
+
+;;; Split on a non-empty separator; an empty separator yields the whole input.
+(define #:pub [(str-split [s String] [sep String]) (Vec String)]
+  (let ((out (: (vec-new) (Vec String))))
+    (if (= (str-len sep) 0)
+        (begin (vec-push! out s) out)
+        (let loop ((from 0))
+          (let ((at (str-find-from s sep from)))
+            (if (< at 0)
+                (begin (vec-push! out (str-sub s from (- (str-len s) from))) out)
+                (begin
+                  (vec-push! out (str-sub s from (- at from)))
+                  (loop (+ at (str-len sep))))))))))
+
+;;; Replace every occurrence of `from` (non-empty) with `to`.
+(define #:pub [(str-replace [s String] [from String] [to String]) String]
+  (if (= (str-len from) 0)
+      s
+      (let ((out (: (vec-new) (Vec String))))
+        (let loop ((pos 0))
+          (let ((at (str-find-from s from pos)))
+            (if (< at 0)
+                (begin
+                  (vec-push! out (str-sub s pos (- (str-len s) pos)))
+                  (str-join out ""))
+                (begin
+                  (vec-push! out (str-sub s pos (- at pos)))
+                  (vec-push! out to)
+                  (loop (+ at (str-len from))))))))))
+
+(define #:pub [(str-trim [s String]) String]
+  (let ((n (str-len s)))
+    (let loop ((start 0))
+      (if (>= start n)
+          ""
+          (let ((c (str-at s start)))
+            (if (or (= c 32) (= c 9) (= c 10) (= c 13))
+                (loop (+ start 1))
+                (let loop2 ((end n))
+                  (if (<= end start)
+                      ""
+                      (let ((d (str-at s (- end 1))))
+                        (if (or (= d 32) (= d 9) (= d 10) (= d 13))
+                            (loop2 (- end 1))
+                            (str-sub s start (- end start))))))))))))
+
+;;; Lexicographic byte comparison: -1, 0 or 1.
+(define #:pub [(str-cmp [a String] [b String]) Int]
+  (let ((na (str-len a))
+        (nb (str-len b)))
+    (let loop ((i 0))
+      (if (or (>= i na) (>= i nb))
+          (if (< na nb) -1 (if (> na nb) 1 0))
+          (let ((ca (str-at a i))
+                (cb (str-at b i)))
+            (if (< ca cb)
+                -1
+                (if (> ca cb) 1 (loop (+ i 1)))))))))
+
+;;; Parse an optional-sign decimal integer; malformed input is 0.
+(define #:pub [(str->int [s String]) Int]
+  (let ((n (str-len s)))
+    (if (= n 0)
+        0
+        (let ((start (: (if (= (str-at s 0) 45) 1 0) Int)))
+          (let loop ((i start) (acc 0))
+            (if (>= i n)
+                (if (= start 1) (- 0 acc) acc)
+                (let ((c (str-at s i)))
+                  (if (and (>= c 48) (<= c 57))
+                      (loop (+ i 1) (+ (* acc 10) (- c 48)))
+                      (if (= start 1) (- 0 acc) acc)))))))))
+
+;;; Escape the five HTML-sensitive bytes; UTF-8 passes through unchanged.
+(define #:pub [(html-escape [s String]) String]
+  (let ((n (str-len s))
+        (out (: (vec-new) (Vec String))))
+    (begin
+      (let loop ((i 0))
+        (if (>= i n)
+            (Unit)
+            (let ((c (str-at s i)))
+              (begin
+                (if (= c 38)
+                    (vec-push! out "&amp;")
+                    (if (= c 60)
+                        (vec-push! out "&lt;")
+                        (if (= c 62)
+                            (vec-push! out "&gt;")
+                            (if (= c 34)
+                                (vec-push! out "&quot;")
+                                (if (= c 39)
+                                    (vec-push! out "&#39;")
+                                    (vec-push! out (str-sub s i 1)))))))
+                (loop (+ i 1))))))
+      (str-join out ""))))
+
+;;; Collapse every run of ASCII whitespace to one space and trim the ends.
+(define #:pub [(str-collapse-ws [s String]) String]
+  (let ((n (str-len s))
+        (out (: (vec-new) (Vec String))))
+    (begin
+      (let loop ((i 0) (pending (: #f Bool)))
+        (if (>= i n)
+            (Unit)
+            (let ((c (str-at s i)))
+              (if (or (= c 32) (= c 9) (= c 10) (= c 13))
+                  (loop (+ i 1) (: (if (> (vec-len out) 0) #t pending) Bool))
+                  (begin
+                    (if pending (vec-push! out " ") (Unit))
+                    (vec-push! out (str-sub s i 1))
+                    (loop (+ i 1) #f))))))
+      (str-join out ""))))

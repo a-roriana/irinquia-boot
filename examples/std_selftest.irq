@@ -16,6 +16,9 @@
 (import ../std/list)
 (import ../std/stream)
 (import ../std/vec)
+(import ../std/hashmap)
+(import ../std/map)
+(import ../std/btreemap)
 (import ../std/raw)
 
 (define [(inc [x Int]) Int] (+ x 1))
@@ -32,6 +35,106 @@
     ((Less) 1)
     ((Equal) 2)
     ((Greater) 3)))
+
+
+;;; --- std/map: one generic driver over the `Map` capability ----------------
+;;;
+;;; `map-report` only declares `#:row ((Map M))`: the map operations are the
+;;; passive `Map` methods, resolved statically against the (Map, M) instance the
+;;; import brought into the root row.  The same driver therefore exercises
+;;; `HashMap`, `IntHashMap`, `BTreeMap` and `IntBTreeMap`, and every one of them
+;;; must print the same numbers (only the key type differs).
+
+(define #:forall (M K) #:row ((Map M))
+    [(map-report [label String] [m M] [ks (Vec K)] [gap K]) Int]
+  (begin
+    ;; insert 64 entries, then overwrite every third key
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len ks))
+        0
+        (begin
+          (insert! m (vec-at ks i) (+ (* i 3) 1))
+          (loop (+ i 1)))))
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len ks))
+        0
+        (begin
+          (if (= (rem i 3) 0)
+            (begin (insert! m (vec-at ks i) (+ (* i 3) 1000)) 0)
+            0)
+          (loop (+ i 1)))))
+    (let ((total #:of Int (map-sum m ks 0 0)))
+      (begin
+        (println (str-concat label (str-concat " len=" (int-show (len m)))))
+        (println (str-concat label (str-concat " sum=" (int-show total))))
+        (println (str-concat label (str-concat " keys=" (int-show (vec-len (keys m))))))
+        (println (str-concat label (str-concat " vals=" (int-show (vec-len (vals m))))))
+        (println (str-concat label (str-concat " has="
+          (int-show (if (contains? m (vec-at ks 0)) 1 0)))))
+        (println (str-concat label (str-concat " gap="
+          (int-show (if (contains? m gap) 1 0)))))
+        ;; remove every other key, then clear
+        (let loop ((j #:of Int 0))
+          (if (>= j (vec-len ks))
+            0
+            (begin
+              (if (= (rem j 2) 0) (begin (remove! m (vec-at ks j)) 0) 0)
+              (loop (+ j 1)))))
+        (println (str-concat label (str-concat " after-remove len="
+          (int-show (len m)))))
+        (println (str-concat label (str-concat " after-remove keys="
+          (int-show (vec-len (keys m))))))
+        (println (str-concat label (str-concat " missing="
+          (int-show (lookup-or m (vec-at ks 0) (- 0 1))))))
+        (clear! m)
+        (println (str-concat label (str-concat " after-clear len="
+          (int-show (len m)))))
+        (println (str-concat label (str-concat " after-clear contains="
+          (int-show (if (contains? m (vec-at ks 1)) 1 0)))))
+        0))))
+
+;;; Sum of the lookups of `ks` in key order: deterministic for every map.
+(define #:forall (M K V) #:row ((Map M))
+    [(map-sum [m M] [ks (Vec K)] [i Int] [acc V]) V]
+  (if (>= i (vec-len ks))
+    acc
+    (map-sum m ks (+ i 1) (+ acc (lookup-or m (vec-at ks i) 0)))))
+
+;;; Keys `(37*i + 5) mod 97` for `i < 64` are all distinct (37 is invertible
+;;; mod 97), and `0` is never among them (its pre-image is 89 >= 64).
+(define [(scrambled [i Int]) Int] (rem (+ (* i 37) 5) 97))
+
+(define [(int-keys) (Vec Int)]
+  (let ((ks #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i 64) 0 (begin (vec-push! ks (scrambled i)) (loop (+ i 1)))))
+      ks)))
+
+(define [(str-keys) (Vec String)]
+  (let ((ks #:of (Vec String) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i 64)
+          0
+          (begin
+            (vec-push! ks (str-concat "k" (int-show (scrambled i))))
+            (loop (+ i 1)))))
+      ks)))
+
+(define [(ascending-ints? [v (Vec Int)]) Bool]
+  (let loop ((i #:of Int 1))
+    (if (>= i (vec-len v))
+      #t
+      (if (<= (vec-at v i) (vec-at v (- i 1))) #f (loop (+ i 1))))))
+
+(define [(ascending-strs? [v (Vec String)]) Bool]
+  (let loop ((i #:of Int 1))
+    (if (>= i (vec-len v))
+      #t
+      (if (not (= (ord-tag (str-compare (vec-at v i) (vec-at v (- i 1)))) 3))
+        #f
+        (loop (+ i 1))))))
 
 (define [(main) Int]
   (begin
@@ -111,6 +214,79 @@
         (println (int-show (if (intvec-set! v 2 31) 1 0)))
         (println (int-show (intvec-len v)))))
 
+    ;; std/hashmap: String -> Int and Int -> Int open-addressing tables
+    (let ((m #:of HashMap (hm-new)))
+      (begin
+        (hm-set! m "a" 1)
+        (hm-set! m "b" 2)
+        (hm-set! m "c" 3)
+        (hm-set! m "a" 11)
+        (println (int-show (hm-len m)))
+        (println (int-show (hm-get-or m "a" 0)))
+        (println (int-show (hm-get-or m "zz" (- 0 1))))
+        (println (int-show (if (hm-contains? m "b") 1 0)))
+        (println (int-show (if (hm-remove! m "b") 1 0)))
+        (println (int-show (if (hm-contains? m "b") 1 0)))
+        (println (int-show (hm-len m)))
+        (hm-set! m "d" 4)
+        (hm-set! m "e" 5)
+        (hm-set! m "f" 6)
+        (hm-set! m "g" 7)
+        (hm-set! m "h" 8)
+        (hm-set! m "i" 9)
+        (println (int-show (hm-cap m)))
+        (println (int-show (hm-get-or m "i" 0)))))
+    (let ((mi #:of IntHashMap (ihm-new)))
+      (begin
+        (ihm-set! mi 42 100)
+        (ihm-set! mi 7 700)
+        (ihm-set! mi (- 0 5) 500)
+        (println (int-show (ihm-len mi)))
+        (println (int-show (ihm-get-or mi 42 0)))
+        (println (int-show (ihm-get-or mi (- 0 5) 0)))
+        (println (int-show (ihm-get-or mi 99 (- 0 1))))
+        (println (int-show (if (ihm-remove! mi 7) 1 0)))
+        (println (int-show (ihm-len mi)))))
+
+    ;; std/map: the same `Map`-capability driver over all four maps.  The
+    ;; numbers must agree across implementations; the two B-tree maps are also
+    ;; checked for ordered traversal.
+    (map-report "map-hm" (hm-new) (str-keys) "k0")
+    (map-report "map-ihm" (ihm-new) (int-keys) 0)
+    (map-report "map-btm" (btm-new) (str-keys) "k0")
+    (map-report "map-btim" (btim-new) (int-keys) 0)
+    (let ((bt #:of BTreeMap (btm-new)))
+      (begin
+        (let loop ((i #:of Int 0))
+          (if (>= i 64) 0
+            (begin
+              (btm-set! bt (str-concat "k" (int-show (scrambled i))) i)
+              (loop (+ i 1)))))
+        (println (int-show (if (ascending-strs? (btm-keys bt)) 1 0)))
+        (println (opt-unwrap-or (btm-min bt) "?"))
+        (println (opt-unwrap-or (btm-max bt) "?"))
+        (println (int-show (btm-get-or bt "k5" (- 0 1))))
+        (println (int-show (btm-get-or bt "zz" (- 0 1))))))
+    (let ((bt #:of IntBTreeMap (btim-new)))
+      (begin
+        (let loop ((i #:of Int 0))
+          (if (>= i 64) 0
+            (begin (btim-set! bt (scrambled i) (* i 2)) (loop (+ i 1)))))
+        (println (int-show (if (ascending-ints? (btim-keys bt)) 1 0)))
+        (println (int-show (btim-len bt)))
+        (println (int-show (opt-unwrap-or (btim-min bt) (- 0 1))))
+        (println (int-show (opt-unwrap-or (btim-max bt) (- 0 1))))
+        ;; delete half, then check the ordered view again
+        (let loop ((i #:of Int 0))
+          (if (>= i 64)
+            0
+            (begin
+              (if (= (rem i 2) 0) (begin (btim-remove! bt (scrambled i)) 0) 0)
+              (loop (+ i 1)))))
+        (println (int-show (btim-len bt)))
+        (println (int-show (if (ascending-ints? (btim-keys bt)) 1 0)))
+        (println (int-show (vec-len (btim-vals bt))))))
+
     ;; std/raw: the manual-proof boundary used directly (alloc / memset / free)
     (manual-proof
       (let ((p #:of String (raw-alloc 8)))
@@ -173,5 +349,16 @@
         (begin
           (intbox-write-i64 bx 0 7)
           (println (int-show (intbox-read-i64 bx 0))))))
+
+    ;; Display / Uneval / format / variadic print
+    (println (display 123))
+    (println (uneval "x"))
+    (println (uneval #t))
+    (println "fmt {} {} {} {:u}" 1 #t "s" "q\n")
+    (println "debug {:?}" "y")
+    (eprintln "efmt {}" 9)
+    (eprintln "e1")
+    (println (format "{}+{}={}" 3 4 7))
+    (println "braces {{}} {}" 1)
 
     (exit 0)))

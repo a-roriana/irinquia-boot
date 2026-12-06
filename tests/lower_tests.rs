@@ -26,9 +26,8 @@ fn emit(src: &str) -> String {
 fn try_emit(src: &str) -> Result<String, String> {
     let mut symbols = SymbolCons::new();
     let root: Symbol = symbols.mk("root".to_string());
-    let forms = parse(src, &mut symbols)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| err.to_string())?;
+    let forms =
+        parse(src, &mut symbols).collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?;
     let lowered = lower_program(&mut symbols, &[root], &forms).map_err(|err| err.to_string())?;
     let mut backend = LlvmBackend::new(symbols, lowered.kinds);
     backend.mk_mod(vec![root], lowered.module).map_err(|err| format!("{err:?}"))?;
@@ -39,10 +38,9 @@ fn try_emit(src: &str) -> Result<String, String> {
 fn expect_error(src: &str, needle: &str) {
     match try_emit(src) {
         Ok(ir) => panic!("expected an error containing {needle:?}, got:\n{ir}"),
-        Err(err) => assert!(
-            err.contains(needle),
-            "expected an error containing {needle:?}, got: {err}"
-        ),
+        Err(err) => {
+            assert!(err.contains(needle), "expected an error containing {needle:?}, got: {err}")
+        }
     }
 }
 
@@ -290,10 +288,7 @@ fn lowers_basic_reference_operations() {
 fn rejects_forms_that_are_not_lowered_yet() {
     expect_error("(define (f [x Int]) Int (ref:proj x y))", "not allowed here");
     expect_error("(define (f [x Int]) Int (transit! x))", "not allowed here");
-    expect_error(
-        "(define (f [x Int]) Int (call/alg (nope x) ((k) x)))",
-        "unknown effect",
-    );
+    expect_error("(define (f [x Int]) Int (call/alg (nope x) ((k) x)))", "unknown effect");
     // `Point` is not declared, so its layout is unknown.
     expect_error("(define (f [p Point]) Int (. p x))", "projection");
 }
@@ -397,10 +392,7 @@ fn a_value_define_annotates_its_type_with_hash_of() {
 fn rejects_hash_of_in_parameter_lists() {
     // `#:of` annotates a binding, never a parameter: reading it positionally
     // would silently drop the type (`x` would become `RawPtr`).
-    expect_error(
-        "(define [(f [x #:of Int]) Int] x)",
-        "`#:of` is not a parameter annotation",
-    );
+    expect_error("(define [(f [x #:of Int]) Int] x)", "`#:of` is not a parameter annotation");
     expect_error(
         "(define [(main) Int] ((lambda ([y #:of Int]) y) 1))",
         "`#:of` is not a parameter annotation",
@@ -422,18 +414,12 @@ fn rejects_hash_of_in_parameter_lists() {
 
 #[test]
 fn rejects_hash_of_in_field_declarations() {
-    expect_error(
-        "(define-type P (P [x #:of Int]))",
-        "`#:of` is not a field annotation",
-    );
+    expect_error("(define-type P (P [x #:of Int]))", "`#:of` is not a field annotation");
 }
 
 #[test]
 fn rejects_hash_of_without_a_type() {
-    expect_error(
-        "(define [(main) Int] (let ((x #:of)) 1))",
-        "malformed `#:of` binding",
-    );
+    expect_error("(define [(main) Int] (let ((x #:of)) 1))", "malformed `#:of` binding");
     // A top-level value define whose `#:of` has no type is an error too (it
     // used to silently become "no annotation, no value").
     expect_error("(define x #:of)", "`#:of` needs a type");

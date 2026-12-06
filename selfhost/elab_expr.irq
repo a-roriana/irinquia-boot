@@ -7,6 +7,7 @@
 (import core)
 (import consts)
 (import prim)
+(import std:hashmap)
 
 
 ;; ---------------------------------------------------------------------------
@@ -530,7 +531,7 @@
                 (if (= (is-list? p lhs) 1)
                   (elab-let-pattern p lhs val vars inits)
                   (let ((name-n #:of Int lhs))
-                    (if (= (let-boxed? p name-n mod body) 1)
+                    (if (= (let-boxed? p name-n mod) 1)
                       (elab-let-boxed p b name-n want val mod vars inits)
                       (let ((v #:of Int (var-new p name-n want)))
                         (begin
@@ -561,13 +562,14 @@
       w)))
 
 ;;; Must this binder become a mutable slot?  Only an unrestricted (`any`/`aff`)
-;;; local that some `(set! name ...)` in the `let` body writes (SH-8).
-(define [(let-boxed? [p Prog] [name-n Int] [mod Int] [body Int]) Int]
+;;; local that some `(set! name ...)` writes (SH-8).  The answer comes from the
+;;; one-shot prepass below (`box-prepass`), keyed by the binder's *name node*.
+(define [(let-boxed? [p Prog] [name-n Int] [mod Int]) Int]
   (if (< name-n 0)
     0
     (if (not (or (= mod MOD-ANY) (= mod MOD-AFF)))
       0
-      (set-target? p body name-n))))
+      (if (= (ihm-get-or (. p p-box-flags) name-n 0) 1) 1 0))))
 
 ;;; Promote one binder to a one-slot cell: the variable's type becomes
 ;;; `(Ref r m T)`, the initialiser a `refnew`, and `elab-ident`/`elab-set-local`
@@ -586,49 +588,186 @@
         (vec-push! inits cell)
         0))))
 
-;;; Does any `(set! NAME ...)` occur under `n`?  `let` uses this to decide
-;;; whether a binder must become a mutable slot.  The scan is a pure
-;;; over-approximation (a shadowing inner `NAME` also counts), which can only box
-;;; one binding too many, never too few.  It walks a frontier vector instead of
-;;; recursing: elaboration is already the deepest recursion in the compiler and a
-;;; per-binder scan must not add to that stack.
-(define [(set-target? [p Prog] [n Int] [name-n Int]) Int]
-  (if (< n 0)
+;;; --- SH-8 first pass: which `let` binders a `set!` writes ------------------
+;;;
+;;; `elab-let` must decide, per binder, whether the local becomes a mutable
+;;; one-slot cell.  Asking that per binder meant scanning the whole `let` body,
+;;; and because every enclosing `let` re-scans its nested bodies, a chain of N
+;;; nested lets cost O(N^2) surface visits (a 400-deep chain took minutes).
+;;;
+;;; One depth-first pass over the whole surface tree answers the question for
+;;; every binder at once.  It carries the live `name text -> binder node` map,
+;;; so each `(set! x ...)` marks exactly the binder it resolves to (the innermost
+;;; one) instead of every same-named binder above it: linear *and* more precise
+;;; than the old over-approximation.  Parameters and clause payloads are pushed
+;;; as `-1` so a `set!` on one of those can never mark an unrelated outer binder.
+
+;;; The undo mark of the current DFS level.
+(define [(box-undo-mark [p Prog]) Int] (vec-at (. p p-box-undo-n) 0))
+
+;;; The name text of a binder node, "" when there is none.
+(define [(box-text [p Prog] [name-n Int]) String]
+  (if (< name-n 0) "" (node-text (. p arena) name-n)))
+
+;;; Push one `(name node, previous value)` pair and install `binder` for the
+;;; binder's text.
+;;;
+;;; Every helper below keeps one binder per `let`: a later initialiser of the
+;;; *same* multi-binder `let` that contains a branch does not see an earlier
+;;; binder of that `let` in the CG lowering (`lower_cg`'s `lc-let` evaluates the
+;;; initialisers after the branch's join changes the current block, and the
+;;; earlier slot reads back as zero).  Nested single-binder `let`s put the value
+;;; in an enclosing scope and lower correctly, so this pass is written that way.
+(define [(box-bind [p Prog] [name-n Int] [binder Int]) Int]
+  (let ((un #:of (Vec Int) (. p p-box-undo)))
+    (let ((n #:of Int (vec-at (. p p-box-undo-n) 0)))
+      (let ((txt #:of String (box-text p name-n)))
+        (let ((prev #:of Int (hm-get-or (. p p-box-scope) txt -2)))
+          (begin
+            (if (< n (vec-len un)) (vec-set! un n name-n) (vec-push! un name-n))
+            (if (< (+ n 1) (vec-len un))
+              (vec-set! un (+ n 1) prev)
+              (vec-push! un prev))
+            (vec-set! (. p p-box-undo-n) 0 (+ n 2))
+            (if (>= name-n 0) (begin (hm-set! (. p p-box-scope) txt binder) 0) 0)
+            0))))))
+
+;;; Restore every binding pushed after `mark` (strictly nested DFS scopes).
+(define [(box-restore [p Prog] [mark Int]) Int]
+  (let ((un #:of (Vec Int) (. p p-box-undo)))
+    (let ((n #:of Int (vec-at (. p p-box-undo-n) 0)))
+      (if (<= n mark)
+        0
+        (let ((old #:of Int (vec-at un (- n 1))))
+          (let ((name-n #:of Int (vec-at un (- n 2))))
+            (begin
+              (if (>= name-n 0)
+                (let ((txt #:of String (box-text p name-n)))
+                  (if (= old -2)
+                    (begin (hm-remove! (. p p-box-scope) txt) 0)
+                    (begin (hm-set! (. p p-box-scope) txt old) 0)))
+                0)
+              (vec-set! (. p p-box-undo-n) 0 (- n 2))
+              (box-restore p mark))))))))
+
+;;; Mark the binder that a `(set! name ...)` writes, if any.
+(define [(box-mark [p Prog] [name-n Int]) Int]
+  (if (< name-n 0)
     0
-    (let ((q #:of (Vec Int) (vec-new)))
+    (if (not (= (kind-of p name-n) KIND-SYM))
+      0
+      (let ((b #:of Int (hm-get-or (. p p-box-scope) (box-text p name-n) -2)))
+        (if (>= b 0)
+          (begin (ihm-set! (. p p-box-flags) b 1) 0)
+          0)))))
+
+(define [(box-children [p Prog] [first Int]) Int]
+  (if (< first 0)
+    0
+    (begin (box-walk p first) (box-children p (next-of p first)))))
+
+;;; Push every `[name Type]` / bare `name` parameter of a helper spine as a
+;;; blocker (`-1`): a `set!` on a parameter or a clause payload is not a `let`
+;;; binder, and must not mark a same-named outer binder.
+(define [(box-block-spine [p Prog] [q Int]) Int]
+  (if (< q 0)
+    0
+    (let ((nm #:of Int (if (= (is-list? p q) 1) (head-of p q) q)))
       (begin
-        (vec-push! q n)
-        (let loop ((k #:of Int 0))
-          (if (>= k (vec-len q))
-            0
-            (let ((cur #:of Int (vec-at q k)))
-              (if (< cur 0)
-                (loop (+ k 1))
-                (if (= (set-node? p cur name-n) 1)
-                  1
-                  (begin
-                    (if (= (is-list? p cur) 1)
-                      (begin (vec-push! q (head-of p cur)) 0)
-                      0)
-                    (vec-push! q (next-of p cur))
-                    (loop (+ k 1))))))))))))
+        (if (and (>= nm 0) (= (kind-of p nm) KIND-SYM))
+          (box-bind p nm -1)
+          0)
+        (box-block-spine p (next-of p q))))))
 
-;;; Is `n` (or any form nested in it) a `(set! name ...)` of this name?
-(define [(set-node? [p Prog] [n Int] [name-n Int]) Int]
-  (if (not (= (set-form? p n) 1))
-    0
-    (let ((t #:of Int (child p n 1)))
-      (if (and (>= t 0) (= (kind-of p t) KIND-SYM)
-               (str= (name-of p t) (name-of p name-n)))
-        1
-        0))))
-
-;;; Is `n` a `(set! ...)` form?
-(define [(set-form? [p Prog] [n Int]) Int]
-  (if (= (is-list? p n) 0)
+(define [(box-walk [p Prog] [n Int]) Int]
+  (if (or (< n 0) (not (= (is-list? p n) 1)))
     0
     (let ((h #:of Int (head-of p n)))
-      (if (and (>= h 0) (= (kind-of p h) KIND-SYM) (str= (name-of p h) "set!")) 1 0))))
+      (if (or (< h 0) (not (= (kind-of p h) KIND-SYM)))
+        (box-children p h)
+        (box-form p n h)))))
+
+(define [(box-form [p Prog] [n Int] [h Int]) Int]
+  (let ((op #:of String (name-of p h)))
+    (cond
+      ((str= op "set!")
+        (begin
+          (box-mark p (child p n 1))
+          ;; the value can hold further `set!`s
+          (box-children p (next-of p (child p n 1)))
+          0))
+      ((or (str= op "let") (str= op "letrec")) (box-let p n h))
+      ((str= op "lambda") (box-lambda p n h))
+      ((str= op "elim") (box-elim p n h))
+      (else (box-children p (next-of p h))))))
+
+;;; One binder of a `let`/loop binding list: its initialisers are walked in the
+;;; *outer* scope, then the name is bound for the following binders and the body
+;;; (`let*` order).  A pattern binder (`((Pair l r) init)`) binds no plain name.
+(define [(box-binder [p Prog] [b Int]) Int]
+  (let ((h #:of Int (head-of p b)))
+    (if (< h 0)
+      0
+      (let ((lhs #:of Int (if (= (is-mod-kw p h) 1) (next-of p (next-of p h)) h)))
+        (begin
+          (box-children p (next-of p lhs))
+          (if (and (>= lhs 0) (= (is-list? p lhs) 0) (= (kind-of p lhs) KIND-SYM))
+            (box-bind p lhs lhs)
+            0)
+          0)))))
+
+(define [(box-binders [p Prog] [b Int]) Int]
+  (if (< b 0)
+    0
+    (begin (box-binder p b) (box-binders p (next-of p b)))))
+
+(define [(box-let [p Prog] [n Int] [h Int]) Int]
+  (let ((mark #:of Int (box-undo-mark p)))
+    (let ((first #:of Int (next-of p h)))
+      (let ((named #:of Int (if (and (>= first 0) (= (kind-of p first) KIND-SYM)) 1 0)))
+        (let ((bindings #:of Int (if (= named 1) (next-of p first) first)))
+          (begin
+            (if (= named 1) (box-bind p first -1) 0)
+            (box-binders p (if (< bindings 0) -1 (node-head (. p arena) bindings)))
+            (box-children p (next-of p bindings))
+            (box-restore p mark)
+            0))))))
+
+(define [(box-lambda [p Prog] [n Int] [h Int]) Int]
+  (let ((mark #:of Int (box-undo-mark p)))
+    (let ((ps #:of Int (next-of p h)))
+      (begin
+        (box-block-spine p (if (< ps 0) -1 (node-head (. p arena) ps)))
+        (box-children p (next-of p ps))
+        (box-restore p mark)
+        0))))
+
+;;; `(elim scrutinee ((Ctor [p T] ...) body ...) ...)`: payload names block.
+(define [(box-clauses [p Prog] [cl Int]) Int]
+  (if (< cl 0)
+    0
+    (let ((mark #:of Int (box-undo-mark p)))
+      (let ((hdr #:of Int (head-of p cl)))
+        (begin
+          (box-block-spine p (if (< hdr 0) -1 (next-of p hdr)))
+          (box-children p (next-of p hdr))
+          (box-restore p mark)
+          (box-clauses p (next-of p cl)))))))
+
+(define [(box-elim [p Prog] [n Int] [h Int]) Int]
+  (let ((scrut #:of Int (next-of p h)))
+    (begin
+      (box-walk p scrut)
+      (box-clauses p (next-of p scrut))
+      0)))
+
+;;; Answer every `let-boxed?` for the whole program in one linear pass.
+(define [(box-prepass [p Prog]) Int]
+  (let ((roots #:of (Vec Int) (ar-roots (. p arena))))
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len roots))
+        0
+        (begin (box-walk p (vec-at roots i)) (loop (+ i 1)))))))
 
 ;;; `((Pair l r) init)`: bind the fields of a single-constructor value.
 (define [(elab-let-pattern [p Prog] [lhs Int] [val Int] [vars (Vec Int)] [inits (Vec Int)]) Int]

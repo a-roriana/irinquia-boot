@@ -52,10 +52,10 @@ use inkwell::{
 
 use crate::{
     ir::{
-        AccessMode, Backend, BackendError, BlockId, BrKind, Callee, CallArg, CaptureArg, CastKind,
+        AccessMode, Backend, BackendError, BlockId, BrKind, CallArg, Callee, CaptureArg, CastKind,
         ConstKind, DataKind, DataKindCons, FieldDef, FnBlock, FuncDef, FuncSpace, Instr, InstrKind,
-        IrMod, KindDef, ModItem, NamedKind, NominalPrim, PureKind, RefKind,
-        TargetDest, Terminator, ValueId, ValuePath,
+        IrMod, KindDef, ModItem, NamedKind, NominalPrim, PureKind, RefKind, TargetDest, Terminator,
+        ValueId, ValuePath,
     },
     util::{ConsVal, Symbol, SymbolCons},
 };
@@ -417,10 +417,8 @@ fn collect_effects(
         match &item.item {
             ModItem::Effect { args, .. } => {
                 let path = join_symbol(symbols, prefix, item.name)?;
-                effects.insert(
-                    path,
-                    EffectInfo { args: args.iter().map(|arg| arg.kind).collect() },
-                );
+                effects
+                    .insert(path, EffectInfo { args: args.iter().map(|arg| arg.kind).collect() });
             }
             ModItem::Sub(sub) => {
                 let sub_prefix = join_symbol(symbols, prefix, item.name)?;
@@ -550,25 +548,11 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         for &bi in scope {
             self.builder.position_at_end(bbs[bi]);
             for (ii, instr) in blocks[bi].body.iter().enumerate() {
-                let values = self.lower_instr(
-                    fname,
-                    blocks,
-                    bi,
-                    ii,
-                    instr,
-                    block_args,
-                    &instr_values,
-                )?;
+                let values =
+                    self.lower_instr(fname, blocks, bi, ii, instr, block_args, &instr_values)?;
                 instr_values[bi][ii] = Some(values);
             }
-            self.lower_term(
-                bi,
-                &blocks[bi].term,
-                bbs,
-                block_args,
-                &instr_values,
-                ret_is_unit,
-            )?;
+            self.lower_term(bi, &blocks[bi].term, bbs, block_args, &instr_values, ret_is_unit)?;
         }
 
         Ok(())
@@ -592,7 +576,11 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
             for arg in &blocks[id].args {
                 let ty = self.types.resolve(arg.kind)?;
                 let phi = self.builder.build_phi(ty, "arg")?;
-                args.push(BlockArg { value: phi.as_basic_value(), phi: Some(phi), kind: VKind::Data(arg.kind) });
+                args.push(BlockArg {
+                    value: phi.as_basic_value(),
+                    phi: Some(phi),
+                    kind: VKind::Data(arg.kind),
+                });
             }
             block_args[id] = args;
         }
@@ -660,21 +648,20 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                     }
                     Callee::Far(path) => {
                         let callee_name = path_name(self.symbols, path)?;
-                        let function = if let Some(function) =
-                            self.functions.get(&callee_name).copied()
-                        {
-                            function
-                        } else {
-                            let param_tys: Vec<BasicMetadataTypeEnum<'ctx>> =
-                                arg_types.iter().copied().map(Into::into).collect();
-                            let fn_ty = match ret_ty {
-                                Some(ty) => ty.fn_type(&param_tys, false),
-                                None => self.context.void_type().fn_type(&param_tys, false),
+                        let function =
+                            if let Some(function) = self.functions.get(&callee_name).copied() {
+                                function
+                            } else {
+                                let param_tys: Vec<BasicMetadataTypeEnum<'ctx>> =
+                                    arg_types.iter().copied().map(Into::into).collect();
+                                let fn_ty = match ret_ty {
+                                    Some(ty) => ty.fn_type(&param_tys, false),
+                                    None => self.context.void_type().fn_type(&param_tys, false),
+                                };
+                                let function = self.module.add_function(&callee_name, fn_ty, None);
+                                self.functions.insert(callee_name.clone(), function);
+                                function
                             };
-                            let function = self.module.add_function(&callee_name, fn_ty, None);
-                            self.functions.insert(callee_name.clone(), function);
-                            function
-                        };
                         self.builder.build_call(function, &llvm_args, "call")?
                     }
                     Callee::Value(value_id) => {
@@ -684,20 +671,11 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                         let (fn_ptr, call_args, call_types) = if is_closure {
                             let ptr_ty = self.context.ptr_type(AddressSpace::default());
                             let closure_ty = closure_struct_type(self.context);
-                            let fn_field = self.builder.build_struct_gep(
-                                closure_ty,
-                                ptr,
-                                0,
-                                "closure.fn",
-                            )?;
-                            let env_field = self.builder.build_struct_gep(
-                                closure_ty,
-                                ptr,
-                                1,
-                                "closure.env",
-                            )?;
-                            let env =
-                                self.builder.build_load(ptr_ty, env_field, "closure.env")?;
+                            let fn_field =
+                                self.builder.build_struct_gep(closure_ty, ptr, 0, "closure.fn")?;
+                            let env_field =
+                                self.builder.build_struct_gep(closure_ty, ptr, 1, "closure.env")?;
+                            let env = self.builder.build_load(ptr_ty, env_field, "closure.env")?;
                             let fn_ptr = self
                                 .builder
                                 .build_load(ptr_ty, fn_field, "closure.fn")?
@@ -761,21 +739,19 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
             InstrKind::Store { ptr, value, .. } => {
                 let address = lookup_value(*ptr, bi, block_args, instr_values)?;
                 let value = lookup_value(*value, bi, block_args, instr_values)?;
-                self.builder
-                    .build_store(address.value.into_pointer_value(), value.value)?;
+                self.builder.build_store(address.value.into_pointer_value(), value.value)?;
                 Ok(Vec::new())
             }
             InstrKind::Alloc { kind, count, .. } => {
                 let elem_ty = self.types.resolve(*kind)?;
                 let count = match count {
                     Some(count) => Some(
-                        lookup_value(*count, bi, block_args, instr_values)?
-                            .value
-                            .into_int_value(),
+                        lookup_value(*count, bi, block_args, instr_values)?.value.into_int_value(),
                     ),
                     None => None,
                 };
-                let ptr = build_malloc_call(self.context, self.module, self.builder, elem_ty, count)?;
+                let ptr =
+                    build_malloc_call(self.context, self.module, self.builder, elem_ty, count)?;
                 Ok(vec![TypedValue { value: ptr.into(), kind: VKind::Ptr }])
             }
             InstrKind::Dealloc { ptr } => {
@@ -791,22 +767,10 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
             InstrKind::Closure { entry, captures, kind, .. } => {
                 let mut capture_values = Vec::with_capacity(captures.len());
                 for capture in captures {
-                    capture_values.push(lookup_value(
-                        capture.value,
-                        bi,
-                        block_args,
-                        instr_values,
-                    )?);
+                    capture_values.push(lookup_value(capture.value, bi, block_args, instr_values)?);
                 }
-                let (fn_ptr, env_ptr) = self.outline_closure(
-                    fname,
-                    blocks,
-                    bi,
-                    ii,
-                    *entry,
-                    captures,
-                    &capture_values,
-                )?;
+                let (fn_ptr, env_ptr) =
+                    self.outline_closure(fname, blocks, bi, ii, *entry, captures, &capture_values)?;
                 let ptr_ty = self.context.ptr_type(AddressSpace::default());
                 let closure_ty = closure_struct_type(self.context);
                 let closure = self.builder.build_alloca(closure_ty, "closure")?;
@@ -865,7 +829,14 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                         let Some(target) = targets.first() else {
                             return Err(LlvmError::Invalid("uncond br has no target".to_string()));
                         };
-                        self.add_incoming(target.block, &target.args, current_bb, bi, block_args, instr_values)?;
+                        self.add_incoming(
+                            target.block,
+                            &target.args,
+                            current_bb,
+                            bi,
+                            block_args,
+                            instr_values,
+                        )?;
                         self.builder.build_unconditional_branch(bbs[target.block])?;
                     }
                     BrKind::Boolean { cond } => {
@@ -877,7 +848,14 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                         let cond = lookup_value(*cond, bi, block_args, instr_values)?;
                         let cond = cond.value.into_int_value();
                         for target in targets {
-                            self.add_incoming(target.block, &target.args, current_bb, bi, block_args, instr_values)?;
+                            self.add_incoming(
+                                target.block,
+                                &target.args,
+                                current_bb,
+                                bi,
+                                block_args,
+                                instr_values,
+                            )?;
                         }
                         self.builder.build_conditional_branch(
                             cond,
@@ -891,10 +869,9 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                                 "switch targets must be cases + default".to_string(),
                             ));
                         }
-                        let switch_value =
-                            lookup_value(*scrutinee, bi, block_args, instr_values)?
-                                .value
-                                .into_int_value();
+                        let switch_value = lookup_value(*scrutinee, bi, block_args, instr_values)?
+                            .value
+                            .into_int_value();
 
                         let mut llvm_cases = Vec::with_capacity(cases.len());
                         for (case, target) in cases.iter().zip(targets.iter()) {
@@ -910,7 +887,14 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                         }
 
                         for target in targets {
-                            self.add_incoming(target.block, &target.args, current_bb, bi, block_args, instr_values)?;
+                            self.add_incoming(
+                                target.block,
+                                &target.args,
+                                current_bb,
+                                bi,
+                                block_args,
+                                instr_values,
+                            )?;
                         }
 
                         let default = targets.last().expect("checked targets").block;
@@ -923,10 +907,8 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                                 "sum elimination operand is not a coproduct".to_string(),
                             ));
                         };
-                        let variants = self
-                            .types
-                            .coproduct_variants(scrutinee_kind)?
-                            .ok_or_else(|| {
+                        let variants =
+                            self.types.coproduct_variants(scrutinee_kind)?.ok_or_else(|| {
                                 LlvmError::Invalid(
                                     "sum elimination operand is not a coproduct".to_string(),
                                 )
@@ -956,14 +938,19 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                             .into_int_value();
 
                         for target in targets {
-                            self.add_incoming(target.block, &target.args, current_bb, bi, block_args, instr_values)?;
+                            self.add_incoming(
+                                target.block,
+                                &target.args,
+                                current_bb,
+                                bi,
+                                block_args,
+                                instr_values,
+                            )?;
                         }
 
                         let default = targets.last().expect("checked targets").block;
                         let mut llvm_cases = Vec::with_capacity(variants.len() - 1);
-                        for (index, target) in
-                            targets.iter().enumerate().take(variants.len() - 1)
-                        {
+                        for (index, target) in targets.iter().enumerate().take(variants.len() - 1) {
                             let case = self.context.i8_type().const_int(index as u64, false);
                             llvm_cases.push((case, bbs[target.block]));
                         }
@@ -1084,10 +1071,8 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let closure_ty = closure_struct_type(self.context);
         let fn_field = self.builder.build_struct_gep(closure_ty, closure, 0, "handler.fn")?;
         let env_field = self.builder.build_struct_gep(closure_ty, closure, 1, "handler.env")?;
-        let handler_fn = self
-            .builder
-            .build_load(ptr_ty, fn_field, "handler.fn")?
-            .into_pointer_value();
+        let handler_fn =
+            self.builder.build_load(ptr_ty, fn_field, "handler.fn")?.into_pointer_value();
         let handler_env = self.builder.build_load(ptr_ty, env_field, "handler.env")?;
 
         let op_value = lookup_value(op, bi, block_args, instr_values)?;
@@ -1107,7 +1092,8 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         // A handler that resumes never returns; one that returns its value
         // (boxed) instead leaves the enclosing `with-alg` early.
         let fn_ty = ptr_ty.fn_type(&param_tys, false);
-        let returned = self.builder.build_indirect_call(fn_ty, handler_fn, &call_args, "handler")?;
+        let returned =
+            self.builder.build_indirect_call(fn_ty, handler_fn, &call_args, "handler")?;
         let boxed = match returned.try_as_basic_value() {
             ValueKind::Basic(value) => value.into_pointer_value(),
             ValueKind::Instruction(_) => {
@@ -1130,9 +1116,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let boxed = self.builder.build_load(ptr_ty, result_field, "irq.result")?;
         let ret_kind = VKind::Data(ret);
         let ret_ty = self.types.vkind_type(ret_kind)?;
-        let value = self
-            .builder
-            .build_load(ret_ty, boxed.into_pointer_value(), "perform.value")?;
+        let value = self.builder.build_load(ret_ty, boxed.into_pointer_value(), "perform.value")?;
 
         // `resume_dest` receives the resumed value first, then its own args.
         let mut incoming = vec![TypedValue { value, kind: ret_kind }];
@@ -1225,9 +1209,8 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let boxed = self.builder.build_load(ptr_ty, result_field, "irq.esc.value")?;
         let ret_kind = VKind::Data(ret);
         let ret_ty = self.types.vkind_type(ret_kind)?;
-        let escaped_value = self
-            .builder
-            .build_load(ret_ty, boxed.into_pointer_value(), "with-alg.value")?;
+        let escaped_value =
+            self.builder.build_load(ret_ty, boxed.into_pointer_value(), "with-alg.value")?;
         let mut incoming = vec![TypedValue { value: escaped_value, kind: ret_kind }];
         for arg in &escape.args {
             incoming.push(lookup_value(*arg, bi, block_args, instr_values)?);
@@ -1252,8 +1235,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let value = lookup_value(value, bi, block_args, instr_values)?;
         let value_ty = self.types.vkind_type(value.kind)?;
         // The box must survive the stack rollback, so it lives on the heap.
-        let boxed =
-            build_malloc_call(self.context, self.module, self.builder, value_ty, None)?;
+        let boxed = build_malloc_call(self.context, self.module, self.builder, value_ty, None)?;
         self.builder.build_store(boxed, value.value)?;
         emit_runtime_call_void(
             self.context,
@@ -1330,9 +1312,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
             PureKind::Prod => {
                 let target_ty = self.types.vkind_type(result_kind)?;
                 if !target_ty.is_struct_type() {
-                    return Err(LlvmError::Invalid(
-                        "Prod result kind is not a struct".to_string(),
-                    ));
+                    return Err(LlvmError::Invalid("Prod result kind is not a struct".to_string()));
                 }
                 let struct_ty = target_ty.into_struct_type();
                 let mut aggregate = struct_ty.const_zero();
@@ -1424,52 +1404,38 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
             PureKind::Add => self.builder.build_int_add(lhs, rhs.unwrap(), "add")?.into(),
             PureKind::Sub => self.builder.build_int_sub(lhs, rhs.unwrap(), "sub")?.into(),
             PureKind::Mul => self.builder.build_int_mul(lhs, rhs.unwrap(), "mul")?.into(),
-            PureKind::Div => self
-                .builder
-                .build_int_signed_div(lhs, rhs.unwrap(), "div")?
-                .into(),
-            PureKind::Rem => self
-                .builder
-                .build_int_signed_rem(lhs, rhs.unwrap(), "rem")?
-                .into(),
+            PureKind::Div => self.builder.build_int_signed_div(lhs, rhs.unwrap(), "div")?.into(),
+            PureKind::Rem => self.builder.build_int_signed_rem(lhs, rhs.unwrap(), "rem")?.into(),
             PureKind::Neg => self.builder.build_int_neg(lhs, "neg")?.into(),
             PureKind::BAnd => self.builder.build_and(lhs, rhs.unwrap(), "and")?.into(),
             PureKind::BOr => self.builder.build_or(lhs, rhs.unwrap(), "or")?.into(),
             PureKind::BXor => self.builder.build_xor(lhs, rhs.unwrap(), "xor")?.into(),
             PureKind::BNot => self.builder.build_not(lhs, "not")?.into(),
             PureKind::Shl => self.builder.build_left_shift(lhs, rhs.unwrap(), "shl")?.into(),
-            PureKind::ShrA => self
-                .builder
-                .build_right_shift(lhs, rhs.unwrap(), true, "shr")?
-                .into(),
-            PureKind::ShrL => self
-                .builder
-                .build_right_shift(lhs, rhs.unwrap(), false, "shr")?
-                .into(),
-            PureKind::Eq => self
-                .builder
-                .build_int_compare(IntPredicate::EQ, lhs, rhs.unwrap(), "eq")?
-                .into(),
-            PureKind::Ne => self
-                .builder
-                .build_int_compare(IntPredicate::NE, lhs, rhs.unwrap(), "ne")?
-                .into(),
-            PureKind::Lt => self
-                .builder
-                .build_int_compare(IntPredicate::SLT, lhs, rhs.unwrap(), "lt")?
-                .into(),
-            PureKind::Le => self
-                .builder
-                .build_int_compare(IntPredicate::SLE, lhs, rhs.unwrap(), "le")?
-                .into(),
-            PureKind::Gt => self
-                .builder
-                .build_int_compare(IntPredicate::SGT, lhs, rhs.unwrap(), "gt")?
-                .into(),
-            PureKind::Ge => self
-                .builder
-                .build_int_compare(IntPredicate::SGE, lhs, rhs.unwrap(), "ge")?
-                .into(),
+            PureKind::ShrA => {
+                self.builder.build_right_shift(lhs, rhs.unwrap(), true, "shr")?.into()
+            }
+            PureKind::ShrL => {
+                self.builder.build_right_shift(lhs, rhs.unwrap(), false, "shr")?.into()
+            }
+            PureKind::Eq => {
+                self.builder.build_int_compare(IntPredicate::EQ, lhs, rhs.unwrap(), "eq")?.into()
+            }
+            PureKind::Ne => {
+                self.builder.build_int_compare(IntPredicate::NE, lhs, rhs.unwrap(), "ne")?.into()
+            }
+            PureKind::Lt => {
+                self.builder.build_int_compare(IntPredicate::SLT, lhs, rhs.unwrap(), "lt")?.into()
+            }
+            PureKind::Le => {
+                self.builder.build_int_compare(IntPredicate::SLE, lhs, rhs.unwrap(), "le")?.into()
+            }
+            PureKind::Gt => {
+                self.builder.build_int_compare(IntPredicate::SGT, lhs, rhs.unwrap(), "gt")?.into()
+            }
+            PureKind::Ge => {
+                self.builder.build_int_compare(IntPredicate::SGE, lhs, rhs.unwrap(), "ge")?.into()
+            }
             _ => {
                 return Err(LlvmError::Unsupported(format!(
                     "integer operation {kind:?} is not supported"
@@ -1487,9 +1453,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let target = self.types.vkind_type(result_kind)?;
 
         match kind {
-            CastKind::BitReinterpret => {
-                Ok(self.builder.build_bit_cast(value, target, "cast")?)
-            }
+            CastKind::BitReinterpret => Ok(self.builder.build_bit_cast(value, target, "cast")?),
             CastKind::SExt => Ok(self
                 .builder
                 .build_int_s_extend(value.into_int_value(), target.into_int_type(), "cast")?
@@ -1573,8 +1537,11 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                     })?
                     .into_array_type();
 
-                let payload =
-                    self.builder.build_extract_value(base.value.into_struct_value(), 1, "payload")?;
+                let payload = self.builder.build_extract_value(
+                    base.value.into_struct_value(),
+                    1,
+                    "payload",
+                )?;
                 let slot = self.builder.build_alloca(payload_array_ty, "payload")?;
                 let align = self.types.abi_alignment(&payload_ty).max(1);
                 if let Some(instruction) = slot.as_instruction() {
@@ -1610,14 +1577,10 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         result_kind: VKind,
     ) -> Result<BasicValueEnum<'ctx>, LlvmError> {
         if values.len() != 1 {
-            return Err(LlvmError::Invalid(
-                "coproduct injection expects one operand".to_string(),
-            ));
+            return Err(LlvmError::Invalid("coproduct injection expects one operand".to_string()));
         }
         let VKind::Data(result_kind_id) = result_kind else {
-            return Err(LlvmError::Invalid(
-                "injection result is not a coproduct".to_string(),
-            ));
+            return Err(LlvmError::Invalid("injection result is not a coproduct".to_string()));
         };
         let variants = self
             .types
@@ -1636,9 +1599,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
 
         let cop_ty = self.types.resolve(result_kind_id)?;
         if !cop_ty.is_struct_type() {
-            return Err(LlvmError::Invalid(
-                "coproduct does not lower to a struct".to_string(),
-            ));
+            return Err(LlvmError::Invalid("coproduct does not lower to a struct".to_string()));
         }
         let cop_struct = cop_ty.into_struct_type();
         let payload_array_ty = cop_struct
@@ -1659,14 +1620,9 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
 
         let mut aggregate = cop_struct.const_zero();
         let tag = self.context.i8_type().const_int(index as u64, false);
-        aggregate = self
-            .builder
-            .build_insert_value(aggregate, tag, 0, "tag")?
-            .into_struct_value();
-        aggregate = self
-            .builder
-            .build_insert_value(aggregate, payload, 1, "payload")?
-            .into_struct_value();
+        aggregate = self.builder.build_insert_value(aggregate, tag, 0, "tag")?.into_struct_value();
+        aggregate =
+            self.builder.build_insert_value(aggregate, payload, 1, "payload")?.into_struct_value();
         Ok(aggregate.into())
     }
 
@@ -1713,8 +1669,10 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
                 let function = *self.functions.get(&name).ok_or_else(|| {
                     LlvmError::Invalid(format!("unknown value or function {name}"))
                 })?;
-                if matches!(self.types.data_kind(result_kind)?, Some(DataKind::Ref(RefKind::Func { .. })))
-                {
+                if matches!(
+                    self.types.data_kind(result_kind)?,
+                    Some(DataKind::Ref(RefKind::Func { .. }))
+                ) {
                     // A first-class function pointer: expose the LLVM function.
                     Ok(function.as_global_value().as_pointer_value().into())
                 } else {
@@ -1748,9 +1706,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
     ) -> Result<FunctionValue<'ctx>, LlvmError> {
         let fname = format!("{parent_fn}::__{tag}");
         if self.module.get_function(&fname).is_some() {
-            return Err(LlvmError::Invalid(format!(
-                "duplicate outlined function {fname}"
-            )));
+            return Err(LlvmError::Invalid(format!("duplicate outlined function {fname}")));
         }
 
         let entry_block = blocks
@@ -1793,10 +1749,8 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let function = self.module.add_function(&fname, fn_ty, None);
         if ret_kind.is_none() {
             let kind = Attribute::get_named_enum_kind_id("noreturn");
-            function.add_attribute(
-                AttributeLoc::Function,
-                self.context.create_enum_attribute(kind, 0),
-            );
+            function
+                .add_attribute(AttributeLoc::Function, self.context.create_enum_attribute(kind, 0));
         }
 
         let saved = self.builder.get_insert_block();
@@ -1898,9 +1852,7 @@ impl<'ctx, 'a> Lower<'ctx, 'a> {
         let env_ty = self.context.struct_type(&capture_tys, false);
         let env = self.builder.build_alloca(env_ty, "closure.env")?;
         if capture_values.len() != captures.len() {
-            return Err(LlvmError::Invalid(
-                "closure capture value count mismatch".to_string(),
-            ));
+            return Err(LlvmError::Invalid("closure capture value count mismatch".to_string()));
         }
         for (index, value) in capture_values.iter().enumerate() {
             let field =
@@ -2117,7 +2069,6 @@ fn call_runtime_ptr<'ctx>(
     }
 }
 
-
 /// Successor blocks of a terminator that are actually entered by emitted edges.
 fn term_successors(term: &Terminator) -> Vec<BlockId> {
     match term {
@@ -2128,10 +2079,6 @@ fn term_successors(term: &Terminator) -> Vec<BlockId> {
     }
 }
 
-
-
-
-
 /// Blocks reachable from `entry`.
 fn flow_scope(entry: usize, blocks: &[FnBlock]) -> Result<BTreeSet<usize>, LlvmError> {
     let mut scope = BTreeSet::new();
@@ -2140,9 +2087,8 @@ fn flow_scope(entry: usize, blocks: &[FnBlock]) -> Result<BTreeSet<usize>, LlvmE
         if !scope.insert(id) {
             continue;
         }
-        let block = blocks
-            .get(id)
-            .ok_or_else(|| LlvmError::Invalid(format!("unknown block {id}")))?;
+        let block =
+            blocks.get(id).ok_or_else(|| LlvmError::Invalid(format!("unknown block {id}")))?;
         for successor in term_successors(&block.term) {
             stack.push(successor);
         }
@@ -2353,9 +2299,9 @@ impl<'ctx, 'a> TypeResolver<'ctx, 'a> {
     }
 
     fn def(&self, path: &[Symbol]) -> Result<&'a KindDef, LlvmError> {
-        let index = self
-            .def_index(path)
-            .ok_or_else(|| LlvmError::Invalid(format!("unknown nominal kind {}", self.path_name(path))))?;
+        let index = self.def_index(path).ok_or_else(|| {
+            LlvmError::Invalid(format!("unknown nominal kind {}", self.path_name(path)))
+        })?;
         Ok(&self.defs[index].def)
     }
 
@@ -2402,9 +2348,7 @@ impl<'ctx, 'a> TypeResolver<'ctx, 'a> {
                     .into()
             }
             KindDef::VTable { .. } => {
-                return Err(LlvmError::Unsupported(
-                    "vtable types are not lowered yet".to_string(),
-                ));
+                return Err(LlvmError::Unsupported("vtable types are not lowered yet".to_string()));
             }
         };
 
@@ -2441,11 +2385,7 @@ impl<'ctx, 'a> TypeResolver<'ctx, 'a> {
 const C_ENTRY_SYMBOL: &str = "irq_root_entry";
 const C_ENTRY_NAME: &str = "__irq_entry";
 
-fn function_name(
-    symbols: &SymbolCons,
-    prefix: &str,
-    symbol: Symbol,
-) -> Result<String, LlvmError> {
+fn function_name(symbols: &SymbolCons, prefix: &str, symbol: Symbol) -> Result<String, LlvmError> {
     let name = symbol_name(symbols, symbol)?;
     if name == C_ENTRY_NAME && prefix == "root" {
         return Ok(C_ENTRY_SYMBOL.to_string());
@@ -2560,11 +2500,7 @@ mod tests {
         ModItem::Effect {
             args: args
                 .into_iter()
-                .map(|arg| crate::ir::ParamDef {
-                    name: arg.name,
-                    kind: arg.kind,
-                    attrs: arg.attrs,
-                })
+                .map(|arg| crate::ir::ParamDef { name: arg.name, kind: arg.kind, attrs: arg.attrs })
                 .collect(),
             result,
             attrs: Lens::new(),
@@ -2615,7 +2551,8 @@ mod tests {
         let main = fx.sym("main");
         let int = fx.int();
 
-        let blocks = vec![block(vec![],
+        let blocks = vec![block(
+            vec![],
             vec![instr(InstrKind::Const { value: ConstKind::Int(42), kind: int })],
             Terminator::Ret { value: res(0, 0) },
         )];
@@ -2642,7 +2579,8 @@ mod tests {
         let def = coproduct(&mut fx, &[("none", unit), ("some", int)]);
         let opt = fx.nominal(&[root, opt_name]);
 
-        let blocks = vec![block(vec![],
+        let blocks = vec![block(
+            vec![],
             vec![
                 instr(InstrKind::Const { value: ConstKind::Int(42), kind: int }),
                 instr(InstrKind::Pure {
@@ -2686,7 +2624,8 @@ mod tests {
         let opt = fx.nominal(&[root, opt_name]);
 
         let blocks = vec![
-            block(vec![],
+            block(
+                vec![],
                 vec![
                     instr(InstrKind::Const { value: ConstKind::Int(7), kind: int }),
                     instr(InstrKind::Pure {
@@ -2700,7 +2639,8 @@ mod tests {
                     targets: vec![tgt(2, vec![]), tgt(1, vec![res(1, 0)])],
                 },
             ),
-            block(vec![arg(value, opt)],
+            block(
+                vec![arg(value, opt)],
                 vec![instr(InstrKind::Pure {
                     op: PureKind::Proj { mode: AccessMode::Value, field: some },
                     args: vec![ValueId::Arg(0)],
@@ -2708,7 +2648,8 @@ mod tests {
                 })],
                 Terminator::Ret { value: res(0, 0) },
             ),
-            block(vec![],
+            block(
+                vec![],
                 vec![instr(InstrKind::Const { value: ConstKind::Int(0), kind: int })],
                 Terminator::Ret { value: res(0, 0) },
             ),
@@ -2735,7 +2676,8 @@ mod tests {
         let closure = fx.closure();
 
         let blocks = vec![
-            block(vec![],
+            block(
+                vec![],
                 vec![
                     instr(InstrKind::Const { value: ConstKind::Int(5), kind: int }),
                     instr(InstrKind::Closure {
@@ -2754,7 +2696,8 @@ mod tests {
                 ],
                 Terminator::Ret { value: res(3, 0) },
             ),
-            block(vec![arg(captured, int), arg(argument, int)],
+            block(
+                vec![arg(captured, int), arg(argument, int)],
                 vec![instr(InstrKind::Pure {
                     op: PureKind::Add,
                     args: vec![ValueId::Arg(0), ValueId::Arg(1)],
@@ -2836,10 +2779,8 @@ mod tests {
             vec![instr(InstrKind::Const { value: ConstKind::Int(7), kind: int })],
             Terminator::Resume { cont: ValueId::Arg(1), value: res(0, 0), escape: false },
         )];
-        let module = IrMod {
-            ctnt: vec![item(handler, ModItem::Func(func(blocks, int)))],
-            kinds: vec![],
-        };
+        let module =
+            IrMod { ctnt: vec![item(handler, ModItem::Func(func(blocks, int)))], kinds: vec![] };
 
         let mut backend = LlvmBackend::new(fx.symbols, fx.kinds);
         backend.mk_mod(vec![root], module).unwrap();
@@ -2920,15 +2861,18 @@ mod tests {
         let int = fx.int();
         let module_fn = fx.module_fn();
 
-        let value_block = block(vec![],
+        let value_block = block(
+            vec![],
             vec![instr(InstrKind::Const { value: ConstKind::Int(7), kind: int })],
             Terminator::Ret { value: res(0, 0) },
         );
-        let func_block = block(vec![],
+        let func_block = block(
+            vec![],
             vec![instr(InstrKind::Const { value: ConstKind::Int(42), kind: int })],
             Terminator::Ret { value: res(0, 0) },
         );
-        let main_block = block(vec![],
+        let main_block = block(
+            vec![],
             vec![
                 instr(InstrKind::Const {
                     value: ConstKind::Value(vec![root, function]),
@@ -2940,10 +2884,7 @@ mod tests {
                     args: vec![],
                     ret: int,
                 }),
-                instr(InstrKind::Const {
-                    value: ConstKind::Value(vec![root, value]),
-                    kind: int,
-                }),
+                instr(InstrKind::Const { value: ConstKind::Value(vec![root, value]), kind: int }),
                 instr(InstrKind::Pure {
                     op: PureKind::Add,
                     args: vec![res(1, 0), res(2, 0)],
@@ -2978,7 +2919,8 @@ mod tests {
         let closure = fx.closure();
 
         let blocks = vec![
-            block(vec![],
+            block(
+                vec![],
                 vec![
                     instr(InstrKind::Closure {
                         entry: 1,
@@ -2995,15 +2937,21 @@ mod tests {
                 ],
                 Terminator::Ret { value: res(1, 0) },
             ),
-            block(vec![],
+            block(
                 vec![],
-                Terminator::Br { kind: BrKind::Uncond, targets: vec![tgt(2, vec![]), tgt(3, vec![])] },
+                vec![],
+                Terminator::Br {
+                    kind: BrKind::Uncond,
+                    targets: vec![tgt(2, vec![]), tgt(3, vec![])],
+                },
             ),
-            block(vec![],
+            block(
+                vec![],
                 vec![instr(InstrKind::Const { value: ConstKind::Int(1), kind: int })],
                 Terminator::Ret { value: res(0, 0) },
             ),
-            block(vec![],
+            block(
+                vec![],
                 vec![instr(InstrKind::Const { value: ConstKind::Int(2), kind: int })],
                 Terminator::Ret { value: res(0, 0) },
             ),
@@ -3030,7 +2978,8 @@ mod tests {
         let closure = fx.closure();
 
         let blocks = vec![
-            block(vec![],
+            block(
+                vec![],
                 vec![
                     instr(InstrKind::Closure {
                         entry: 1,
@@ -3048,18 +2997,21 @@ mod tests {
                 ],
                 Terminator::Ret { value: res(2, 0) },
             ),
-            block(vec![arg(x, int)],
+            block(
+                vec![arg(x, int)],
                 vec![instr(InstrKind::Const { value: ConstKind::Bool(true), kind: bool_ })],
                 Terminator::Br {
                     kind: BrKind::Boolean { cond: res(0, 0) },
                     targets: vec![tgt(2, vec![]), tgt(3, vec![])],
                 },
             ),
-            block(vec![],
+            block(
+                vec![],
                 vec![instr(InstrKind::Const { value: ConstKind::Int(10), kind: int })],
                 Terminator::Ret { value: res(0, 0) },
             ),
-            block(vec![],
+            block(
+                vec![],
                 vec![instr(InstrKind::Const { value: ConstKind::Int(20), kind: int })],
                 Terminator::Ret { value: res(0, 0) },
             ),
@@ -3085,7 +3037,8 @@ mod tests {
         let int = fx.int();
 
         let blocks = vec![
-            block(vec![],
+            block(
+                vec![],
                 vec![
                     instr(InstrKind::Const { value: ConstKind::Int(3), kind: int }),
                     instr(InstrKind::Call {
@@ -3097,10 +3050,7 @@ mod tests {
                 ],
                 Terminator::Ret { value: res(1, 0) },
             ),
-            block(vec![arg(x, int)],
-                vec![],
-                Terminator::Ret { value: ValueId::Arg(0) },
-            ),
+            block(vec![arg(x, int)], vec![], Terminator::Ret { value: ValueId::Arg(0) }),
         ];
         let module =
             IrMod { ctnt: vec![item(main, ModItem::Func(func(blocks, int)))], kinds: vec![] };

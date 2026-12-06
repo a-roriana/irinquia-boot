@@ -81,11 +81,10 @@ use std::collections::HashMap;
 
 use crate::{
     ir::{
-        AccessMode, BlockArg as IrBlockArg, BlockId, BranchTarget, BrKind, Callee, CallArg,
+        AccessMode, BlockArg as IrBlockArg, BlockId, BrKind, BranchTarget, CallArg, Callee,
         CaptureArg, CastKind, ConstKind, DataKind, DataKindCons, DataSpace, FieldDef, FnBlock,
-        FuncDef,
-        FuncSpace, Instr, InstrKind, IrMod, KindDef, ModItem, NamedItem, NamedKind, NominalPrim,
-        PureKind, RefKind, RegionTree, TargetDest, Terminator, ValueId, ValuePath,
+        FuncDef, FuncSpace, Instr, InstrKind, IrMod, KindDef, ModItem, NamedItem, NamedKind,
+        NominalPrim, PureKind, RefKind, RegionTree, TargetDest, Terminator, ValueId, ValuePath,
     },
     parse::{Ast, Elem, Lit, Span},
     util::{ConsVal, Lens, Symbol, SymbolCons},
@@ -110,11 +109,9 @@ impl LowerError {
 impl std::fmt::Display for LowerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.span {
-            Some(span) => write!(
-                f,
-                "{}:{}: {}",
-                span.start_pos.line, span.start_pos.col, self.message
-            ),
+            Some(span) => {
+                write!(f, "{}:{}: {}", span.start_pos.line, span.start_pos.col, self.message)
+            }
             None => write!(f, "{}", self.message),
         }
     }
@@ -170,8 +167,7 @@ impl Ty {
     /// versa) — the distinction only matters for closure conversion, which
     /// happens after this check.
     fn fits(&self, expected: &Ty) -> bool {
-        self == expected
-            || (matches!(self, Ty::Fn(_)) && matches!(expected, Ty::Fn(_)))
+        self == expected || (matches!(self, Ty::Fn(_)) && matches!(expected, Ty::Fn(_)))
     }
 
     fn describe(&self) -> String {
@@ -312,7 +308,6 @@ impl SigInfo {
             .flat_map(|info| info.actions.iter())
             .find(|action| action.name == name && action.target == Target::State(state))
     }
-
 }
 
 /// A dual-node clause: `((action params...) [#:cont k]) body...`.
@@ -355,6 +350,11 @@ struct GenericFn {
 #[derive(Clone)]
 struct AlgInfo {
     sig: Symbol,
+    /// The instance this algebra implements, used to make its lowered passive
+    /// methods unique per instance (`HashMap:lookup` vs `IntHashMap:lookup`).
+    /// Derived from the first type argument of the `(Sig Ty*)` head; a bare
+    /// `(Sig)` head falls back to the signature name.
+    inst: Symbol,
     /// `(op, params, continuation name, body)` for 2-state `#:effect` items.
     effects: Vec<(Symbol, Vec<(Symbol, Ty)>, Symbol, Vec<Ast>)>,
     /// `(method, params, body)`.
@@ -386,10 +386,16 @@ type VarId = usize;
 enum Binding {
     Var(VarId),
     /// A local join block (`named let` / `letrec`) with its parameter count.
-    Join { block: BlockId, params: usize },
+    Join {
+        block: BlockId,
+        params: usize,
+    },
     /// A `named let` loop: the jump target plus the heap boxes that carry its
     /// parameters.
-    Loop { block: BlockId, boxes: Vec<(VarId, Ty)> },
+    Loop {
+        block: BlockId,
+        boxes: Vec<(VarId, Ty)>,
+    },
 }
 
 #[derive(Clone)]
@@ -441,10 +447,20 @@ const BUILTINS: &[Builtin] = &[
     Builtin { source: "print", symbol: "irq_print_str", params: &[Prim::Str], ret: Prim::Unit },
     Builtin { source: "println", symbol: "irq_println", params: &[Prim::Str], ret: Prim::Unit },
     Builtin { source: "print-int", symbol: "irq_print_int", params: &[Prim::Int], ret: Prim::Unit },
-    Builtin { source: "print-bool", symbol: "irq_print_bool", params: &[Prim::Bool], ret: Prim::Unit },
+    Builtin {
+        source: "print-bool",
+        symbol: "irq_print_bool",
+        params: &[Prim::Bool],
+        ret: Prim::Unit,
+    },
     Builtin { source: "print-newline", symbol: "irq_print_newline", params: &[], ret: Prim::Unit },
     Builtin { source: "eprint", symbol: "irq_eprint_str", params: &[Prim::Str], ret: Prim::Unit },
-    Builtin { source: "eprint-int", symbol: "irq_eprint_int", params: &[Prim::Int], ret: Prim::Unit },
+    Builtin {
+        source: "eprint-int",
+        symbol: "irq_eprint_int",
+        params: &[Prim::Int],
+        ret: Prim::Unit,
+    },
     Builtin { source: "flush", symbol: "irq_flush", params: &[], ret: Prim::Unit },
     Builtin { source: "argc", symbol: "irq_argc", params: &[], ret: Prim::Int },
     Builtin { source: "argv", symbol: "irq_argv", params: &[Prim::Int], ret: Prim::Str },
@@ -461,7 +477,12 @@ const BUILTINS: &[Builtin] = &[
         params: &[Prim::Str, Prim::Str],
         ret: Prim::Str,
     },
-    Builtin { source: "str=", symbol: "irq_str_eq", params: &[Prim::Str, Prim::Str], ret: Prim::Bool },
+    Builtin {
+        source: "str=",
+        symbol: "irq_str_eq",
+        params: &[Prim::Str, Prim::Str],
+        ret: Prim::Bool,
+    },
     Builtin { source: "str-len", symbol: "irq_str_len", params: &[Prim::Str], ret: Prim::Int },
     Builtin {
         source: "str-at",
@@ -488,7 +509,12 @@ const BUILTINS: &[Builtin] = &[
         ret: Prim::Bool,
     },
     Builtin { source: "int->str", symbol: "irq_int_to_str", params: &[Prim::Int], ret: Prim::Str },
-    Builtin { source: "char->str", symbol: "irq_char_to_str", params: &[Prim::Int], ret: Prim::Str },
+    Builtin {
+        source: "char->str",
+        symbol: "irq_char_to_str",
+        params: &[Prim::Int],
+        ret: Prim::Str,
+    },
     Builtin { source: "vec-new", symbol: "irq_vec_new", params: &[], ret: Prim::Any },
     Builtin {
         source: "vec-push!",
@@ -655,16 +681,9 @@ fn project_join(symbols: &mut SymbolCons, span: Span, parts: Vec<Ast>) -> Ast {
     for part in parts {
         let space = project_list(
             span,
-            vec![
-                project_ident(symbols, span, "str-concat"),
-                project_str(span, " "),
-                joined,
-            ],
+            vec![project_ident(symbols, span, "str-concat"), project_str(span, " "), joined],
         );
-        joined = project_list(
-            span,
-            vec![project_ident(symbols, span, "str-concat"), part, space],
-        );
+        joined = project_list(span, vec![project_ident(symbols, span, "str-concat"), part, space]);
     }
     joined
 }
@@ -673,10 +692,7 @@ fn project_join(symbols: &mut SymbolCons, span: Span, parts: Vec<Ast>) -> Ast {
 fn project_thunk(symbols: &mut SymbolCons, span: Span, exprs: Vec<Ast>) -> Ast {
     let mut body = exprs;
     body.push(project_list(span, vec![project_ident(symbols, span, "Unit")]));
-    let mut items = vec![
-        project_ident(symbols, span, "lambda"),
-        project_list(span, Vec::new()),
-    ];
+    let mut items = vec![project_ident(symbols, span, "lambda"), project_list(span, Vec::new())];
     items.extend(body);
     project_list(span, items)
 }
@@ -752,11 +768,9 @@ fn project_target_binding(
         .get(1)
         .copied()
         .ok_or_else(|| LowerError::at(clause, format!("`{head}` expects a target id")))?;
-    let id_symbol = id_ast.as_ident().filter(|symbol| {
-        symbols
-            .proj_cloned(*symbol)
-            .is_some_and(|text| !text.starts_with("#:"))
-    });
+    let id_symbol = id_ast
+        .as_ident()
+        .filter(|symbol| symbols.proj_cloned(*symbol).is_some_and(|text| !text.starts_with("#:")));
     let Some(id_symbol) = id_symbol else {
         return Err(LowerError::at(id_ast, format!("`{head}` expects a target id")));
     };
@@ -789,17 +803,50 @@ fn project_target_binding(
             return Err(LowerError::at(item, format!("`#:{keyword}` needs a value")));
         };
         let accepted = match (kind, keyword.as_str()) {
-            (ProjectClause::Dep, "path") => { path = Some(value.clone()); true }
-            (ProjectClause::CObj, "src") => { src = Some(value.clone()); true }
-            (ProjectClause::CObj, "cflags") => { cflags = Some(value.clone()); true }
-            (ProjectClause::Lib, "root") => { root = Some(value.clone()); true }
-            (ProjectClause::Lib, "module-root") => { module_root = Some(value.clone()); true }
-            (ProjectClause::Lib, "deps") => { deps = Some(value.clone()); true }
-            (ProjectClause::Exe, "root") => { root = Some(value.clone()); true }
-            (ProjectClause::Exe, "module-root") => { module_root = Some(value.clone()); true }
-            (ProjectClause::Exe, "deps") => { deps = Some(value.clone()); true }
-            (ProjectClause::Exe, "objects") => { objects = Some(value.clone()); true }
-            (ProjectClause::Exe, "link-flags") => { link_flags = Some(value.clone()); true }
+            (ProjectClause::Dep, "path") => {
+                path = Some(value.clone());
+                true
+            }
+            (ProjectClause::CObj, "src") => {
+                src = Some(value.clone());
+                true
+            }
+            (ProjectClause::CObj, "cflags") => {
+                cflags = Some(value.clone());
+                true
+            }
+            (ProjectClause::Lib, "root") => {
+                root = Some(value.clone());
+                true
+            }
+            (ProjectClause::Lib, "module-root") => {
+                module_root = Some(value.clone());
+                true
+            }
+            (ProjectClause::Lib, "deps") => {
+                deps = Some(value.clone());
+                true
+            }
+            (ProjectClause::Exe, "root") => {
+                root = Some(value.clone());
+                true
+            }
+            (ProjectClause::Exe, "module-root") => {
+                module_root = Some(value.clone());
+                true
+            }
+            (ProjectClause::Exe, "deps") => {
+                deps = Some(value.clone());
+                true
+            }
+            (ProjectClause::Exe, "objects") => {
+                objects = Some(value.clone());
+                true
+            }
+            (ProjectClause::Exe, "link-flags") => {
+                link_flags = Some(value.clone());
+                true
+            }
             _ => false,
         };
         if !accepted {
@@ -842,42 +889,24 @@ fn project_target_binding(
     match kind {
         ProjectClause::Lib => {
             let joined = match deps {
-                Some(value) => project_refs(
-                    &value,
-                    clause,
-                    head,
-                    "deps",
-                    &["dep", "lib"],
-                    symbols,
-                    declared,
-                )?,
+                Some(value) => {
+                    project_refs(&value, clause, head, "deps", &["dep", "lib"], symbols, declared)?
+                }
                 None => project_str(span, ""),
             };
             args.push(joined);
         }
         ProjectClause::Exe => {
             let joined_deps = match deps {
-                Some(value) => project_refs(
-                    &value,
-                    clause,
-                    head,
-                    "deps",
-                    &["dep", "lib"],
-                    symbols,
-                    declared,
-                )?,
+                Some(value) => {
+                    project_refs(&value, clause, head, "deps", &["dep", "lib"], symbols, declared)?
+                }
                 None => project_str(span, ""),
             };
             let joined_objects = match objects {
-                Some(value) => project_refs(
-                    &value,
-                    clause,
-                    head,
-                    "objects",
-                    &["c-obj"],
-                    symbols,
-                    declared,
-                )?,
+                Some(value) => {
+                    project_refs(&value, clause, head, "objects", &["c-obj"], symbols, declared)?
+                }
                 None => project_str(span, ""),
             };
             args.push(joined_deps);
@@ -887,21 +916,13 @@ fn project_target_binding(
         _ => {}
     }
     let call = project_list(span, args);
-    Ok((
-        project_list(
-            span,
-            vec![project_node(Elem::Ident(id_symbol), id_ast.span), call],
-        ),
-        id_text,
-    ))
+    Ok((project_list(span, vec![project_node(Elem::Ident(id_symbol), id_ast.span), call]), id_text))
 }
 
 /// The two defines one `(project ...)` form expands to.
 fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, LowerError> {
     let span = form.span;
-    let raw = form
-        .as_list()
-        .ok_or_else(|| LowerError::at(form, "`project` must be a list"))?;
+    let raw = form.as_list().ok_or_else(|| LowerError::at(form, "`project` must be a list"))?;
     let items: Vec<&Ast> = raw.iter().collect();
     if items.len() < 2 {
         return Err(LowerError::at(form, "`project` expects a name string"));
@@ -946,10 +967,8 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
         };
         match kind {
             ProjectClause::Step | ProjectClause::Do => {
-                let clause_items: Vec<&Ast> = item
-                    .as_list()
-                    .map(|list| list.iter().collect())
-                    .unwrap_or_default();
+                let clause_items: Vec<&Ast> =
+                    item.as_list().map(|list| list.iter().collect()).unwrap_or_default();
                 if kind == ProjectClause::Step {
                     if clause_items.len() != 3 {
                         return Err(LowerError::at(
@@ -963,7 +982,7 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
                             return Err(LowerError::at(
                                 clause_items[1],
                                 "`step` expects a step name string",
-                            ))
+                            ));
                         }
                     };
                     let thunk = project_thunk(symbols, item.span, vec![clause_items[2].clone()]);
@@ -984,10 +1003,7 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
                     let thunk = project_thunk(symbols, item.span, exprs);
                     body.push(project_list(
                         item.span,
-                        vec![
-                            project_ident(symbols, item.span, "build-do"),
-                            thunk,
-                        ],
+                        vec![project_ident(symbols, item.span, "build-do"), thunk],
                     ));
                 }
             }
@@ -1047,21 +1063,14 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
     let mut all_bindings = vec![graph_binding];
     all_bindings.append(&mut bindings);
     let last = all_bindings.pop().expect("the graph binding");
-    let mut inner_items = vec![
-        project_ident(symbols, span, "let"),
-        project_list(span, vec![last]),
-    ];
+    let mut inner_items = vec![project_ident(symbols, span, "let"), project_list(span, vec![last])];
     inner_items.append(&mut body);
     inner_items.push(project_list(span, vec![project_ident(symbols, span, "Unit")]));
     let mut let_form = project_list(span, inner_items);
     while let Some(binding) = all_bindings.pop() {
         let_form = project_list(
             span,
-            vec![
-                project_ident(symbols, span, "let"),
-                project_list(span, vec![binding]),
-                let_form,
-            ],
+            vec![project_ident(symbols, span, "let"), project_list(span, vec![binding]), let_form],
         );
     }
 
@@ -1071,10 +1080,10 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
             project_ident(symbols, span, "define"),
             project_ident(symbols, span, "#:pub"),
             project_ident(symbols, span, "#:row"),
-            project_list(span, vec![project_list(
+            project_list(
                 span,
-                vec![project_ident(symbols, span, "Build")],
-            )]),
+                vec![project_list(span, vec![project_ident(symbols, span, "Build")])],
+            ),
             project_list(
                 span,
                 vec![
@@ -1110,14 +1119,8 @@ fn desugar_project(form: &Ast, symbols: &mut SymbolCons) -> Result<Vec<Ast>, Low
 
 /// Replace every top-level `(project ...)` with its two defines (the
 /// `build` registration function and the `main` that runs it).
-fn expand_projects(
-    forms: Vec<Ast>,
-    symbols: &mut SymbolCons,
-) -> Result<Vec<Ast>, LowerError> {
-    if !forms
-        .iter()
-        .any(|form| project_head(symbols, form).as_deref() == Some("project"))
-    {
+fn expand_projects(forms: Vec<Ast>, symbols: &mut SymbolCons) -> Result<Vec<Ast>, LowerError> {
+    if !forms.iter().any(|form| project_head(symbols, form).as_deref() == Some("project")) {
         return Ok(forms);
     }
     let mut expanded = Vec::with_capacity(forms.len() + 1);
@@ -1130,7 +1133,6 @@ fn expand_projects(
     }
     Ok(expanded)
 }
-
 
 // ---------------------------------------------------------------------------
 // Lowerer
@@ -1155,6 +1157,15 @@ struct Lowerer<'s> {
     generic_fns: HashMap<Symbol, GenericFn>,
     /// Instantiated generic functions.
     generic_fn_instances: HashMap<(Symbol, Vec<Ty>), Symbol>,
+    /// Current nesting of on-demand generic-body lowering.  Polymorphic
+    /// recursion keeps creating fresh instances (`T`, `(List T)`,
+    /// `(List (List T))`, ...); this is the depth guard that turns it into a
+    /// diagnostic instead of a stack overflow.
+    generic_depth: usize,
+    /// Current nesting of generic *type* instantiation (the same growing type
+    /// argument can recurse through a field type before any function body is
+    /// lowered).
+    type_depth: usize,
     /// Active type-parameter substitution while instantiating.
     subst: HashMap<Symbol, Ty>,
     /// `extern #:abi C` declarations: name -> signature.
@@ -1207,6 +1218,8 @@ impl<'s> Lowerer<'s> {
             generic_instances: HashMap::new(),
             generic_fns: HashMap::new(),
             generic_fn_instances: HashMap::new(),
+            generic_depth: 0,
+            type_depth: 0,
             subst: HashMap::new(),
             externs: HashMap::new(),
             fn_defaults: HashMap::new(),
@@ -1268,9 +1281,7 @@ impl<'s> Lowerer<'s> {
 
     fn head(&self, ast: &Ast) -> Option<Symbol> {
         match &ast.elem {
-            Elem::List(items) => {
-                items.first().and_then(|item| item.as_ident())
-            }
+            Elem::List(items) => items.first().and_then(|item| item.as_ident()),
             _ => None,
         }
     }
@@ -1288,7 +1299,6 @@ impl<'s> Lowerer<'s> {
     fn parts<'a>(&self, ast: &'a Ast) -> &'a [Ast] {
         ast.as_list().unwrap_or(&[])
     }
-
 
     fn fresh_symbol(&mut self, prefix: &str) -> Symbol {
         self.fresh += 1;
@@ -1357,8 +1367,7 @@ impl<'s> Lowerer<'s> {
             Ty::Nominal(path) => self.kinds.mk(DataKind::Nominal(path.clone())),
             Ty::Ref(inner) => {
                 let inner = self.kind(inner)?;
-                self.kinds
-                    .mk(DataKind::Ref(RefKind::Data { kind: inner, space: DataSpace::Local }))
+                self.kinds.mk(DataKind::Ref(RefKind::Data { kind: inner, space: DataSpace::Local }))
             }
             Ty::Fn(space) => self.kinds.mk(DataKind::Ref(RefKind::Func { space: space.clone() })),
             Ty::Opaque => self.kinds.mk(DataKind::Ref(RefKind::Opaque)),
@@ -1407,8 +1416,21 @@ impl<'s> Lowerer<'s> {
         self.symbols.mk(key)
     }
 
-    /// Instantiate (or reuse) a monomorphic instance of a generic type.
+    /// Instantiate (or reuse) a monomorphic instance of a generic type.  The
+    /// depth guard stops a growing type argument (`T`, `(List T)`,
+    /// `(List (List T))`, ...) from recursing forever inside the field types.
     fn instantiate_type(&mut self, base: Symbol, args: &[Ty]) -> Option<Ty> {
+        const MAX_GENERIC_TYPE_DEPTH: usize = 24;
+        if self.type_depth >= MAX_GENERIC_TYPE_DEPTH {
+            return None;
+        }
+        self.type_depth += 1;
+        let result = self.instantiate_type_inner(base, args);
+        self.type_depth -= 1;
+        result
+    }
+
+    fn instantiate_type_inner(&mut self, base: Symbol, args: &[Ty]) -> Option<Ty> {
         let template = self.generic_types.get(&base)?.clone();
         if template.params.len() != args.len() {
             return None;
@@ -1433,10 +1455,8 @@ impl<'s> Lowerer<'s> {
                 let mut defs = Vec::with_capacity(variants.len());
                 let mut infos = Vec::with_capacity(variants.len());
                 for (name, fields) in variants {
-                    let typed: Vec<(Symbol, Ty)> = fields
-                        .iter()
-                        .map(|(field, ast)| (*field, self.ty_from_ast(ast)))
-                        .collect();
+                    let typed: Vec<(Symbol, Ty)> =
+                        fields.iter().map(|(field, ast)| (*field, self.ty_from_ast(ast))).collect();
                     let payload = match typed.len() {
                         0 => None,
                         1 => Some(typed[0].1.clone()),
@@ -1444,9 +1464,7 @@ impl<'s> Lowerer<'s> {
                     };
                     let kind_ty = payload.clone().unwrap_or(Ty::Unit);
                     match self.kind(&kind_ty) {
-                        Ok(kind) => {
-                            defs.push(FieldDef { name: *name, kind, attrs: Lens::new() })
-                        }
+                        Ok(kind) => defs.push(FieldDef { name: *name, kind, attrs: Lens::new() }),
                         Err(_) => ok = false,
                     }
                     infos.push(VariantInfo { name: *name, fields: typed, payload });
@@ -1468,11 +1486,7 @@ impl<'s> Lowerer<'s> {
                 let mut defs = Vec::with_capacity(typed.len());
                 for (name, ty) in &typed {
                     match self.kind(ty) {
-                        Ok(kind) => defs.push(FieldDef {
-                            name: *name,
-                            kind,
-                            attrs: Lens::new(),
-                        }),
+                        Ok(kind) => defs.push(FieldDef { name: *name, kind, attrs: Lens::new() }),
                         Err(_) => ok = false,
                     }
                 }
@@ -1505,9 +1519,7 @@ impl<'s> Lowerer<'s> {
                 if self.generic_types.contains_key(&head) {
                     let args: Vec<Ty> =
                         items[1..].iter().map(|item| self.ty_from_ast(item)).collect();
-                    return self
-                        .instantiate_type(head, &args)
-                        .unwrap_or(Ty::Param(head));
+                    return self.instantiate_type(head, &args).unwrap_or(Ty::Param(head));
                 }
                 match self.name(head).as_str() {
                     // Erasable quantifiers: the payload type is the last argument.
@@ -1606,8 +1618,16 @@ impl<'s> Lowerer<'s> {
                     let name = self.name(symbol);
                     matches!(
                         name.as_str(),
-                        "Ref" | "fn" | "Fn" | "Array" | "forall" | "opaque" | "dyn" | "Cont"
-                            | "Row" | "Slice"
+                        "Ref"
+                            | "fn"
+                            | "Fn"
+                            | "Array"
+                            | "forall"
+                            | "opaque"
+                            | "dyn"
+                            | "Cont"
+                            | "Row"
+                            | "Slice"
                     ) || self.types.contains_key(&symbol)
                         || name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
                 })
@@ -1651,17 +1671,16 @@ impl<'s> Lowerer<'s> {
                         // written before the body.
                         let ret_ast = match fn_header(&target) {
                             Some((_, Some(ret))) => Some(ret.clone()),
-                            _ => trailing
-                                .first()
-                                .filter(|item| self.looks_like_type(item))
-                                .cloned(),
+                            _ => {
+                                trailing.first().filter(|item| self.looks_like_type(item)).cloned()
+                            }
                         }
-                        .or_else(|| (!ret.is_unknown()).then(|| self.mk_ident(form.span, "RawPtr")));
+                        .or_else(|| {
+                            (!ret.is_unknown()).then(|| self.mk_ident(form.span, "RawPtr"))
+                        });
                         // Declared type parameters that no signature type
                         // mentions make the function effectively monomorphic.
-                        let uses = decls
-                            .iter()
-                            .any(|(_, ast, _)| type_mentions(ast, &tparams))
+                        let uses = decls.iter().any(|(_, ast, _)| type_mentions(ast, &tparams))
                             || ret_ast
                                 .as_ref()
                                 .map(|ast| type_mentions(ast, &tparams))
@@ -1680,8 +1699,7 @@ impl<'s> Lowerer<'s> {
                                 ret: ret.clone(),
                             };
                             self.funcs.insert(name, signature);
-                            self.pending_generic_bodies
-                                .insert(name, (params, ret, body));
+                            self.pending_generic_bodies.insert(name, (params, ret, body));
                         } else {
                             self.generic_fns.insert(
                                 name,
@@ -1725,9 +1743,11 @@ impl<'s> Lowerer<'s> {
             let default = param
                 .as_list()
                 .filter(|parts| {
-                    parts.first().and_then(|item| item.as_ident()).map(|symbol| {
-                        self.name(symbol).starts_with("#:")
-                    }) == Some(true)
+                    parts
+                        .first()
+                        .and_then(|item| item.as_ident())
+                        .map(|symbol| self.name(symbol).starts_with("#:"))
+                        == Some(true)
                 })
                 .and_then(|parts| parts.get(2).cloned());
             defaults.push(default);
@@ -1744,9 +1764,7 @@ impl<'s> Lowerer<'s> {
         for param in list {
             match &param.elem {
                 Elem::Ident(symbol) => params.push(*symbol),
-                Elem::List(parts) => {
-                    params.extend(parts.first().and_then(|part| part.as_ident()))
-                }
+                Elem::List(parts) => params.extend(parts.first().and_then(|part| part.as_ident())),
                 _ => {}
             }
         }
@@ -1876,7 +1894,11 @@ impl<'s> Lowerer<'s> {
             for (field_name, ast) in &fields {
                 let ty = self.ty_from_ast(ast);
                 typed.push((*field_name, ty.clone()));
-                defs.push(FieldDef { name: *field_name, kind: self.kind(&ty)?, attrs: Lens::new() });
+                defs.push(FieldDef {
+                    name: *field_name,
+                    kind: self.kind(&ty)?,
+                    attrs: Lens::new(),
+                });
             }
             self.kind_defs
                 .push(NamedKind { path: path.clone(), def: KindDef::Product { fields: defs } });
@@ -1918,10 +1940,8 @@ impl<'s> Lowerer<'s> {
                 });
                 infos.push(VariantInfo { name: *variant_name, fields: typed, payload });
             }
-            self.kind_defs.push(NamedKind {
-                path: path.clone(),
-                def: KindDef::Coproduct { variants: defs },
-            });
+            self.kind_defs
+                .push(NamedKind { path: path.clone(), def: KindDef::Coproduct { variants: defs } });
             TypeInfo { path, fields: None, variants: Some(infos) }
         };
 
@@ -1966,8 +1986,6 @@ impl<'s> Lowerer<'s> {
         }
         Ok(fields)
     }
-
-
 
     /// Skip declaration flags; returns the index of the definition target.
     fn define_parts<'a>(&self, form: &'a Ast) -> LowerResult<(usize, Ast, &'a [Ast])> {
@@ -2135,8 +2153,7 @@ impl<'s> Lowerer<'s> {
                     if let Some(name) =
                         self.parse_fn_header(&target, &trailing)?.map(|(name, _, _)| name)
                     {
-                        if let Some((params, ret, body)) =
-                            self.pending_generic_bodies.remove(&name)
+                        if let Some((params, ret, body)) = self.pending_generic_bodies.remove(&name)
                         {
                             self.lower_function(name, &params, &ret, &body)?;
                         }
@@ -2277,9 +2294,7 @@ impl<'s> Lowerer<'s> {
             let produces_value = |kind: &InstrKind| {
                 !matches!(
                     kind,
-                    InstrKind::Store { .. }
-                        | InstrKind::Dealloc { .. }
-                        | InstrKind::Cleanup { .. }
+                    InstrKind::Store { .. } | InstrKind::Dealloc { .. } | InstrKind::Cleanup { .. }
                 )
             };
             let check = |value: ValueId, what: &str| -> LowerResult<()> {
@@ -2287,8 +2302,14 @@ impl<'s> Lowerer<'s> {
                     if instr >= count {
                         if std::env::var("IRQ_DUMP_BLOCKS").is_ok() {
                             for (i, b) in self.blocks.iter().enumerate() {
-                                eprintln!("[b{i}] len={} sig={:?}", b.body.len(),
-                                    self.block_sigs.get(&i).map(|sig| sig.iter().map(|v| self.name_of_var(*v)).collect::<Vec<_>>()));
+                                eprintln!(
+                                    "[b{i}] len={} sig={:?}",
+                                    b.body.len(),
+                                    self.block_sigs.get(&i).map(|sig| sig
+                                        .iter()
+                                        .map(|v| self.name_of_var(*v))
+                                        .collect::<Vec<_>>())
+                                );
                                 for (ii, ins) in b.body.iter().enumerate() {
                                     eprintln!("    {ii}: {}", instruction_kind_name(&ins.kind));
                                 }
@@ -2298,7 +2319,10 @@ impl<'s> Lowerer<'s> {
                         return Err(LowerError::bare(format!(
                             "block {index} {what} references %{instr}.{result} but has only {count} instructions (term {:?}, sig {:?})",
                             terminator_name(&block.term),
-                            self.block_sigs.get(&index).map(|sig| sig.iter().map(|v| self.name_of_var(*v)).collect::<Vec<_>>())
+                            self.block_sigs.get(&index).map(|sig| sig
+                                .iter()
+                                .map(|v| self.name_of_var(*v))
+                                .collect::<Vec<_>>())
                         )));
                     }
                     if !produces_value(&block.body[instr].kind) {
@@ -2474,22 +2498,19 @@ impl<'s> Lowerer<'s> {
     }
 
     fn var_value(&self, var: VarId) -> LowerResult<ValueId> {
-        self.slots
-            .get(&var)
-            .copied()
-            .ok_or_else(|| {
-                LowerError::bare(format!(
-                    "internal: variable {} has no value in block {} (slots: {:?}, kind={:?})",
-                    self.name_of_var(var),
-                    self.current,
-                    {
-                        let mut keys: Vec<_> = self.slots.keys().copied().collect();
-                        keys.sort_unstable();
-                        keys
-                    },
-                    self.frame.get(var).map(|ty| ty.describe())
-                ))
-            })
+        self.slots.get(&var).copied().ok_or_else(|| {
+            LowerError::bare(format!(
+                "internal: variable {} has no value in block {} (slots: {:?}, kind={:?})",
+                self.name_of_var(var),
+                self.current,
+                {
+                    let mut keys: Vec<_> = self.slots.keys().copied().collect();
+                    keys.sort_unstable();
+                    keys
+                },
+                self.frame.get(var).map(|ty| ty.describe())
+            ))
+        })
     }
 
     /// Materialize `val` into a fresh temporary variable.
@@ -2677,11 +2698,7 @@ impl<'s> Lowerer<'s> {
         }
         Err(LowerError::at(
             at,
-            format!(
-                "type mismatch: expected {}, found {}",
-                expected.describe(),
-                val.ty.describe()
-            ),
+            format!("type mismatch: expected {}, found {}", expected.describe(), val.ty.describe()),
         ))
     }
 
@@ -2827,12 +2844,12 @@ impl<'s> Lowerer<'s> {
             }
             "if" => self.lower_if(ast, expected),
             "begin" => {
-                let start = if items.get(1).map(|item| self.is_kw(item, "#:return")).unwrap_or(false)
-                {
-                    3
-                } else {
-                    1
-                };
+                let start =
+                    if items.get(1).map(|item| self.is_kw(item, "#:return")).unwrap_or(false) {
+                        3
+                    } else {
+                        1
+                    };
                 let body = items.get(start..).unwrap_or(&[]);
                 self.lower_body(body, expected)
             }
@@ -2876,11 +2893,7 @@ impl<'s> Lowerer<'s> {
                 } else {
                     let kind = self.kind(&Ty::Int)?;
                     let code = self.emit(InstrKind::Const { value: ConstKind::Int(1), kind });
-                    self.emit_host_call(
-                        "irq_exit",
-                        vec![Val { id: code, ty: Ty::Int }],
-                        Ty::Unit,
-                    )?;
+                    self.emit_host_call("irq_exit", vec![Val { id: code, ty: Ty::Int }], Ty::Unit)?;
                 }
                 self.set_term(Terminator::Unreachable);
                 Ok(Flow::Jump)
@@ -2903,10 +2916,9 @@ impl<'s> Lowerer<'s> {
     fn require_value(&mut self, ast: &Ast, expected: Option<&Ty>) -> LowerResult<Val> {
         match self.lower_expr(ast, expected)? {
             Flow::Value(val) => Ok(val),
-            Flow::Jump => Err(LowerError::at(
-                ast,
-                "expression transfers control and has no value here",
-            )),
+            Flow::Jump => {
+                Err(LowerError::at(ast, "expression transfers control and has no value here"))
+            }
         }
     }
 
@@ -3073,7 +3085,13 @@ impl<'s> Lowerer<'s> {
             let loaded = self.emit(InstrKind::Load { ptr, kind });
             self.bind_name(symbol, ty, loaded);
         }
-        self.bind(loop_name, Binding::Loop { block: loop_block, boxes: boxes.iter().map(|(_, ty, var)| (*var, ty.clone())).collect() });
+        self.bind(
+            loop_name,
+            Binding::Loop {
+                block: loop_block,
+                boxes: boxes.iter().map(|(_, ty, var)| (*var, ty.clone())).collect(),
+            },
+        );
 
         let flow = self.lower_body(body, expected)?;
         let result_var = self.new_var(Ty::Unknown);
@@ -3179,10 +3197,7 @@ impl<'s> Lowerer<'s> {
             sig.extend(forward.iter().copied());
             self.set_sig(block, sig);
             self.fill_block_args(block)?;
-            self.bind(
-                decl.name,
-                Binding::Join { block, params: param_vars.len() },
-            );
+            self.bind(decl.name, Binding::Join { block, params: param_vars.len() });
             blocks.push((block, param_vars));
         }
 
@@ -3224,8 +3239,7 @@ impl<'s> Lowerer<'s> {
             // annotation, so a missing or extra part is an error rather than a
             // binding whose initializer is the tag itself.
             let annotated = parts.len() >= 2
-                && parts[1].as_ident().map(|symbol| self.name(symbol)).as_deref()
-                    == Some("#:of");
+                && parts[1].as_ident().map(|symbol| self.name(symbol)).as_deref() == Some("#:of");
             if annotated && parts.len() != 4 {
                 return Err(LowerError::at(
                     binding,
@@ -3264,10 +3278,7 @@ impl<'s> Lowerer<'s> {
                 }
                 let name = self.name(head);
                 if name == "lease" {
-                    return Err(LowerError::at(
-                        pattern,
-                        "lease bindings are not lowered yet",
-                    ));
+                    return Err(LowerError::at(pattern, "lease bindings are not lowered yet"));
                 }
                 let value = self.require_value(expr, expected.as_ref())?;
                 // Park the whole value, then project and bind each pattern name
@@ -3614,7 +3625,8 @@ impl<'s> Lowerer<'s> {
                 format!(". projection needs a product value, found {}", base.ty.describe()),
             ));
         };
-        let Some(fields) = self.types.values().find(|info| info.path == path).and_then(|info| info.fields.clone())
+        let Some(fields) =
+            self.types.values().find(|info| info.path == path).and_then(|info| info.fields.clone())
         else {
             return Err(LowerError::at(at, "projection on a non-product type"));
         };
@@ -3659,10 +3671,7 @@ impl<'s> Lowerer<'s> {
                     return Err(LowerError::at(pattern_arg, "unsupported pattern"));
                 };
                 let Some((field_name, ty)) = fields.get(offset) else {
-                    return Err(LowerError::at(
-                        pattern_arg,
-                        "product pattern has too many fields",
-                    ));
+                    return Err(LowerError::at(pattern_arg, "product pattern has too many fields"));
                 };
                 let kind = self.kind(ty)?;
                 let id = self.emit(InstrKind::Pure {
@@ -3769,9 +3778,7 @@ impl<'s> Lowerer<'s> {
                     tys: vec![kind],
                 });
                 if variant.fields.len() == 1 {
-                    if let Some(binding) =
-                        pattern_args.first().and_then(|item| item.as_ident())
-                    {
+                    if let Some(binding) = pattern_args.first().and_then(|item| item.as_ident()) {
                         let payload_ty = payload_ty.clone();
                         self.bind_name(binding, payload_ty, payload);
                     }
@@ -3929,12 +3936,8 @@ impl<'s> Lowerer<'s> {
                 let ret = self.loose_kind(&sig.ret)?;
                 let name = self.name(symbol);
                 let path = vec![self.symbols.mk(name)];
-                let id = self.emit(InstrKind::Call {
-                    func: Callee::Far(path),
-                    tail: false,
-                    args,
-                    ret,
-                });
+                let id =
+                    self.emit(InstrKind::Call { func: Callee::Far(path), tail: false, args, ret });
                 if sig.ret == Ty::Unit {
                     return Ok(Flow::Value(self.unit_value()));
                 }
@@ -3957,7 +3960,11 @@ impl<'s> Lowerer<'s> {
                     if arg_asts.len() != boxes.len() {
                         return Err(LowerError::at(
                             ast,
-                            format!("loop expects {} arguments, got {}", boxes.len(), arg_asts.len()),
+                            format!(
+                                "loop expects {} arguments, got {}",
+                                boxes.len(),
+                                arg_asts.len()
+                            ),
                         ));
                     }
                     for (arg, (var, ty)) in arg_asts.iter().zip(&boxes) {
@@ -4095,10 +4102,8 @@ impl<'s> Lowerer<'s> {
             let value = self.require_value(arg, Some(&Ty::Bool))?;
             self.expect(arg, &value, &Ty::Bool)?;
             let bool_kind = self.kind(&Ty::Bool)?;
-            let truth = self.emit(InstrKind::Const {
-                value: ConstKind::Bool(true),
-                kind: bool_kind,
-            });
+            let truth =
+                self.emit(InstrKind::Const { value: ConstKind::Bool(true), kind: bool_kind });
             let id = self.emit(InstrKind::Pure {
                 op: PureKind::BXor,
                 args: vec![value.id, truth],
@@ -4217,7 +4222,8 @@ impl<'s> Lowerer<'s> {
                 values.push(self.reload(var)?.id);
             }
             let kind = self.kind(&ty)?;
-            let id = self.emit(InstrKind::Pure { op: PureKind::Prod, args: values, tys: vec![kind] });
+            let id =
+                self.emit(InstrKind::Pure { op: PureKind::Prod, args: values, tys: vec![kind] });
             return Ok(Flow::Value(Val { id, ty }));
         }
 
@@ -4315,8 +4321,8 @@ impl<'s> Lowerer<'s> {
                     let Some(test) = parts.first() else {
                         return Err(LowerError::at(clause, "malformed cond clause"));
                     };
-                    let is_else = test.as_ident().map(|symbol| self.name(symbol)).as_deref()
-                        == Some("else");
+                    let is_else =
+                        test.as_ident().map(|symbol| self.name(symbol)).as_deref() == Some("else");
                     let body = self.mk_body(span, &parts[1..]);
                     result = Some(match result {
                         None => {
@@ -4412,9 +4418,26 @@ impl<'s> Lowerer<'s> {
         while index < items.len() {
             match items[index].as_ident().map(|symbol| self.name(symbol)) {
                 Some(flag) if flag.starts_with("#:") && flag != "#:effect" => {
-                    // `#:manual-proof` is a bare flag even when the declaration it
-                    // precedes is a `(Sig T...)` list (e.g. `define-alg`).
-                    if flag == "#:manual-proof" {
+                    // A *valueless* flag never takes the following item as its
+                    // value, even when that item is a list: `(define-alg #:pub
+                    // (Map K V) ...)` used to skip `#:pub` *and* the `(Map ...)`
+                    // head, so the algebra was parsed with the signature head
+                    // `define` and every clause body was lowered against the
+                    // wrong parameter types.
+                    if matches!(
+                        flag.as_str(),
+                        "#:pub"
+                            | "#:manual-proof"
+                            | "#:erasable"
+                            | "#:opaque"
+                            | "#:shadowable"
+                            | "#:shadow"
+                            | "#:partial"
+                            | "#:ambient"
+                            | "#:closed"
+                            | "#:no-drop"
+                            | "#:escape"
+                    ) {
                         index += 1;
                         continue;
                     }
@@ -4541,7 +4564,12 @@ impl<'s> Lowerer<'s> {
                     } else {
                         info.primal_index.insert(state, state_index);
                     }
-                    info.states.push(StateInfo { name: state, dual: is_dual, no_drop, actions: Vec::new() });
+                    info.states.push(StateInfo {
+                        name: state,
+                        dual: is_dual,
+                        no_drop,
+                        actions: Vec::new(),
+                    });
                     pending.push((state_index, actions));
                 }
                 _ => {
@@ -4549,11 +4577,7 @@ impl<'s> Lowerer<'s> {
                     // `[#:manual-proof (m [p T]) Ret]`.
                     let mut cursor = 0;
                     while cursor < parts.len() {
-                        match parts[cursor]
-                            .as_ident()
-                            .map(|symbol| self.name(symbol))
-                            .as_deref()
-                        {
+                        match parts[cursor].as_ident().map(|symbol| self.name(symbol)).as_deref() {
                             Some(flag) if flag.starts_with("#:") => cursor += 1,
                             _ => break,
                         }
@@ -4697,6 +4721,21 @@ impl<'s> Lowerer<'s> {
             _ => return Err(LowerError::at(head, "malformed signature head")),
         };
         index += 1;
+        // The instance key: the first type argument of `(Sig Ty*)`, so that two
+        // algebras of one signature never lower their passive methods under the
+        // same `Sig:method` symbol (Stage 0 has no method dispatch, but it does
+        // compile every clause body, and an overwritten signature used to draw
+        // one algebra's body with the other's parameter types).
+        let inst = match head.as_list().and_then(|parts| parts.get(1)) {
+            Some(arg) => match &arg.elem {
+                Elem::Ident(symbol) => *symbol,
+                Elem::List(inner) => {
+                    inner.first().and_then(|item| item.as_ident()).unwrap_or(sig)
+                }
+                _ => sig,
+            },
+            None => sig,
+        };
         while index < items.len() {
             let Some(flag) = items[index].as_ident().map(|symbol| self.name(symbol)) else {
                 break;
@@ -4851,7 +4890,7 @@ impl<'s> Lowerer<'s> {
             }
         }
 
-        Ok(AlgInfo { sig, effects, methods, nodes })
+        Ok(AlgInfo { sig, inst, effects, methods, nodes })
     }
 
     fn alg_name(&self, form: &Ast) -> Option<Symbol> {
@@ -4883,16 +4922,23 @@ impl<'s> Lowerer<'s> {
         Ok(())
     }
 
-    /// Lower an algebra's passive methods as module functions named `Sig:method`.
+    /// Lower an algebra's passive methods as module functions named
+    /// `Instance:method` (`HashMap:lookup`).  The signature's declared types are
+    /// still consulted for the result type, so the values keep Stage 0's
+    /// coercion behaviour.
     fn lower_define_alg(&mut self, form: &Ast) -> LowerResult<()> {
         let info = self.parse_alg(form, 1)?;
         for (method, params, body) in info.methods.clone() {
             if body.is_empty() {
                 continue;
             }
-            let symbol = self.method_symbol(info.sig, method);
-            let ret = self.funcs.get(&symbol).map(|sig| sig.ret.clone()).unwrap_or(Ty::Unknown);
-            self.lower_function(symbol, &params, &ret, &body)?;
+            // The result type comes from the clause body, not from the
+            // signature: the signature writes it over the signature's *own*
+            // `#:forall` witnesses (`(Option V)`), which Stage 0 does not
+            // instantiate here, and the clause's declared result is already part
+            // of `body`'s typing.
+            let symbol = self.method_symbol(info.inst, method);
+            self.lower_function(symbol, &params, &Ty::Unknown, &body)?;
         }
         let key = self.alg_name(form).unwrap_or(info.sig);
         self.algebras.insert(key, info);
@@ -4921,12 +4967,7 @@ impl<'s> Lowerer<'s> {
     }
 
     /// Call a host runtime function by its C symbol.
-    fn emit_host_call(
-        &mut self,
-        symbol_name: &str,
-        args: Vec<Val>,
-        ret: Ty,
-    ) -> LowerResult<Val> {
+    fn emit_host_call(&mut self, symbol_name: &str, args: Vec<Val>, ret: Ty) -> LowerResult<Val> {
         let symbol = self.symbol_for(symbol_name);
         let ret_kind = self.loose_kind(&ret)?;
         let args = args
@@ -5078,11 +5119,7 @@ impl<'s> Lowerer<'s> {
                         format!(
                             "cannot instantiate {}<{}>: annotate the constructor's type",
                             self.name(base),
-                            inferred
-                                .iter()
-                                .map(|ty| ty.describe())
-                                .collect::<Vec<_>>()
-                                .join(", ")
+                            inferred.iter().map(|ty| ty.describe()).collect::<Vec<_>>().join(", ")
                         ),
                     ));
                 }
@@ -5123,6 +5160,17 @@ impl<'s> Lowerer<'s> {
                 self.infer_type_params(type_ast, &ty, &mut bindings);
             }
         }
+        // The expected type of the *whole* call can pin phantom type
+        // parameters that no argument mentions -- `(hm-new)` for a
+        // `(HashMap String Int)` has to instantiate both `K` and `V` from the
+        // let annotation, not leave them `?` (which then fails to fit the
+        // annotation).  Infer from the declared return type before building
+        // the instance.
+        if let Some(expected) = expected {
+            if let Some(ret_ast) = &template.ret {
+                self.infer_type_params(ret_ast, expected, &mut bindings);
+            }
+        }
         let mut values = Vec::with_capacity(args.len());
         for (offset, arg) in args.iter().enumerate() {
             let expected = template.params.get(offset).and_then(|(_, type_ast, _)| {
@@ -5157,11 +5205,8 @@ impl<'s> Lowerer<'s> {
                     .iter()
                     .map(|(name, type_ast, _)| (*name, self.ty_from_ast(type_ast)))
                     .collect();
-                let ret = template
-                    .ret
-                    .as_ref()
-                    .map(|ast| self.ty_from_ast(ast))
-                    .unwrap_or(Ty::Unknown);
+                let ret =
+                    template.ret.as_ref().map(|ast| self.ty_from_ast(ast)).unwrap_or(Ty::Unknown);
                 self.subst = saved;
                 self.funcs.insert(
                     name,
@@ -5170,7 +5215,17 @@ impl<'s> Lowerer<'s> {
                         ret: ret.clone(),
                     },
                 );
-                self.lower_function(name, &params, &ret, &template.body)?;
+                const MAX_GENERIC_DEPTH: usize = 24;
+                if self.generic_depth >= MAX_GENERIC_DEPTH {
+                    return Err(LowerError::at(
+                        ast,
+                        "monomorphization limit reached (polymorphic recursion?)",
+                    ));
+                }
+                self.generic_depth += 1;
+                let lowered = self.lower_function(name, &params, &ret, &template.body);
+                self.generic_depth -= 1;
+                lowered?;
                 self.generic_fn_instances.insert((symbol, inferred.clone()), name);
                 name
             }
@@ -5312,12 +5367,8 @@ impl<'s> Lowerer<'s> {
         Ok(Val { id, ty: ty.clone() })
     }
 
-
     fn state_symbol(&mut self, sig: Symbol, state: usize) -> Symbol {
-        self.sigs
-            .get(&sig)
-            .and_then(|info| info.state(state).map(|info| info.name))
-            .unwrap_or(sig)
+        self.sigs.get(&sig).and_then(|info| info.state(state).map(|info| info.name)).unwrap_or(sig)
     }
 
     /// Build a `{ state, payload }` cell for protocol resumption.
@@ -5326,8 +5377,11 @@ impl<'s> Lowerer<'s> {
         let id = self.emit(InstrKind::Const { value: ConstKind::Int(state), kind: state_kind });
         let payload = self.box_value(payload)?;
         let cell = self.cell_kind()?;
-        let value =
-            self.emit(InstrKind::Pure { op: PureKind::Prod, args: vec![id, payload.id], tys: vec![cell] });
+        let value = self.emit(InstrKind::Pure {
+            op: PureKind::Prod,
+            args: vec![id, payload.id],
+            tys: vec![cell],
+        });
         Ok(Val { id: value, ty: Ty::Nominal(self.cell_path()) })
     }
 
@@ -5460,10 +5514,7 @@ impl<'s> Lowerer<'s> {
                     lambda_params.push((cont, Ty::Opaque));
                     let saved = self.dual.clone();
                     let implicit = Target::Ret(action.ret.clone());
-                    self.dual = Some(DualCtx {
-                        state: state_index,
-                        target: implicit.clone(),
-                    });
+                    self.dual = Some(DualCtx { state: state_index, target: implicit.clone() });
                     let closure = self.lower_handler_closure(
                         &lambda_params,
                         &clause.body,
@@ -5504,10 +5555,8 @@ impl<'s> Lowerer<'s> {
 
         let ret_kind = self.loose_kind(&ret_ty)?;
         let body_args = self.branch_args(body_block)?;
-        let escape_args: Vec<ValueId> = forward
-            .iter()
-            .map(|var| self.var_value(*var))
-            .collect::<LowerResult<_>>()?;
+        let escape_args: Vec<ValueId> =
+            forward.iter().map(|var| self.var_value(*var)).collect::<LowerResult<_>>()?;
         self.set_term(Terminator::Install {
             handlers,
             body: TargetDest { block: body_block, args: body_args },
@@ -5552,10 +5601,7 @@ impl<'s> Lowerer<'s> {
         if items.get(index).map(|item| self.is_kw(item, "#:start")).unwrap_or(false) {
             // `(call/alg #:start (q0 ...) nodes...)`: the signature is the one
             // being lowered lexically, so only the primal-node form applies.
-            return Err(LowerError::at(
-                ast,
-                "call/alg #:start needs an explicit signature head",
-            ));
+            return Err(LowerError::at(ast, "call/alg #:start needs an explicit signature head"));
         }
         if let Some(head) = items.get(index).and_then(|item| item.as_ident()) {
             if self.sigs.contains_key(&head)
@@ -5582,12 +5628,7 @@ impl<'s> Lowerer<'s> {
         if params.len() != args.len() {
             return Err(LowerError::at(
                 ast,
-                format!(
-                    "{} expects {} arguments, got {}",
-                    self.name(op),
-                    params.len(),
-                    args.len()
-                ),
+                format!("{} expects {} arguments, got {}", self.name(op), params.len(), args.len()),
             ));
         }
         let mut call_args = Vec::with_capacity(args.len());
@@ -5607,10 +5648,8 @@ impl<'s> Lowerer<'s> {
             std::iter::once(value_var).chain(forward.iter().copied()).collect();
         self.set_sig(resume_block, sig_vars);
         self.fill_block_args(resume_block)?;
-        let resume_args: Vec<ValueId> = forward
-            .iter()
-            .map(|var| self.var_value(*var))
-            .collect::<LowerResult<_>>()?;
+        let resume_args: Vec<ValueId> =
+            forward.iter().map(|var| self.var_value(*var)).collect::<LowerResult<_>>()?;
 
         let ret_kind = self.loose_kind(ret)?;
         let int_kind = self.kind(&Ty::Int)?;
@@ -5652,41 +5691,38 @@ impl<'s> Lowerer<'s> {
 
         // A 2-state `#:effect` item, or a protocol action of the primal node we
         // are currently lowering.
-        let (sig, params, ret_ty, protocol, dual_state) =
-            match self.effect_ops.get(&op).copied() {
-                Some(sig) => {
-                    let decl = self
-                        .sigs
-                        .get(&sig)
-                        .and_then(|info| {
-                            info.effects.iter().find(|(name, _, _)| *name == op).cloned()
-                        })
-                        .ok_or_else(|| LowerError::at(ast, "unknown effect declaration"))?;
-                    (sig, decl.1, decl.2, false, 0)
-                }
-                None => {
-                    let Some(dispatch) = self.dispatch.clone() else {
-                        return Err(LowerError::at(ast, format!("unknown effect {}", self.name(op))));
-                    };
-                    let action = self
-                        .sigs
-                        .get(&dispatch.sig)
-                        .and_then(|info| info.primal_action(dispatch.node, op).cloned())
-                        .ok_or_else(|| {
-                            LowerError::at(ast, format!("unknown action {}", self.name(op)))
-                        })?;
-                    let dual_state = match action.target {
-                        Target::State(state) => state,
-                        _ => {
-                            return Err(LowerError::at(
-                                ast,
-                                "a protocol action must target a dual state",
-                            ));
-                        }
-                    };
-                    (dispatch.sig, action.params, action.ret, true, dual_state)
-                }
-            };
+        let (sig, params, ret_ty, protocol, dual_state) = match self.effect_ops.get(&op).copied() {
+            Some(sig) => {
+                let decl = self
+                    .sigs
+                    .get(&sig)
+                    .and_then(|info| info.effects.iter().find(|(name, _, _)| *name == op).cloned())
+                    .ok_or_else(|| LowerError::at(ast, "unknown effect declaration"))?;
+                (sig, decl.1, decl.2, false, 0)
+            }
+            None => {
+                let Some(dispatch) = self.dispatch.clone() else {
+                    return Err(LowerError::at(ast, format!("unknown effect {}", self.name(op))));
+                };
+                let action = self
+                    .sigs
+                    .get(&dispatch.sig)
+                    .and_then(|info| info.primal_action(dispatch.node, op).cloned())
+                    .ok_or_else(|| {
+                        LowerError::at(ast, format!("unknown action {}", self.name(op)))
+                    })?;
+                let dual_state = match action.target {
+                    Target::State(state) => state,
+                    _ => {
+                        return Err(LowerError::at(
+                            ast,
+                            "a protocol action must target a dual state",
+                        ));
+                    }
+                };
+                (dispatch.sig, action.params, action.ret, true, dual_state)
+            }
+        };
 
         let ret_ty = if ret_ty.is_unknown() { Ty::Unit } else { ret_ty };
         if params.len() != call.len() - 1 {
@@ -5709,28 +5745,21 @@ impl<'s> Lowerer<'s> {
         // The resumed value of a protocol action is the `{state, payload}` cell;
         // the in-place path then receives the unboxed payload separately.
         let cell_ty = Ty::Nominal(self.cell_path());
-        let value_var =
-            self.new_var(if protocol { cell_ty.clone() } else { ret_ty.clone() });
+        let value_var = self.new_var(if protocol { cell_ty.clone() } else { ret_ty.clone() });
         let resume_block = self.new_block();
         let sig_vars: Vec<VarId> =
             std::iter::once(value_var).chain(forward.iter().copied()).collect();
         self.set_sig(resume_block, sig_vars);
         self.fill_block_args(resume_block)?;
-        let resume_args: Vec<ValueId> = forward
-            .iter()
-            .map(|var| self.var_value(*var))
-            .collect::<LowerResult<_>>()?;
+        let resume_args: Vec<ValueId> =
+            forward.iter().map(|var| self.var_value(*var)).collect::<LowerResult<_>>()?;
 
         let effect = if protocol {
             vec![sig, self.state_symbol(sig, dual_state), op]
         } else {
             vec![sig, op]
         };
-        let perform_ret = if protocol {
-            self.cell_kind()?
-        } else {
-            self.kind(&ret_ty)?
-        };
+        let perform_ret = if protocol { self.cell_kind()? } else { self.kind(&ret_ty)? };
         let int_kind = self.kind(&Ty::Int)?;
         let dummy_op = self.emit(InstrKind::Const { value: ConstKind::Int(0), kind: int_kind });
         self.set_term(Terminator::Perform {
@@ -5774,8 +5803,8 @@ impl<'s> Lowerer<'s> {
             let payload = self.cell_payload(cell.clone())?;
             let bool_kind = self.kind(&Ty::Bool)?;
             let int_kind = self.kind(&Ty::Int)?;
-            let sentinel =
-                self.emit(InstrKind::Const { value: ConstKind::Int(PROTOCOL_SAME), kind: int_kind });
+            let sentinel = self
+                .emit(InstrKind::Const { value: ConstKind::Int(PROTOCOL_SAME), kind: int_kind });
             let is_same = self.emit(InstrKind::Pure {
                 op: PureKind::Eq,
                 args: vec![state.id, sentinel],
@@ -5793,10 +5822,8 @@ impl<'s> Lowerer<'s> {
             self.set_sig(away, away_sig);
             self.fill_block_args(in_place)?;
             self.fill_block_args(away)?;
-            let forward_vals: Vec<ValueId> = forward
-                .iter()
-                .map(|var| self.var_value(*var))
-                .collect::<LowerResult<_>>()?;
+            let forward_vals: Vec<ValueId> =
+                forward.iter().map(|var| self.var_value(*var)).collect::<LowerResult<_>>()?;
             self.set_term(Terminator::Br {
                 kind: BrKind::Boolean { cond: is_same },
                 targets: vec![
@@ -5947,7 +5974,11 @@ impl<'s> Lowerer<'s> {
         if start_params.len() != start.len() - 1 {
             return Err(LowerError::at(
                 ast,
-                format!("#:start expects {} arguments, got {}", start_params.len(), start.len() - 1),
+                format!(
+                    "#:start expects {} arguments, got {}",
+                    start_params.len(),
+                    start.len() - 1
+                ),
             ));
         }
         let mut initial = Vec::with_capacity(start_params.len());
@@ -6006,13 +6037,14 @@ impl<'s> Lowerer<'s> {
             self.fill_block_args(block)?;
             node_blocks.push(block);
             let kind = self.kind(&Ty::Int)?;
-            cases.push(self.emit(InstrKind::Const {
-                value: ConstKind::Int(node.index as i64),
-                kind,
-            }));
+            cases.push(
+                self.emit(InstrKind::Const { value: ConstKind::Int(node.index as i64), kind }),
+            );
         }
         let int_kind = self.kind(&Ty::Int)?;
-        cases.push(self.emit(InstrKind::Const { value: ConstKind::Int(PROTOCOL_FIN), kind: int_kind }));
+        cases.push(
+            self.emit(InstrKind::Const { value: ConstKind::Int(PROTOCOL_FIN), kind: int_kind }),
+        );
         let mut targets = Vec::with_capacity(cases.len() + 1);
         for block in &node_blocks {
             let args = self.branch_args(*block)?;
@@ -6056,7 +6088,8 @@ impl<'s> Lowerer<'s> {
                 // The annotation wins; a `Unit` node body next to a non-unit
                 // annotation is a tail transfer, not the protocol's result.
                 let annotated = expected.cloned().unwrap_or(Ty::Unknown);
-                let use_value = !(val.ty == Ty::Unit && !annotated.is_unknown() && annotated != Ty::Unit);
+                let use_value =
+                    !(val.ty == Ty::Unit && !annotated.is_unknown() && annotated != Ty::Unit);
                 if !self.terminated && use_value {
                     if result_ty.is_unknown() {
                         let ty = if !annotated.is_unknown() {
@@ -6184,8 +6217,8 @@ impl<'s> Lowerer<'s> {
             let mut fields = Vec::with_capacity(tys.len());
             for (offset, ty) in tys.iter().enumerate() {
                 let name = self.synthetic_field(offset);
-                let kind = self.kind(ty)
-                    .unwrap_or_else(|_| self.kinds.mk(DataKind::Ref(RefKind::Opaque)));
+                let kind =
+                    self.kind(ty).unwrap_or_else(|_| self.kinds.mk(DataKind::Ref(RefKind::Opaque)));
                 fields.push(FieldDef { name, kind, attrs: Lens::new() });
             }
             self.kind_defs.push(NamedKind { path: path.clone(), def: KindDef::Product { fields } });
@@ -6202,13 +6235,12 @@ impl<'s> Lowerer<'s> {
         let k_symbol = items[1].as_ident();
         let selector = items[2].as_ident().map(|symbol| self.name(symbol));
         let mut value_index = 2;
-        let selector_is_tag = matches!(
-            selector.as_deref(),
-            Some("#:resume") | Some("#:drop") | Some("#:fin")
-        ) || selector
-            .as_deref()
-            .map(|name| self.primal_state_index(name).is_some())
-            .unwrap_or(false);
+        let selector_is_tag =
+            matches!(selector.as_deref(), Some("#:resume") | Some("#:drop") | Some("#:fin"))
+                || selector
+                    .as_deref()
+                    .map(|name| self.primal_state_index(name).is_some())
+                    .unwrap_or(false);
         if selector_is_tag {
             value_index = 3;
         }
@@ -6306,7 +6338,10 @@ impl<'s> Lowerer<'s> {
         };
         let Some(info) = self.sigs.get(&sig) else { return false };
         let name = self.name(symbol);
-        info.primal_index.keys().chain(info.dual_index.keys()).any(|state| self.name(*state) == name)
+        info.primal_index
+            .keys()
+            .chain(info.dual_index.keys())
+            .any(|state| self.name(*state) == name)
     }
 
     /// The index of a primal state of the signature currently being lowered.
@@ -6442,8 +6477,6 @@ impl<'s> Lowerer<'s> {
         Ok(())
     }
 
-
-
     /// A real `Unit` value (the IR has no void value to hand around).
     fn unit_value(&mut self) -> Val {
         let id = self.emit_unit();
@@ -6467,7 +6500,9 @@ impl<'s> Lowerer<'s> {
         match &ast.elem {
             Elem::Lit(_) | Elem::Comment(..) => {}
             Elem::Ident(symbol) => {
-                if !bound.contains(symbol) && !out.contains(symbol) && self.lookup(*symbol).is_some()
+                if !bound.contains(symbol)
+                    && !out.contains(symbol)
+                    && self.lookup(*symbol).is_some()
                 {
                     out.push(*symbol);
                 }
@@ -6482,7 +6517,8 @@ impl<'s> Lowerer<'s> {
             Some("define") => {
                 let Some(target) = items.get(1) else { return };
                 if let Some((name, params)) = self.header_of(target) {
-                    let mut names: Vec<Symbol> = params.iter().filter_map(|param| self.param_name(param)).collect();
+                    let mut names: Vec<Symbol> =
+                        params.iter().filter_map(|param| self.param_name(param)).collect();
                     names.push(name);
                     let start = bound.len();
                     bound.extend(names);
@@ -6525,7 +6561,8 @@ impl<'s> Lowerer<'s> {
                     index += 1;
                 }
                 let params = items.get(index).and_then(|item| item.as_list()).unwrap_or(&[]);
-                let mut names: Vec<Symbol> = params.iter().filter_map(|param| self.param_name(param)).collect();
+                let mut names: Vec<Symbol> =
+                    params.iter().filter_map(|param| self.param_name(param)).collect();
                 let start = bound.len();
                 bound.append(&mut names);
                 for item in items.iter().skip(index + 1) {
@@ -6577,10 +6614,7 @@ impl<'s> Lowerer<'s> {
                             names.push(name);
                         }
                         names.extend(
-                            header
-                                .iter()
-                                .skip(1)
-                                .filter_map(|param| self.param_name(param)),
+                            header.iter().skip(1).filter_map(|param| self.param_name(param)),
                         );
                     }
                 }
@@ -6639,7 +6673,6 @@ impl<'s> Lowerer<'s> {
     }
 }
 
-
 /// Shift every block reference of an outlined block graph by `base`.
 fn instruction_kind_name(kind: &InstrKind) -> String {
     match kind {
@@ -6662,7 +6695,10 @@ fn terminator_name(term: &Terminator) -> String {
         Terminator::Ret { value } => format!("ret {value:?}"),
         Terminator::Unreachable => "unreachable".to_string(),
         Terminator::Br { targets, .. } => {
-            format!("br {:?}", targets.iter().map(|t| (t.block, t.args.clone())).collect::<Vec<_>>())
+            format!(
+                "br {:?}",
+                targets.iter().map(|t| (t.block, t.args.clone())).collect::<Vec<_>>()
+            )
         }
         Terminator::Perform { resume_dest, .. } => format!("perform -> {}", resume_dest.block),
         Terminator::Install { body, escape, .. } => {
@@ -6676,9 +6712,7 @@ fn terminator_name(term: &Terminator) -> String {
 fn type_mentions(ast: &Ast, tparams: &[Symbol]) -> bool {
     match &ast.elem {
         Elem::Ident(symbol) => tparams.contains(symbol),
-        Elem::List(items) => {
-            items.iter().any(|item| type_mentions(item, tparams))
-        }
+        Elem::List(items) => items.iter().any(|item| type_mentions(item, tparams)),
         _ => false,
     }
 }
@@ -6702,7 +6736,9 @@ fn strip_comments(ast: &Ast) -> Ast {
             span: ast.span,
             quoted: ast.quoted,
             elem: Elem::List(
-                items.iter().filter(|item| !matches!(item.elem, Elem::Comment(..)))
+                items
+                    .iter()
+                    .filter(|item| !matches!(item.elem, Elem::Comment(..)))
                     .map(strip_comments)
                     .collect(),
             ),

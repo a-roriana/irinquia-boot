@@ -82,7 +82,8 @@
     [em-cfn (Vec Int)]      ; CG callee id -> LLVM function value
     [em-cfty2 (Vec Int)]    ; CG callee id -> LLVM function type
     [em-bstart (Vec Int)]   ; function -> first CG block (n+1 entries)
-    [em-istart (Vec Int)])) ; function -> first CG instruction (n+1 entries)
+    [em-istart (Vec Int)]   ; function -> first CG instruction (n+1 entries)
+    [em-last (Vec Int)]))   ; CG block -> last CG instruction, -1 if none
 
 (define [(em-new [cg Cg] [ctx Int] [m Int] [b Int]) Em]
   (let ((vals #:of (Vec Int) (vec-new))
@@ -96,7 +97,8 @@
       ;; fnh, fnty, blk, val, cname, cfty, cfn, cfty2, bstart, istart
       (Em cg ctx m b cur
           (vec-new) (vec-new) (vec-new) vals (vec-new)
-          (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)))))
+          (vec-new) (vec-new) (vec-new) (vec-new) (vec-new)
+          (vec-new)))))
 
 (define [(em-llvm-repr [em Em] [r Int]) Int]
   (manual-proof (let ((ctx #:of Int (. em em-ctx)))
@@ -301,23 +303,29 @@
   (let ((len #:of Int (str-len text)))
     (if (< len 2)
       ""
-      (let ((stop #:of Int (- len 1)))
-        (let loop ((i #:of Int 1) (acc #:of String ""))
-          (if (>= i stop)
-            acc
-            (let ((ch #:of Int (str-at text i)))
-              (if (and (= ch 92) (< (+ i 1) stop))
-                (let ((n #:of Int (str-at text (+ i 1))))
-                  (cond
-                    ((= n 110) (loop (+ i 2) (str-concat acc "\n")))
-                    ((= n 116) (loop (+ i 2) (str-concat acc "\t")))
-                    ((= n 114) (loop (+ i 2) (str-concat acc "\r")))
-                    ((= n 34) (loop (+ i 2) (str-concat acc "\"")))
-                    ((= n 92) (loop (+ i 2) (str-concat acc "\\")))
-                    (else (loop (+ i 2) (str-concat acc (str-sub text (+ i 1) 1))))))
-                (loop (+ i 1) (str-concat acc (str-sub text i 1)))))))))))
-
-(define [(em-value [em Em] [i Int]) Int] (vec-at (. em em-val) i))
+      (let ((stop #:of Int (- len 1))
+            (out #:of (Vec String) (vec-new)))
+        (begin
+          (let loop ((i #:of Int 1))
+            (if (>= i stop)
+              0
+              (let ((ch #:of Int (str-at text i)))
+                (if (and (= ch 92) (< (+ i 1) stop))
+                  (let ((n #:of Int (str-at text (+ i 1))))
+                    (cond
+                      ((= n 110) (begin (vec-push! out "\n") (loop (+ i 2))))
+                      ((= n 116) (begin (vec-push! out "\t") (loop (+ i 2))))
+                      ((= n 114) (begin (vec-push! out "\r") (loop (+ i 2))))
+                      ((= n 34) (begin (vec-push! out "\"") (loop (+ i 2))))
+                      ((= n 92) (begin (vec-push! out "\\") (loop (+ i 2))))
+                      (else
+                        (begin
+                          (vec-push! out (str-sub text (+ i 1) 1))
+                          (loop (+ i 2))))))
+                  (begin
+                    (vec-push! out (str-sub text i 1))
+                    (loop (+ i 1)))))))
+          (join-pieces out))))))(define [(em-value [em Em] [i Int]) Int] (vec-at (. em em-val) i))
 
 (define [(em-ins [em Em] [i Int]) Int]
   (manual-proof (let ((cg #:of Cg (. em em-cg)))
@@ -419,13 +427,23 @@
           0
           (loop (+ i 1)))))))
 
-;;; The last instruction emitted into `blk` (`ie` counts down to `is`), or -1
-;;; when the block has none.
-(define [(em-last-ins [cg Cg] [blk Int] [is Int] [ie Int]) Int]
-  (let loop ((i #:of Int (- ie 1)))
-    (if (< i is)
-      -1
-      (if (= (cg-ins-blk cg i) blk) i (loop (- i 1))))))
+;;; Record that `i` is the latest instruction of `blk`.
+(define [(em-last-set [em Em] [blk Int] [i Int]) Int]
+  (let ((v #:of (Vec Int) (. em em-last)))
+    (begin
+      (if (> (vec-len v) blk)
+        0
+        (begin (vec-push! v -1) (em-last-set em blk i)))
+      (vec-set! v blk i)
+      0)))
+
+;;; The last instruction emitted into `blk`, or -1 when the block has none.
+;;; The cache is filled once per function instead of rescanning the whole
+;;; function for every block.
+(define [(em-last-ins [em Em] [blk Int]) Int]
+  (if (< blk (vec-len (. em em-last)))
+    (vec-at (. em em-last) blk)
+    -1))
 
 ;;; Mark the call this block's terminator returns (or the last call before a
 ;;; `ret void`) as a tail call, so the callee reuses this frame instead of
@@ -463,6 +481,13 @@
                   (irq_llvm_append_block (. em0 em-ctx) (vec-at (. em0 em-fnh) f)
                     (cg-blk-label cg i)))
                 (loop (+ i 1)))))
+          ;; cache the last instruction of each block
+          (let loopc ((i #:of Int is))
+            (if (>= i ie)
+              0
+              (begin
+                (em-last-set em0 (cg-ins-blk cg i) i)
+                (loopc (+ i 1)))))
           ;; emit the instructions
           (let loop2 ((i #:of Int is))
             (if (>= i ie)
@@ -475,7 +500,7 @@
             (let loop3 ((i #:of Int bs))
               (if (>= i be)
                 0
-                (begin (em-term em0 i safe is ie) (loop3 (+ i 1))))))
+                (begin (em-term em0 i safe) (loop3 (+ i 1))))))
           0))))))
 
 (define [(em-position [em Em] [blk Int]) Em]
@@ -551,7 +576,7 @@
 ;;; `safe` says whether this function's frame may be dismantled by a tail
 ;;; call; `is`/`ie` delimit its instructions so a `ret void` can find the call
 ;;; it directly follows.
-(define [(em-term [em Em] [blk Int] [safe Int] [is Int] [ie Int]) Int]
+(define [(em-term [em Em] [blk Int] [safe Int]) Int]
   (manual-proof (let ((cg #:of Cg (. em em-cg)))
     (let ((b #:of Int (. em em-b))
         (kind #:of Int (cg-term-kind cg blk)))
@@ -575,7 +600,7 @@
         ((= kind 4)
           (begin
             (irq_llvm_ret_void b)
-            (em-tail-mark em (em-last-ins cg blk is ie) safe)
+            (em-tail-mark em (em-last-ins em blk) safe)
             0))
         ((= kind 5) (begin (irq_llvm_unreachable b) 0))
         (else 0))

@@ -7,6 +7,7 @@
 (import core)
 (import consts)
 (import prim)
+(import std:hashmap)
 
 ;;; ---------------------------------------------------------------------------
 ;;; SH-7: leaf units, imports and visibility
@@ -464,6 +465,7 @@
                     (vec-push! (. g ad-pubs) (decl-pub? p form))
                     (vec-push! (. g ad-opaques)
                       (if (= (flag-present p after name-n "#:opaque") 1) 1 0))
+                    (hm-add! (. g ad-find) (node-text (. p arena) name-n) ad)
                     (let loop ((ctor #:of Int (abi-skip p (next-of p name-n))) (ord #:of Int 0))
                       (if (>= ctor 0)
                         (begin
@@ -592,6 +594,7 @@
               (vec-push! (. g sg-lang) (sig-lang-drop p first name-n))
               (vec-push! (. g sg-tpnames)
                 (scan-forall p first name-n))
+              (hm-add! (. g sg-find) (node-text (. p arena) name-n) sg)
               (sig-cur-set p sg)
               (sig-env-bind p sg (scan-forall p first name-n))
               (sig-walk-states p sg (next-of p name-n) 0)
@@ -839,23 +842,70 @@
         (ty-fn p tys (sig-ret-type p s tenv)))
       0)))
 
+;;; Is the monomorphisation budget exhausted, or are these type arguments too
+;;; deep/large?  Polymorphic recursion (`T -> (Vec T)`) grows the arguments on
+;;; every pass, so without this check the worklist never empties.
+(define [(inst-budget? [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
+  (let ((g #:of Globals (. p globals))
+        (tt #:of Types (. p types)))
+    (if (or (>= (vec-at (. p p-inst-n) 0) MAX-INSTANCES)
+            (>= (vec-len (. p p-decls)) MAX-INST-DECLS))
+      1
+      (let loop ((k #:of Int 0))
+        (if (>= k (vec-len targs))
+          0
+          (let ((ty #:of Int (vec-at targs k)))
+            (if (or (>= (ty-depth tt ty MAX-INST-TY-DEPTH) MAX-INST-TY-DEPTH)
+                    (>= (ty-size* tt ty 0 MAX-INST-TY-SIZE) MAX-INST-TY-SIZE))
+              1
+              (loop (+ k 1)))))))))
+
+(define [(inst-warn! [p Prog] [tmpl Int]) Int]
+  (if (= (vec-at (. p p-inst-warn) 0) 0)
+    (begin
+      (vec-set! (. p p-inst-warn) 0 1)
+      (diag p (add-node (. p arena) 0 "monomorphization" 0)
+        (str-concat "monomorphization limit reached at "
+          (node-text (. p arena) (vec-at (. (. p globals) gl-names) tmpl))))
+      0)
+    0))
+
+;;; When the budget is exhausted, stop growing the worklist: reuse the most
+;;; recent instance of the template (creating one raw instance only if the
+;;; template has none).  The diagnostic has already been reported.
+(define [(instantiate-fallback [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
+  (let ((g #:of Globals (. p globals)))
+    (let ((cur #:of Int (vec-at (. g gl-insts) tmpl)))
+      (if (>= cur 0)
+        (p-a (. p core) cur)
+        (instantiate-raw p tmpl targs)))))
+
+(define [(instantiate-raw [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
+  (let ((g #:of Globals (. p globals)))
+    (let ((inst #:of Int (global-add p (vec-at (. g gl-names) tmpl) GL-INSTANCE -1
+            (vec-at (. g gl-surf) tmpl))))
+      (begin
+        (vec-set! (. p p-inst-n) 0 (+ (vec-at (. p p-inst-n) 0) 1))
+        (vec-set! (. g gl-templates) inst tmpl)
+        (vec-set! (. g gl-targs) inst (targs-spine p targs))
+        (vec-set! (. g gl-flags) inst (vec-at (. g gl-flags) tmpl))
+        (vec-set! (. g gl-units) inst (vec-at (. g gl-units) tmpl))
+        (vec-set! (. g gl-insts) tmpl
+          (c-list p inst (vec-at (. g gl-insts) tmpl)))
+        (hm-set! (. g gl-inst-index) (inst-key tmpl targs) inst)
+        (vec-push! (. p p-decls) inst)
+        inst))))
+
 ;;; Create (or reuse) the monomorphic instance of `tmpl` at `targs`.
 (define [(instantiate [p Prog] [tmpl Int] [targs (Vec Int)]) Int]
-  (let ((g #:of Globals (. p globals)))
-    (let ((found #:of Int (inst-find p tmpl targs)))
-      (if (>= found 0)
-        found
-        (let ((inst #:of Int (global-add p (vec-at (. g gl-names) tmpl) GL-INSTANCE -1
-                (vec-at (. g gl-surf) tmpl))))
-          (begin
-            (vec-set! (. g gl-templates) inst tmpl)
-            (vec-set! (. g gl-targs) inst (targs-spine p targs))
-            (vec-set! (. g gl-flags) inst (vec-at (. g gl-flags) tmpl))
-            (vec-set! (. g gl-units) inst (vec-at (. g gl-units) tmpl))
-            (vec-set! (. g gl-insts) tmpl
-              (c-list p inst (vec-at (. g gl-insts) tmpl)))
-            (vec-push! (. p p-decls) inst)
-            inst))))))
+  (let ((found #:of Int (inst-find p tmpl targs)))
+    (if (>= found 0)
+      found
+      (if (= (inst-budget? p tmpl targs) 1)
+        (begin
+          (inst-warn! p tmpl)
+          (instantiate-fallback p tmpl targs))
+        (instantiate-raw p tmpl targs)))))
 
 (define [(targs-spine [p Prog] [targs (Vec Int)]) Int]
   (let ((c #:of Core (. p core)))
@@ -973,6 +1023,14 @@
               (vec-push! targs mv)
               (loop (p-b (. p core) tp))))
           0))
+      ;; The expected type of the whole call can pin type parameters that no
+      ;; argument mentions: `(hm-new)` returning `(HashMap K V)` gets both from
+      ;; the surrounding `(HashMap String Int)` annotation.  Unify the declared
+      ;; return type *before* solving the fresh arguments, otherwise the call
+      ;; is instantiated at `Handle`.
+      (if (>= expected 0)
+        (unify p node (sig-ret-type p s genv) expected)
+        0)
       (let args-loop ((a #:of Int args) (k #:of Int 0))
         (if (< a 0)
           0
@@ -1012,6 +1070,9 @@
     (register-units p)
     ;; SH-8: the built-in `PlaceElab` heads (`.`, `&*`, `.*`, `ref:proj`)
     (places-init p)
+    ;; SH-8: decide, for every `let` binder in the whole surface tree, whether a
+    ;; `set!` writes it (one linear pass; `elab-let` then looks the answer up).
+    (box-prepass p)
     (let ((n #:of Int (vec-len (ar-roots (. p arena)))))
       (let loop ((i #:of Int 0))
         (if (>= i n)

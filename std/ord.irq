@@ -29,6 +29,14 @@
 (define-sig #:pub #:forall (T) Show
   [(show [a T]) String])
 
+;;; Human-facing output: String is returned verbatim (no quotes).
+(define-sig #:pub #:forall (T) Display
+  [(display [a T]) String])
+
+;;; Source-ish debug output: strings are quoted and escaped.
+(define-sig #:pub #:forall (T) Uneval
+  [(uneval [a T]) String])
+
 ;;; --- Int ---------------------------------------------------------------
 
 (define #:pub [(int-eq? [a Int] [b Int]) Bool]
@@ -85,6 +93,47 @@
           ((< ca cb) (Less))
           ((> ca cb) (Greater))
           (else (loop (+ i 1))))))))
+
+;;; --- Display / Uneval instances -----------------------------------------
+
+(define #:pub [(bool-display [a Bool]) String]
+  (if a "true" "false"))
+
+(define #:pub [(str-display [a String]) String] a)
+
+(define [(uneval-char [c Int]) String]
+  (if (= c 34) "\\\""
+    (if (= c 92) "\\\\"
+      (if (= c 10) "\\n"
+        (if (= c 9) "\\t" (char->str c))))))
+
+(define #:pub [(str-uneval [a String]) String]
+  (let ((n #:of Int (str-len a)))
+    (let loop ((i #:of Int 0) (out #:of String "\""))
+      (if (>= i n)
+          (str-concat out "\"")
+          (loop (+ i 1) (str-concat out (uneval-char (str-at a i))))))))
+
+(define #:pub [(bool-uneval [a Bool]) String]
+  (if a "#t" "#f"))
+
+(define-alg #:pub (Display Int) #:as int-display
+  (define [(display [a Int]) String] (int->str a)))
+
+(define-alg #:pub (Display Bool) #:as bool-display-alg
+  (define [(display [a Bool]) String] (bool-display a)))
+
+(define-alg #:pub (Display String) #:as str-display-alg
+  (define [(display [a String]) String] (str-display a)))
+
+(define-alg #:pub (Uneval Int) #:as int-uneval
+  (define [(uneval [a Int]) String] (int->str a)))
+
+(define-alg #:pub (Uneval Bool) #:as bool-uneval-alg
+  (define [(uneval [a Bool]) String] (bool-uneval a)))
+
+(define-alg #:pub (Uneval String) #:as str-uneval-alg
+  (define [(uneval [a String]) String] (str-uneval a)))
 
 ;;; --- Generic helpers ---------------------------------------------------
 ;;;

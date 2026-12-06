@@ -162,16 +162,40 @@
           1
           (loop (- i 4)))))))
 
-;;; The implementation entry of `(sig, ty)`, `-1` when the row has none (a
-;;; requirement without an instance, or no entry at all).
-(define [(cap-find [p Prog] [sig Int] [ty Int]) Int]
+;;; The method a passive-method clause implements: the head of its `(m [p T] ...)`
+;;; header, or `-1` for a requirement / non-method entry.
+(define [(clause-method [p Prog] [clause Int]) Int]
+  (if (< clause 0)
+    -1
+    (let ((hdr #:of Int (method-header-node p clause)))
+      (if (< hdr 0) -1 (head-of p hdr)))))
+
+;;; The implementation entry of `(sig, ty)` **for method `md`**, `-1` when the
+;;; row has none.  A signature with several methods has one entry per method for
+;;; the same `(sig, ty)` key, so the method name is part of the lookup: without
+;;; it a `lookup` call would dispatch to whichever clause was registered last
+;;; (O(log n) map methods all share the key, and their result types differ).
+;;; `md < 0` keeps the old "any method" behaviour for `std:Drop`.
+(define [(clause-method-is? [p Prog] [md Int] [clause Int]) Int]
+  (if (< md 0)
+    1
+    (let ((cn #:of Int (clause-method p clause)))
+      (if (< cn 0)
+        0
+        (if (str= (node-text (. p arena) cn)
+                  (node-text (. p arena) (vec-at (. (. p globals) md-names) md)))
+          1
+          0)))))
+
+(define [(cap-find [p Prog] [sig Int] [ty Int] [md Int]) Int]
   (let ((v #:of (Vec Int) (. p p-row)))
     (let loop ((i #:of Int (- (vec-len v) 4)))
       (if (< i 0)
         -1
         (if (and (= (vec-at v i) sig)
                  (>= (vec-at v (+ i 3)) 0)
-                 (= (ty-match? p (vec-at v (+ i 1)) ty) 1))
+                 (= (ty-match? p (vec-at v (+ i 1)) ty) 1)
+                 (= (clause-method-is? p md (vec-at v (+ i 3))) 1))
           i
           (loop (- i 4)))))))
 
@@ -304,7 +328,7 @@
               (count-args p (next-of p (head-of p node))))
             (elab-method-args p node (next-of p (head-of p mform))
               (next-of p (head-of p node)) vals genv tenv ret)
-            (elab-method-dispatch p node sg pty0 rty vals expected)))))))
+            (elab-method-dispatch p node md sg pty0 rty vals expected)))))))
 
 ;;; Elaborate every positional argument against the method's declared parameter
 ;;; type (resolved in the call's fresh `genv`).
@@ -319,11 +343,11 @@
             (vec-push! vals (coerce p args v (p-ty (. p core) v) want))
             (elab-method-args p node (next-of p ps) (next-of p args) vals genv tenv ret)))))))
 
-;;; Resolve `(Sig, T)` and call the monomorphic implementation directly.
-(define [(elab-method-dispatch [p Prog] [node Int] [sg Int] [pty0 Int] [rty Int] [vals (Vec Int)] [expected Int]) Int]
+;;; Resolve `(Sig, T)` for `md` and call the monomorphic implementation directly.
+(define [(elab-method-dispatch [p Prog] [node Int] [md Int] [sg Int] [pty0 Int] [rty Int] [vals (Vec Int)] [expected Int]) Int]
   (let ((g #:of Globals (. p globals))
       (t0 #:of Int (ty-solved (. p types) pty0)))
-    (let ((cap #:of Int (cap-find p sg t0)))
+    (let ((cap #:of Int (cap-find p sg t0 md)))
     (cond
       ((= (row-has? p sg t0) 0)
         (begin
@@ -428,7 +452,7 @@
       -2
       (if (< sg 0)
         (begin (drop-fact p at ty) -1)
-        (let ((cap #:of Int (cap-find p sg t)))
+        (let ((cap #:of Int (cap-find p sg t -1)))
           (if (< cap 0)
             (begin (drop-fact p at ty) -1)
             (method-impl p (row-al p cap) (row-clause p cap))))))))

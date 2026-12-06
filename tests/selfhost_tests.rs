@@ -400,14 +400,8 @@ fn selfhost_stage2_compiles_itself_and_runs_real_programs() {
 
         // Real programs may write relative paths (`modules/main.irq` does), so
         // keep each run inside the scratch directory.
-        let run0 = Command::new(&stage0_bin)
-            .current_dir(&dir)
-            .output()
-            .expect("run stage0 binary");
-        let run2 = Command::new(&stage2_bin)
-            .current_dir(&dir)
-            .output()
-            .expect("run stage2 binary");
+        let run0 = Command::new(&stage0_bin).current_dir(&dir).output().expect("run stage0 binary");
+        let run2 = Command::new(&stage2_bin).current_dir(&dir).output().expect("run stage2 binary");
         assert_eq!(
             run0.status.code(),
             run2.status.code(),
@@ -519,10 +513,7 @@ fn stage2a_structs_builtins_and_short_circuit_match_stage0() {
     let s0_bin = dir.join("stage2a-s0");
     compile_file(&prog, &s0_bin, Options::default())
         .unwrap_or_else(|err| panic!("stage0 failed to compile stage2a: {err}"));
-    let out0 = Command::new(&s0_bin)
-        .current_dir(&dir)
-        .output()
-        .expect("run stage0 stage2a");
+    let out0 = Command::new(&s0_bin).current_dir(&dir).output().expect("run stage0 stage2a");
     assert_eq!(
         out0.status.code(),
         Some(0),
@@ -579,13 +570,9 @@ fn stage2a_structs_builtins_and_short_circuit_match_stage0() {
 
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let s1_bin = dir.join("stage2a-s1");
-    runtime::link_executable(&obj, &runtime_obj, &s1_bin)
-        .expect("link stage2a-s1.o with runtime");
+    runtime::link_executable(&obj, &runtime_obj, &s1_bin).expect("link stage2a-s1.o with runtime");
 
-    let out1 = Command::new(&s1_bin)
-        .current_dir(&dir)
-        .output()
-        .expect("run stage1 stage2a");
+    let out1 = Command::new(&s1_bin).current_dir(&dir).output().expect("run stage1 stage2a");
     assert_eq!(
         out1.status.code(),
         Some(0),
@@ -782,10 +769,7 @@ fn selfhost_check_rejects_branch_and_arity_errors() {
             stdout.contains(needle),
             "{name}: expected diagnostic containing {needle:?}; stdout:\n{stdout}"
         );
-        assert!(
-            !stdout.contains("selfhost: ok"),
-            "{name}: --check reported ok; stdout:\n{stdout}"
-        );
+        assert!(!stdout.contains("selfhost: ok"), "{name}: --check reported ok; stdout:\n{stdout}");
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -832,10 +816,7 @@ fn selfhost_check_accepts_global_function_as_value() {
         "--check rejected a global function used as a value (status {:?}); stdout:\n{stdout}",
         check.status.code()
     );
-    assert!(
-        stdout.contains("selfhost: ok"),
-        "unexpected --check output:\n{stdout}"
-    );
+    assert!(stdout.contains("selfhost: ok"), "unexpected --check output:\n{stdout}");
     assert!(
         !stdout.contains("unbound identifier"),
         "--check still reports the function value as unbound; stdout:\n{stdout}"
@@ -1054,10 +1035,7 @@ fn selfhost_substructural_passes_reject_violations() {
             stdout.contains(needle),
             "{name}: expected diagnostic containing {needle:?}; stdout:\n{stdout}"
         );
-        assert!(
-            !stdout.contains("selfhost: ok"),
-            "{name}: --check reported ok; stdout:\n{stdout}"
-        );
+        assert!(!stdout.contains("selfhost: ok"), "{name}: --check reported ok; stdout:\n{stdout}");
     }
 
     // `pass-drop-insert`: the `rel` (l1) binding is transferred to `std:Drop`
@@ -1086,10 +1064,7 @@ fn selfhost_substructural_passes_reject_violations() {
     .expect("write drop source");
     let drop_bin = dir.join("drop");
     build(&stage2, &drop_src, &drop_bin);
-    let run = Command::new(&drop_bin)
-        .current_dir(&dir)
-        .output()
-        .expect("run drop program");
+    let run = Command::new(&drop_bin).current_dir(&dir).output().expect("run drop program");
     assert_eq!(
         run.status.code(),
         Some(0),
@@ -1409,10 +1384,7 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
 
         let bin = dir.join(name);
         build(&stage2, &path, &bin);
-        let run = Command::new(&bin)
-            .current_dir(&dir)
-            .output()
-            .expect("run compiled case");
+        let run = Command::new(&bin).current_dir(&dir).output().expect("run compiled case");
         assert_eq!(
             run.status.code(),
             Some(0),
@@ -1420,11 +1392,7 @@ fn selfhost_sh4_surface_forms_compile_and_run() {
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            expected,
-            "{name}: unexpected output"
-        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name}: unexpected output");
     }
 
     // `#:return` is a control-transfer `Bot`, so `pass-usage-check` polices it
@@ -1639,10 +1607,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
 
         let bin = dir.join(name);
         build(&stage2, &path, &bin);
-        let run = Command::new(&bin)
-            .current_dir(&dir)
-            .output()
-            .expect("run compiled case");
+        let run = Command::new(&bin).current_dir(&dir).output().expect("run compiled case");
         assert_eq!(
             run.status.code(),
             Some(0),
@@ -1650,11 +1615,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            expected,
-            "{name}: unexpected output"
-        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name}: unexpected output");
     }
 
     // `#:mode #:flat` must lower to a stackless state machine: a flat-only
@@ -1683,13 +1644,8 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
     ] {
         // declarations are emitted unconditionally; what matters is that the
         // flat program never *calls* the context/handler machinery
-        let used = ir_text
-            .lines()
-            .any(|line| line.contains("call") && line.contains(needle));
-        assert!(
-            !used,
-            "flat protocol lowering still calls `{needle}`:\n{ir_text}"
-        );
+        let used = ir_text.lines().any(|line| line.contains("call") && line.contains(needle));
+        assert!(!used, "flat protocol lowering still calls `{needle}`:\n{ir_text}");
     }
 
     // Unbounded recursion across a suspension point inside `#:mode #:flat` is a
@@ -1742,10 +1698,7 @@ fn selfhost_sh5_protocols_dyn_and_optimizations() {
         "unexpected fusion report:\n{report}"
     );
     for needle in ["pass-dyn-lower", "pass-const-fold", "pass-dce"] {
-        assert!(
-            report.contains(needle),
-            "missing `{needle}` in the fused plan:\n{report}"
-        );
+        assert!(report.contains(needle), "missing `{needle}` in the fused plan:\n{report}");
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -1866,10 +1819,7 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
 
     let bin = dir.join("ffi");
     build(&stage2, &path, &bin);
-    let run = Command::new(&bin)
-        .current_dir(&dir)
-        .output()
-        .expect("run compiled ffi case");
+    let run = Command::new(&bin).current_dir(&dir).output().expect("run compiled ffi case");
     assert_eq!(
         run.status.code(),
         Some(0),
@@ -1891,21 +1841,11 @@ fn selfhost_sh6_c_abi_ffi_and_manual_proof_checks() {
         .arg("--emit-llvm")
         .output()
         .expect("run stage2 --emit-llvm");
-    assert!(
-        ir.status.success(),
-        "ffi --emit-llvm failed: {}",
-        String::from_utf8_lossy(&ir.stderr)
-    );
+    assert!(ir.status.success(), "ffi --emit-llvm failed: {}", String::from_utf8_lossy(&ir.stderr));
     let ir_text = String::from_utf8_lossy(&ir.stdout);
-    for needle in [
-        "declare i64 @labs(i64)",
-        "declare i64 @strlen(ptr)",
-        "call i64 @labs(i64 -42)",
-    ] {
-        assert!(
-            ir_text.contains(needle),
-            "missing `{needle}` in the emitted module:\n{ir_text}"
-        );
+    for needle in ["declare i64 @labs(i64)", "declare i64 @strlen(ptr)", "call i64 @labs(i64 -42)"]
+    {
+        assert!(ir_text.contains(needle), "missing `{needle}` in the emitted module:\n{ir_text}");
     }
     assert!(
         !ir_text.contains("@c_labs") && !ir_text.contains("@c_strlen"),
@@ -2273,10 +2213,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
 
         let bin = dir.join(name);
         build(&stage2, path, &bin);
-        let run = Command::new(&bin)
-            .current_dir(&dir)
-            .output()
-            .expect("run compiled case");
+        let run = Command::new(&bin).current_dir(&dir).output().expect("run compiled case");
         assert_eq!(
             run.status.code(),
             Some(0),
@@ -2284,11 +2221,7 @@ fn selfhost_sh7_modules_visibility_and_lease() {
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            expected,
-            "{name}: unexpected output"
-        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name}: unexpected output");
     }
 
     let reject = |name: &str, source: &str, expected: &str| {
@@ -2452,10 +2385,7 @@ fn selfhost_std_library_and_json_check_example() {
     // 1. The std/ self-test: every module, one fixed output.
     let selftest = dir.join("std_selftest");
     build(&stage2, &selftest_src, &selftest);
-    let run = Command::new(&selftest)
-        .current_dir(&dir)
-        .output()
-        .expect("run std_selftest");
+    let run = Command::new(&selftest).current_dir(&dir).output().expect("run std_selftest");
     assert_eq!(
         run.status.code(),
         Some(0),
@@ -2495,6 +2425,77 @@ fn selfhost_std_library_and_json_check_example() {
 0
 1
 3
+3
+11
+-1
+1
+1
+0
+2
+16
+9
+3
+100
+500
+-1
+1
+2
+map-hm len=64
+map-hm sum=28090
+map-hm keys=64
+map-hm vals=64
+map-hm has=1
+map-hm gap=0
+map-hm after-remove len=32
+map-hm after-remove keys=32
+map-hm missing=-1
+map-hm after-clear len=0
+map-hm after-clear contains=0
+map-ihm len=64
+map-ihm sum=28090
+map-ihm keys=64
+map-ihm vals=64
+map-ihm has=1
+map-ihm gap=0
+map-ihm after-remove len=32
+map-ihm after-remove keys=32
+map-ihm missing=-1
+map-ihm after-clear len=0
+map-ihm after-clear contains=0
+map-btm len=64
+map-btm sum=28090
+map-btm keys=64
+map-btm vals=64
+map-btm has=1
+map-btm gap=0
+map-btm after-remove len=32
+map-btm after-remove keys=32
+map-btm missing=-1
+map-btm after-clear len=0
+map-btm after-clear contains=0
+map-btim len=64
+map-btim sum=28090
+map-btim keys=64
+map-btim vals=64
+map-btim has=1
+map-btim gap=0
+map-btim after-remove len=32
+map-btim after-remove keys=32
+map-btim missing=-1
+map-btim after-clear len=0
+map-btim after-clear contains=0
+1
+k1
+k95
+0
+-1
+1
+64
+1
+95
+32
+1
+32
 AAA
 irinquia
 16
@@ -2510,11 +2511,23 @@ intbox freed 16
 7
 intbox freed 16
 bytebuf freed 8
+123
+\"x\"
+#t
+fmt 1 true s \"q\\n\"
+debug \"y\"
+3+4=7
+braces {} 1
 ";
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         expected_selftest,
         "std_selftest: unexpected output"
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("efmt 9\ne1\n"),
+        "std_selftest: eprintln output missing; stderr={}",
+        String::from_utf8_lossy(&run.stderr)
     );
 
     // 2. json_check: one valid nested document, exact statistics.
@@ -2567,15 +2580,285 @@ bytebuf freed 8
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            expected,
-            "{name}: unexpected diagnostic"
-        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name}: unexpected diagnostic");
     }
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The `Map` capability (`std/map.irq`) and the ordered B-tree maps
+/// (`std/btreemap.irq`): one `#:row ((Map M))` driver runs over all four
+/// implementations, and the B-trees are exercised at scale — 200 scrambled
+/// inserts (with in-place overwrites), a scrambled delete order that borrows
+/// from siblings and merges nodes, then a full drain and a `clear!`.
+///
+/// Every line the program prints is an invariant (`len == key count`,
+/// `keys` ascending, "no bad lookups"), so the assertions do not depend on the
+/// internal tree shape.
+#[test]
+fn selfhost_map_capability_and_btree_maps() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("maps");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("compiler.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let build = |compiler: &Path, source: &Path, out: &Path| {
+        let output = Command::new(compiler)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .env("IRQ_STD_DIR", root.join("std"))
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "{} --build {} failed: {}",
+            compiler.display(),
+            source.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+    let stage2 = dir.join("stage2");
+    build(&stage1, &entry, &stage2);
+
+    let source = dir.join("maps.irq");
+    fs::write(&source, MAP_PROGRAM).expect("write map program");
+
+    let check = Command::new(&stage2)
+        .current_dir(&dir)
+        .arg(&source)
+        .arg("--check")
+        .env("IRQ_STD_DIR", root.join("std"))
+        .output()
+        .expect("run stage2 --check on the map program");
+    assert!(
+        check.status.success()
+            && String::from_utf8_lossy(&check.stdout).contains("selfhost: ok"),
+        "map program rejected; stdout:\n{}",
+        String::from_utf8_lossy(&check.stdout)
+    );
+
+    let bin = dir.join("maps");
+    build(&stage2, &source, &bin);
+    let run = Command::new(&bin).current_dir(&dir).output().expect("run map program");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "map program exited {:?}, stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let expected = "\
+cap 64 6112 1
+int-ins 200 200 1
+int-look 0
+int-rem 1 1
+int-end 1 1
+str-ins 120 120 1
+str-look 0
+str-rem 1 1
+str-end 1 1
+btm-ordered 1 1 1
+hash-cap 64 6112 1
+";
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "unexpected map output"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The program compiled by `selfhost_map_capability_and_btree_maps`.
+const MAP_PROGRAM: &str = r#"
+(module mapcheck)
+(import std:option)
+(import std:ord)
+(import std:map)
+(import std:hashmap)
+(import std:btreemap)
+
+;;; keys (37*i+11) mod 211 for i < 200 are distinct (37 is invertible mod 211)
+(define [(ikey [i Int]) Int] (rem (+ (* i 37) 11) 211))
+;;; a different permutation, for the delete order
+(define [(rkey [i Int]) Int] (rem (+ (* i 53) 7) 211))
+(define [(ival [i Int]) Int] (+ (* i 3) 1))
+
+(define [(ord-tag [o Ordering]) Int]
+  (elim o
+    ((Less) 1)
+    ((Equal) 2)
+    ((Greater) 3)))
+
+(define [(ascending-ints? [v (Vec Int)]) Bool]
+  (let loop ((i #:of Int 1))
+    (if (>= i (vec-len v))
+      #t
+      (if (<= (vec-at v i) (vec-at v (- i 1))) #f (loop (+ i 1))))))
+
+(define [(ascending-strs? [v (Vec String)]) Bool]
+  (let loop ((i #:of Int 1))
+    (if (>= i (vec-len v))
+      #t
+      (if (= (ord-tag (str-compare (vec-at v i) (vec-at v (- i 1)))) 3)
+        (loop (+ i 1))
+        #f))))
+
+;;; One driver over the `Map` capability, instantiated for every map below.
+(define #:forall (M K) #:row ((Map M))
+    [(cap-insert! [m M] [ks (Vec K)]) Unit]
+  (let loop ((i #:of Int 0))
+    (if (>= i (vec-len ks))
+      (Unit)
+      (begin (insert! m (vec-at ks i) (+ (* i 3) 1)) (loop (+ i 1))))))
+
+(define #:forall (M K V) #:row ((Map M))
+    [(cap-sum [m M] [ks (Vec K)] [i Int] [acc V]) V]
+  (if (>= i (vec-len ks))
+    acc
+    (cap-sum m ks (+ i 1) (+ acc (lookup-or m (vec-at ks i) 0)))))
+
+(define [(int-ks [n Int]) (Vec Int)]
+  (let ((ks #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i n) 0 (begin (vec-push! ks (ikey i)) (loop (+ i 1)))))
+      ks)))
+
+(define [(str-ks [n Int]) (Vec String)]
+  (let ((ks #:of (Vec String) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i n)
+          0
+          (begin (vec-push! ks (str-concat "k" (int-show (ikey i)))) (loop (+ i 1)))))
+      ks)))
+
+(define [(main) Int]
+  (begin
+    ;; the capability, through one generic driver over a B-tree map
+    (let ((m #:of IntBTreeMap (btim-new)))
+      (let ((ks #:of (Vec Int) (int-ks 64)))
+        (begin
+          (cap-insert! m ks)
+          (println "cap {} {} {}" (len m) (cap-sum m ks 0 0)
+            (if (ascending-ints? (keys m)) 1 0)))))
+
+    ;; IntBTreeMap at scale: scrambled inserts, overwrites, scrambled deletes
+    (let ((m #:of IntBTreeMap (btim-new)))
+      (begin
+        (let loop ((i #:of Int 0))
+          (if (>= i 200) 0 (begin (btim-set! m (ikey i) (ival i)) (loop (+ i 1)))))
+        (let loop ((i #:of Int 0))
+          (if (>= i 200)
+            0
+            (begin
+              (if (= (rem i 3) 0) (begin (btim-set! m (ikey i) (+ (ival i) 1000)) 0) 0)
+              (loop (+ i 1)))))
+        (println "int-ins {} {} {}" (btim-len m) (vec-len (btim-keys m))
+          (if (ascending-ints? (btim-keys m)) 1 0))
+        (let loop ((i #:of Int 0) (bad #:of Int 0))
+          (if (>= i 200)
+            (println "int-look {}" bad)
+            (begin
+              (if (and (btim-contains? m (ikey i)) (> (btim-get-or m (ikey i) (- 0 1)) 0))
+                (loop (+ i 1) bad)
+                (loop (+ i 1) (+ bad 1))))))
+        (let loop ((i #:of Int 0))
+          (if (>= i 200)
+            0
+            (begin
+              (if (= (rem i 7) 0)
+                (begin
+                  (if (btim-contains? m (rkey i)) (begin (btim-remove! m (rkey i)) 0) 0)
+                  0)
+                0)
+              (loop (+ i 1)))))
+        (println "int-rem {} {}" (if (= (btim-len m) (vec-len (btim-keys m))) 1 0)
+          (if (ascending-ints? (btim-keys m)) 1 0))
+        (let loop ((i #:of Int 0))
+          (if (>= i 200)
+            0
+            (begin
+              (if (btim-contains? m (ikey i)) (begin (btim-remove! m (ikey i)) 0) 0)
+              (loop (+ i 1)))))
+        (println "int-end {} {}" (if (= (btim-len m) 0) 1 0)
+          (if (= (vec-len (btim-keys m)) 0) 1 0))))
+
+    ;; BTreeMap (String keys) at scale
+    (let ((m #:of BTreeMap (btm-new)))
+      (begin
+        (let loop ((i #:of Int 0))
+          (if (>= i 120)
+            0
+            (begin
+              (btm-set! m (str-concat "k" (int-show (ikey i))) (ival i))
+              (loop (+ i 1)))))
+        (println "str-ins {} {} {}" (btm-len m) (vec-len (btm-keys m))
+          (if (ascending-strs? (btm-keys m)) 1 0))
+        (let loop ((i #:of Int 0) (bad #:of Int 0))
+          (if (>= i 120)
+            (println "str-look {}" bad)
+            (begin
+              (if (btm-contains? m (str-concat "k" (int-show (ikey i))))
+                (loop (+ i 1) bad)
+                (loop (+ i 1) (+ bad 1))))))
+        (let loop ((i #:of Int 0))
+          (if (>= i 120)
+            0
+            (begin
+              (if (= (rem i 5) 0)
+                (begin (btm-remove! m (str-concat "k" (int-show (ikey i)))) 0)
+                0)
+              (loop (+ i 1)))))
+        (println "str-rem {} {}" (if (= (btm-len m) (vec-len (btm-keys m))) 1 0)
+          (if (ascending-strs? (btm-keys m)) 1 0))
+        (let loop ((i #:of Int 0))
+          (if (>= i 120)
+            0
+            (begin
+              (if (btm-contains? m (str-concat "k" (int-show (ikey i))))
+                (begin (btm-remove! m (str-concat "k" (int-show (ikey i)))) 0)
+                0)
+              (loop (+ i 1)))))
+        (println "str-end {} {}" (if (= (btm-len m) 0) 1 0)
+          (if (= (vec-len (btm-keys m)) 0) 1 0))))
+
+    ;; ordered views: min/max are the extremes of the sorted key list
+    (let ((m #:of IntBTreeMap (btim-new)))
+      (begin
+        (let loop ((i #:of Int 0))
+          (if (>= i 40) 0 (begin (btim-set! m (ikey i) i) (loop (+ i 1)))))
+        (let ((ks #:of (Vec Int) (btim-keys m)))
+          (println "btm-ordered {} {} {}"
+            (if (= (opt-unwrap-or (btim-min m) (- 0 1)) (vec-at ks 0)) 1 0)
+            (if (= (opt-unwrap-or (btim-max m) (- 0 1)) (vec-at ks (- (vec-len ks) 1))) 1 0)
+            (if (= (vec-len (btim-vals m)) (vec-len ks)) 1 0)))))
+
+    ;; HashMap / IntHashMap implement the same capability
+    (let ((m #:of HashMap (hm-new)))
+      (let ((ks #:of (Vec String) (str-ks 64)))
+        (begin
+          (cap-insert! m ks)
+          (println "hash-cap {} {} {}" (len m) (cap-sum m ks 0 0)
+            (if (contains? m (vec-at ks 3)) 1 0)))))
+    (exit 0)))
+"#;
 
 /// A clean `define-sig` / `define-alg` example: passive methods, a flat static
 /// algebra, `with-alg`, and `#:from` composition.  Stage 2 must check it, build
@@ -2664,10 +2947,7 @@ fn selfhost_define_sig_alg_example_and_bare_unit_rejection() {
         .arg("--check")
         .output()
         .expect("run stage2 --check on bare ()");
-    assert!(
-        !rejected.status.success(),
-        "stage2 --check accepted a bare () expression"
-    );
+    assert!(!rejected.status.success(), "stage2 --check accepted a bare () expression");
     let stdout = String::from_utf8_lossy(&rejected.stdout);
     let stderr = String::from_utf8_lossy(&rejected.stderr);
     let diagnostics = format!("{stdout}{stderr}");
@@ -2724,11 +3004,11 @@ fn selfhost_sh8_places_drop_dictionaries_and_raw_pointers() {
     let stage2 = dir.join("stage2");
     build(&stage1, &entry, &stage2);
 
-// A private copy of `std/`, so the cases below import it relatively. `std/
-// now has a sub-directory (`std/elab/`), so the copy has to recurse.
-let std_src = root.join("std");
-let std_dst = dir.join("std");
-copy_tree(&std_src, &std_dst);
+    // A private copy of `std/`, so the cases below import it relatively. `std/
+    // now has a sub-directory (`std/elab/`), so the copy has to recurse.
+    let std_src = root.join("std");
+    let std_dst = dir.join("std");
+    copy_tree(&std_src, &std_dst);
 
     let check = |source: &Path| -> (bool, String) {
         let out = Command::new(&stage2)
@@ -2768,11 +3048,7 @@ copy_tree(&std_src, &std_dst);
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            expected,
-            "{name}: unexpected output"
-        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name}: unexpected output");
     };
 
     // 1. The place registry: a scalar local (promoted to a one-slot cell), a
@@ -2850,14 +3126,8 @@ copy_tree(&std_src, &std_dst);
 "#,
     );
     let (ok, text) = check(&missing);
-    assert!(
-        !ok,
-        "drop_missing: --check accepted a linear binding without a std:Drop instance"
-    );
-    assert!(
-        text.contains("std:Drop"),
-        "drop_missing: unexpected diagnostic:\n{text}"
-    );
+    assert!(!ok, "drop_missing: --check accepted a linear binding without a std:Drop instance");
+    assert!(text.contains("std:Drop"), "drop_missing: unexpected diagnostic:\n{text}");
 
     // 4. `#:row ((Ord T))` resolves the passive `compare` method of Int and of
     //    String, and the generic search/sort helpers need no comparator.
@@ -2914,10 +3184,7 @@ copy_tree(&std_src, &std_dst);
         !ok,
         "row_missing: --check accepted a generic call whose `(Ord T)` has no instance:\n{text}"
     );
-    assert!(
-        text.contains("capability row"),
-        "row_missing: unexpected diagnostic:\n{text}"
-    );
+    assert!(text.contains("capability row"), "row_missing: unexpected diagnostic:\n{text}");
 
     // 6. `IntBox` stores and reloads real `Int` values (heap words), and its
     //    type-indexed drop releases the block at scope exit.
@@ -3011,8 +3278,7 @@ fn selfhost_letrec_mutual_recursion() {
     );
     let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
     let stage1_bin = dir.join("parity_stage1");
-    runtime::link_executable(&parity_obj, &runtime_obj, &stage1_bin)
-        .expect("link stage1 parity.o");
+    runtime::link_executable(&parity_obj, &runtime_obj, &stage1_bin).expect("link stage1 parity.o");
     let out1 = Command::new(&stage1_bin).output().expect("run stage1 parity");
     assert_eq!(out1.status.code(), Some(0), "stage1 parity crashed");
 
@@ -3215,11 +3481,8 @@ fn selfhost_project_manifest_plans_and_executes() {
 "#,
     )
     .expect("write the manifest");
-    fs::write(
-        project.join("geo.c"),
-        "long geo_answer(long n) { return n + 40; }\n",
-    )
-    .expect("write geo.c");
+    fs::write(project.join("geo.c"), "long geo_answer(long n) { return n + 40; }\n")
+        .expect("write geo.c");
     fs::write(
         src.join("util.irq"),
         r#"(define [(demo-greet [who String]) String]
@@ -3248,10 +3511,7 @@ fn selfhost_project_manifest_plans_and_executes() {
     // through `-M std=<dir>`; both must behave identically.
     let manifest_bins = [
         ("by-env", Vec::new()),
-        (
-            "by-flag",
-            vec!["-M".to_string(), format!("std={}", std_dir.display())],
-        ),
+        ("by-flag", vec!["-M".to_string(), format!("std={}", std_dir.display())]),
     ];
     let mut plans: Vec<String> = Vec::new();
     for (name, args) in &manifest_bins {
@@ -3298,10 +3558,7 @@ fn selfhost_project_manifest_plans_and_executes() {
         let first = plan(&bin);
         let second = plan(&bin);
         assert_eq!(first, second, "{name}: --plan is not deterministic");
-        assert!(
-            !project.join("target").exists(),
-            "{name}: --plan created build artefacts"
-        );
+        assert!(!project.join("target").exists(), "{name}: --plan created build artefacts");
         plans.push(first);
     }
     assert_eq!(plans[0], plans[1], "IRQ_STD_DIR and -M std=<dir> disagree");
@@ -3437,12 +3694,7 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
     };
     // `target/obj` and `target/bin` belong to the manifest's exec mode; the
     // repository's `target/` is cargo's, so only those two may never appear.
-    let artefacts = || {
-        (
-            root.join("target/obj").exists(),
-            root.join("target/bin").exists(),
-        )
-    };
+    let artefacts = || (root.join("target/obj").exists(), root.join("target/bin").exists());
     let before = artefacts();
 
     // (A) stage 2 compiles `build.irq` from the repository root and plans.
@@ -3470,17 +3722,9 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
     let manifest0 = dir.join("manifest-stage0");
     compile_file(&root.join("build.irq"), &manifest0, Options::default())
         .unwrap_or_else(|err| panic!("stage0 failed on lang/build.irq: {err}"));
-    assert_eq!(
-        plan_of(&manifest0),
-        plan2,
-        "stage 0 and stage 2 disagree on the plan"
-    );
+    assert_eq!(plan_of(&manifest0), plan2, "stage 0 and stage 2 disagree on the plan");
 
-    assert_eq!(
-        artefacts(),
-        before,
-        "--plan created build artefacts in the repository"
-    );
+    assert_eq!(artefacts(), before, "--plan created build artefacts in the repository");
 
     // (C) `mkIrqApp`'s manifest branch, on a sibling project with its own
     // `build.irq`: compile the manifest, run the builder with the packaged
@@ -3500,11 +3744,8 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
 "#,
     )
     .expect("write the manifest");
-    fs::write(
-        project.join("geo.c"),
-        "long geo_answer(long n) { return n + 40; }\n",
-    )
-    .expect("write geo.c");
+    fs::write(project.join("geo.c"), "long geo_answer(long n) { return n + 40; }\n")
+        .expect("write geo.c");
     fs::write(
         src.join("tool.irq"),
         r#"(extern #:abi C
@@ -3557,10 +3798,7 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
         String::from_utf8_lossy(&exec.stdout),
         String::from_utf8_lossy(&exec.stderr)
     );
-    assert!(
-        exec_log.contains("tool step ok"),
-        "the manifest's step did not run:\n{exec_log}"
-    );
+    assert!(exec_log.contains("tool step ok"), "the manifest's step did not run:\n{exec_log}");
 
     // installPhase: `cp target/bin/<name> $out/bin/<name>`.
     let built_bin = project.join("target/bin/tool");
@@ -3568,9 +3806,7 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
     let out = dir.join("out");
     fs::create_dir_all(out.join("bin")).expect("create $out/bin");
     fs::copy(&built_bin, out.join("bin/tool")).expect("install target/bin/tool");
-    let run = Command::new(out.join("bin/tool"))
-        .output()
-        .expect("run the installed binary");
+    let run = Command::new(out.join("bin/tool")).output().expect("run the installed binary");
     assert_eq!(run.status.code(), Some(0), "tool exited {:?}", run.status.code());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 
@@ -3639,7 +3875,6 @@ fn lang_build_manifest_and_mk_irq_app_sequence() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-
 /// The decoupling contract (`selfhost/elab_hook.irq`, `std/elab/*`):
 ///
 /// * the **bare** entry `selfhost/main.irq` installs `elab-none`, so every
@@ -3683,14 +3918,11 @@ fn bare_selfhost_rejects_stdlib_sugars_assembled_compiler_accepts() {
     .expect("write core.irq");
 
     let check = |bin: &Path, src: &Path| -> (bool, String) {
-        let out = Command::new(bin)
-            .arg(src)
-            .arg("--check")
-            .output()
-            .expect("run selfhost --check");
+        let out = Command::new(bin).arg(src).arg("--check").output().expect("run selfhost --check");
         (
             out.status.success(),
-            String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr),
         )
     };
 
@@ -3711,12 +3943,8 @@ fn bare_selfhost_rejects_stdlib_sugars_assembled_compiler_accepts() {
     let (ok, text) = check(&assembled, &core);
     assert!(ok, "assembled selfhost rejected core syntax: {text}");
     let (ok, text) = check(&assembled, &sugary);
-    assert!(
-        ok,
-        "assembled selfhost must accept the stdlib sugars: {text}"
-    );
+    assert!(ok, "assembled selfhost must accept the stdlib sugars: {text}");
 }
-
 
 /// `#:elab (...)` — the build system links *only* the requested `std/elab/*`
 /// rule sets into a generated compiler entry.
@@ -3855,10 +4083,12 @@ fn build_system_partial_elab_opt_in() {
             .expect("run selfhost --check");
         (
             out.status.success(),
-            format!("status={:?} stdout={} stderr={}",
+            format!(
+                "status={:?} stdout={} stderr={}",
                 out.status.code(),
                 String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)),
+                String::from_utf8_lossy(&out.stderr)
+            ),
         )
     };
 
@@ -3873,4 +4103,151 @@ fn build_system_partial_elab_opt_in() {
     assert!(!ok && text.contains("unknown function when"), "bare must reject `when`: {text}");
     let (ok, text) = check(&bare, &lease);
     assert!(!ok, "bare must reject `lease`: {text}");
+}
+
+/// HashMap lookups, polymorphic-recursion guard and long-form stress through
+/// the self-hosted compiler.  Stage 1 is enough (the guard and the maps are in
+/// the selfhost source itself), so the test builds one compiler, then runs the
+/// three programs.
+#[test]
+fn selfhost_hashmap_lookup_and_recursion_guards() {
+    let _heavy = heavy_bootstrap_lock();
+    let dir = scratch("hmguard");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let root = repo_root();
+    let entry = root.join("compiler.irq");
+
+    let runtime_obj = runtime::build_runtime(&dir).expect("build irq_runtime.c");
+    let shim_obj = runtime::build_llvm_shim(&dir).expect("build irq_llvm.c");
+    let mut extra = vec![shim_obj.display().to_string()];
+    extra.extend(runtime::llvm_link_flags().expect("llvm-config link flags"));
+    let ld_extra = extra.join(" ");
+
+    let stage1 = dir.join("stage1");
+    compile_file(&entry, &stage1, Options::default()).expect("stage0 builds stage1");
+
+    let build = |source: &Path, out: &Path| {
+        let output = Command::new(&stage1)
+            .arg(source)
+            .arg("--build")
+            .arg("-o")
+            .arg(out)
+            .env("IRQ_RUNTIME_O", &runtime_obj)
+            .env("IRQ_LD_EXTRA", &ld_extra)
+            .env("IRQ_STD_DIR", root.join("std"))
+            .output()
+            .expect("run selfhost --build");
+        assert!(
+            output.status.success(),
+            "selfhost --build {} failed: {}{}",
+            source.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // 1. Hash maps: 1000 growing inserts, lookup, deletion and capacity.
+    let hm_src = dir.join("hashmap.irq");
+    fs::write(
+        &hm_src,
+        r#"
+(import std/hashmap)
+
+(define [(main) Int]
+  (begin
+    (let ((m #:of HashMap (hm-new)))
+      (begin
+        (let loop ((i 0))
+          (if (>= i 1000)
+              0
+              (begin (hm-set! m (int->str i) i) (loop (+ i 1)))))
+        (println (int->str (hm-len m)))
+        (println (int->str (hm-get-or m "999" (- 0 1))))
+        (println (int->str (hm-get-or m "1000" (- 0 1))))
+        (println (int->str (hm-cap m)))
+        (println (int->str (if (hm-remove! m "999") 1 0)))
+        (println (int->str (hm-len m)))))
+    (let ((mi #:of IntHashMap (ihm-new)))
+      (begin
+        (let loop ((i 0))
+          (if (>= i 1000)
+              0
+              (begin (ihm-set! mi i (* i 2)) (loop (+ i 1)))))
+        (println (int->str (ihm-get-or mi 777 (- 0 1))))
+        (println (int->str (ihm-cap mi)))))
+    (exit 0)))
+"#,
+    )
+    .expect("write hashmap source");
+    let hm_bin = dir.join("hashmap");
+    build(&hm_src, &hm_bin);
+    let hm_run = Command::new(&hm_bin).output().expect("run hashmap program");
+    assert_eq!(hm_run.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&hm_run.stdout),
+        "1000\n999\n-1\n2048\n1\n999\n1554\n2048\n"
+    );
+
+    // 2. Polymorphic recursion (`T -> (Wrap T)`) must stop with a diagnostic,
+    //    not grow the worklist/stack forever.
+    let poly_src = dir.join("polyrec.irq");
+    fs::write(
+        &poly_src,
+        r#"
+(define-type #:pub #:forall (T) Wrap
+  (WNil)
+  (WOne [v T]))
+
+(define #:forall (T) [(bad [x T] [n Int]) Int]
+  (if (<= n 0)
+      0
+      (bad (WOne x) (- n 1))))
+
+(define [(main) Int]
+  (begin (println (int->str (bad 0 200))) (exit 0)))
+"#,
+    )
+    .expect("write polyrec source");
+    let poly_out = Command::new(&stage1)
+        .arg(&poly_src)
+        .arg("--check")
+        .env("IRQ_STD_DIR", root.join("std"))
+        .output()
+        .expect("run selfhost --check on polymorphic recursion");
+    assert_eq!(poly_out.status.code(), Some(1));
+    let poly_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&poly_out.stdout),
+        String::from_utf8_lossy(&poly_out.stderr)
+    );
+    assert!(
+        poly_text.contains("monomorphization limit reached"),
+        "expected the monomorphization diagnostic, got: {poly_text}"
+    );
+
+    // 3. A long chain of top-level value defines and a long `begin`: the
+    //    parser appends each child in O(1) and the nanopass walks each node
+    //    once, so this must finish without super-linear blow-up.
+    let mut chain = String::new();
+    chain.push_str("(define v0 0)\n");
+    for i in 1..300 {
+        chain.push_str(&format!("(define v{i} (+ v{} 1))\n", i - 1));
+    }
+    chain.push_str("(define [(main) Int]\n  (begin\n");
+    chain.push_str("    (let ((x 0))\n      (begin\n");
+    for _ in 0..200 {
+        chain.push_str("        (set! x (+ x 1))\n");
+    }
+    chain.push_str("        (Unit)))\n");
+    chain.push_str("    (println (int->str v299))\n    (exit 0)))\n");
+    let chain_src = dir.join("chain.irq");
+    fs::write(&chain_src, chain).expect("write chained source");
+    let chain_bin = dir.join("chain");
+    build(&chain_src, &chain_bin);
+    let chain_run = Command::new(&chain_bin).output().expect("run chained program");
+    assert_eq!(chain_run.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&chain_run.stdout), "299\n");
+
+    let _ = fs::remove_dir_all(&dir);
 }

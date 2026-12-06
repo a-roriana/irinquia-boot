@@ -1,9 +1,11 @@
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
-use std::fmt::Debug;
-use std::hash::Hash;
-use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+    fmt::Debug,
+    hash::Hash,
+    marker::PhantomData,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 static NEXT_CONS_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -44,11 +46,7 @@ impl<T> Hash for ConsVal<T> {
 
 impl<T> ConsVal<T> {
     fn new(cons_id: u64, id: u32) -> Self {
-        Self {
-            cons_id,
-            id,
-            _marker: PhantomData,
-        }
+        Self { cons_id, id, _marker: PhantomData }
     }
 }
 
@@ -77,12 +75,7 @@ where
 {
     pub fn new() -> Self {
         let id = NEXT_CONS_ID.fetch_add(1, Ordering::Relaxed);
-        Self {
-            id,
-            next: 0,
-            cis: HashMap::new(),
-            trans: HashMap::new(),
-        }
+        Self { id, next: 0, cis: HashMap::new(), trans: HashMap::new() }
     }
 
     /// OCaml `MakeCons.mk`。
@@ -137,14 +130,10 @@ impl Lens {
     }
 
     pub fn get<T: Any>(&self) -> Option<&T> {
-        self.ctnt
-            .get(&TypeId::of::<T>())
-            .and_then(|v| <dyn Any>::downcast_ref(v))
+        self.ctnt.get(&TypeId::of::<T>()).and_then(|v| <dyn Any>::downcast_ref(v))
     }
     pub fn get_mut<T: Any>(&mut self) -> Option<&mut T> {
-        self.ctnt
-            .get_mut(&TypeId::of::<T>())
-            .and_then(|v| <dyn Any>::downcast_mut(v))
+        self.ctnt.get_mut(&TypeId::of::<T>()).and_then(|v| <dyn Any>::downcast_mut(v))
     }
     pub fn contains<T: Any>(&self) -> bool {
         self.ctnt.contains_key(&TypeId::of::<T>())

@@ -1,0 +1,451 @@
+;;; std/hashmap.irq — standard-library hash maps (open addressing).
+;;;
+;;; Two concrete instantiations cover what the compiler and most tools need:
+;;;
+;;;   HashMap       String -> Int   (name tables: identifiers, modules, types)
+;;;   IntHashMap    Int    -> Int   (numeric tables: node ids, type ids)
+;;;
+;;; Each map keeps parallel vectors plus a live-size cell:
+;;;
+;;;   keys    one bucket per slot
+;;;   vals    one bucket per slot
+;;;   states  0 empty, 1 full, 2 tombstone
+;;;   size    a one-slot vector (records are immutable, the cell is not)
+;;;
+;;; Average O(1) insert / lookup / delete: the table grows (×2, minimum 8)
+;;; whenever the next insert would make the load factor exceed 3/4.  Lookup
+;;; hashes the key and probes linearly, remembering the first tombstone, so a
+;;; delete never breaks a probe chain.
+;;;
+;;; Why concrete instantiations rather than one `HashMap K V`?  The Stage-0
+;;; Rust bootstrapper only registers constructors for generic *coproducts*,
+;;; not generic products, and the self-hosted elaborator does not treat
+;;; `(: expr Type)` as a representation cast.  A single erased-store façade
+;;; therefore cannot be written in the common subset of both compilers.  The
+;;; two products below are ordinary non-generic `define-type`s, so the same
+;;; source compiles in Stage 0, Stage 1 and Stage 2; `IntHashMap` and
+;;; `HashMap` share the identical algorithm.
+;;;
+;;; API (prefix `hm-` for `HashMap`, `ihm-` for `IntHashMap`):
+;;;
+;;;   (hm-new)              empty map
+;;;   (hm-set! m k v)       insert or overwrite (Unit)
+;;;   (hm-add! m k v)       insert; #t when the key was new
+;;;   (hm-get m k)          (Option Int)
+;;;   (hm-get-or m k d)     Int, `d` when absent
+;;;   (hm-contains? m k)    Bool
+;;;   (hm-remove! m k)      Bool (was present)
+;;;   (hm-clear! m)         drop every entry
+;;;   (hm-len m)            number of live entries
+;;;   (hm-cap m)            bucket count
+;;;   (hm-keys m) / (hm-vals m)  live entries, in bucket order
+
+(module std:hashmap)
+
+(import option)
+(import map)
+
+(define HM-EMPTY 0)
+(define HM-FULL 1)
+(define HM-TOMB 2)
+
+;;; Bucket index of a hash, normalized to [0, cap).
+(define [(hm-home [h Int] [cap Int]) Int]
+  (if (<= cap 0)
+      0
+      (let ((r #:of Int (rem h cap)))
+        (if (< r 0) (+ r cap) r))))
+
+(define [(hm-next [i Int] [cap Int]) Int]
+  (if (>= (+ i 1) cap) 0 (+ i 1)))
+
+;;; ---------------------------------------------------------------------------
+;;; String -> Int
+;;; ---------------------------------------------------------------------------
+
+;;; FNV-1a folded modulo a prime so the result stays in the positive `Int`
+;;; range on every host.
+(define #:pub [(str-hash [s String]) Int]
+  (let ((n #:of Int (str-len s)))
+    (let loop ((i #:of Int 0) (h #:of Int 2166136261))
+      (if (>= i n)
+          (if (= (rem h 2147483647) 0) 1 (rem h 2147483647))
+          (loop (+ i 1)
+                (rem (+ (* h 16777619) (str-at s i)) 2147483647))))))
+
+(define-type #:pub HashMap
+  (HashMap
+    [keys (Vec String)]
+    [vals (Vec Int)]
+    [states (Vec Int)]
+    [size (Vec Int)]))
+
+(define [(hm-size [m HashMap]) Int] (vec-at (. m size) 0))
+(define [(hm-size-set! [m HashMap] [n Int]) Unit]
+  (begin (vec-set! (. m size) 0 n) (Unit)))
+
+;;; Find `k`.  Non-negative = the bucket holding it.  Negative = the first
+;;; bucket an insert may use, encoded as `(- 0 (+ slot 1))`.
+(define [(hm-slot [m HashMap] [k String]) Int]
+  (let ((cap #:of Int (vec-len (. m states))))
+    (if (= cap 0)
+        -1
+        (let ((h #:of Int (hm-home (str-hash k) cap)))
+          (let loop ((i #:of Int h) (first-free #:of Int -1) (steps #:of Int 0))
+            (if (>= steps cap)
+                (if (>= first-free 0) (- 0 (+ first-free 1)) -1)
+                (let ((state #:of Int (vec-at (. m states) i)))
+                  (cond
+                    ((= state HM-EMPTY)
+                     (if (>= first-free 0)
+                         (- 0 (+ first-free 1))
+                         (- 0 (+ i 1))))
+                    ((= state HM-TOMB)
+                     (loop (hm-next i cap)
+                           (if (< first-free 0) i first-free)
+                           (+ steps 1)))
+                    (else
+                     (if (str= k (vec-at (. m keys) i))
+                         i
+                         (loop (hm-next i cap) first-free (+ steps 1))))))))))))
+
+(define [(hm-put [m HashMap] [k String] [v Int]) Int]
+  (let ((slot #:of Int (hm-slot m k)))
+    (if (>= slot 0)
+        (begin (vec-set! (. m vals) slot v) 0)
+        (let ((i #:of Int (- 0 (+ slot 1))))
+          (if (< i 0)
+              -1
+              (begin
+                (vec-set! (. m keys) i k)
+                (vec-set! (. m vals) i v)
+                (vec-set! (. m states) i HM-FULL)
+                (hm-size-set! m (+ (hm-size m) 1))
+                1))))))
+
+;;; Grow in place; the fill key/value only give the new buckets a slot.
+(define [(hm-rehash! [m HashMap] [newcap Int] [fill-k String] [fill-v Int]) Unit]
+  (let ((cap #:of Int (vec-len (. m states)))
+        (tmp-k #:of (Vec String) (vec-new))
+        (tmp-v #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i cap)
+            0
+            (begin
+              (if (= (vec-at (. m states) i) HM-FULL)
+                  (begin
+                    (vec-push! tmp-k (vec-at (. m keys) i))
+                    (vec-push! tmp-v (vec-at (. m vals) i))
+                    0)
+                  0)
+              (loop (+ i 1)))))
+      (let loop ((i #:of Int cap))
+        (if (>= i newcap)
+            0
+            (begin
+              (vec-push! (. m keys) fill-k)
+              (vec-push! (. m vals) fill-v)
+              (vec-push! (. m states) HM-EMPTY)
+              (loop (+ i 1)))))
+      (let loop ((i #:of Int 0))
+        (if (>= i cap)
+            0
+            (begin (vec-set! (. m states) i HM-EMPTY) (loop (+ i 1)))))
+      (hm-size-set! m 0)
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len tmp-k))
+            0
+            (begin
+              (hm-put m (vec-at tmp-k i) (vec-at tmp-v i))
+              (loop (+ i 1)))))
+      (Unit))))
+
+(define [(hm-reserve [m HashMap] [k String] [v Int]) Unit]
+  (let ((cap #:of Int (vec-len (. m states)))
+        (size #:of Int (hm-size m)))
+    (if (or (= cap 0) (>= (* (+ size 1) 4) (* cap 3)))
+        (hm-rehash! m (if (= cap 0) 8 (* cap 2)) k v)
+        (Unit))))
+
+(define #:pub [(hm-new) HashMap]
+  (let ((size #:of (Vec Int) (vec-new)))
+    (begin (vec-push! size 0)
+      (HashMap (vec-new) (vec-new) (vec-new) size))))
+
+(define #:pub [(hm-len [m HashMap]) Int] (hm-size m))
+(define #:pub [(hm-cap [m HashMap]) Int] (vec-len (. m states)))
+
+(define #:pub [(hm-set! [m HashMap] [k String] [v Int]) Unit]
+  (begin (hm-reserve m k v) (hm-put m k v) (Unit)))
+
+(define #:pub [(hm-add! [m HashMap] [k String] [v Int]) Bool]
+  (if (>= (hm-slot m k) 0)
+      #f
+      (begin (hm-reserve m k v) (hm-put m k v) #t)))
+
+(define #:pub [(hm-get [m HashMap] [k String]) (Option Int)]
+  (let ((slot #:of Int (hm-slot m k)))
+    (if (>= slot 0) (Some (vec-at (. m vals) slot)) (None))))
+
+(define #:pub [(hm-get-or [m HashMap] [k String] [fallback Int]) Int]
+  (let ((slot #:of Int (hm-slot m k)))
+    (if (>= slot 0) (vec-at (. m vals) slot) fallback)))
+
+(define #:pub [(hm-contains? [m HashMap] [k String]) Bool]
+  (if (>= (hm-slot m k) 0) #t #f))
+
+(define #:pub [(hm-remove! [m HashMap] [k String]) Bool]
+  (let ((slot #:of Int (hm-slot m k)))
+    (if (>= slot 0)
+        (begin
+          (vec-set! (. m states) slot HM-TOMB)
+          (hm-size-set! m (- (hm-size m) 1))
+          #t)
+        #f)))
+
+(define #:pub [(hm-clear! [m HashMap]) Unit]
+  (begin
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len (. m states)))
+          0
+          (begin (vec-set! (. m states) i HM-EMPTY) (loop (+ i 1)))))
+    (hm-size-set! m 0)
+    (Unit)))
+
+(define #:pub [(hm-keys [m HashMap]) (Vec String)]
+  (let ((out #:of (Vec String) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len (. m states)))
+            0
+            (begin
+              (if (= (vec-at (. m states) i) HM-FULL)
+                  (begin (vec-push! out (vec-at (. m keys) i)) 0)
+                  0)
+              (loop (+ i 1)))))
+      out)))
+
+(define #:pub [(hm-vals [m HashMap]) (Vec Int)]
+  (let ((out #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len (. m states)))
+            0
+            (begin
+              (if (= (vec-at (. m states) i) HM-FULL)
+                  (begin (vec-push! out (vec-at (. m vals) i)) 0)
+                  0)
+              (loop (+ i 1)))))
+      out)))
+
+;;; ---------------------------------------------------------------------------
+;;; Int -> Int
+;;; ---------------------------------------------------------------------------
+
+;;; Knuth's multiplicative mix folded back to a positive 31-bit word.
+(define #:pub [(int-hash [k Int]) Int]
+  (let ((x #:of Int (if (< k 0) (- 0 k) k)))
+    (if (= (rem x 2147483647) 0)
+        1
+        (rem (* x 2654435761) 2147483647))))
+
+(define-type #:pub IntHashMap
+  (IntHashMap
+    [keys (Vec Int)]
+    [vals (Vec Int)]
+    [states (Vec Int)]
+    [size (Vec Int)]))
+
+(define [(ihm-size [m IntHashMap]) Int] (vec-at (. m size) 0))
+(define [(ihm-size-set! [m IntHashMap] [n Int]) Unit]
+  (begin (vec-set! (. m size) 0 n) (Unit)))
+
+(define [(ihm-slot [m IntHashMap] [k Int]) Int]
+  (let ((cap #:of Int (vec-len (. m states))))
+    (if (= cap 0)
+        -1
+        (let ((h #:of Int (hm-home (int-hash k) cap)))
+          (let loop ((i #:of Int h) (first-free #:of Int -1) (steps #:of Int 0))
+            (if (>= steps cap)
+                (if (>= first-free 0) (- 0 (+ first-free 1)) -1)
+                (let ((state #:of Int (vec-at (. m states) i)))
+                  (cond
+                    ((= state HM-EMPTY)
+                     (if (>= first-free 0)
+                         (- 0 (+ first-free 1))
+                         (- 0 (+ i 1))))
+                    ((= state HM-TOMB)
+                     (loop (hm-next i cap)
+                           (if (< first-free 0) i first-free)
+                           (+ steps 1)))
+                    (else
+                     (if (= k (vec-at (. m keys) i))
+                         i
+                         (loop (hm-next i cap) first-free (+ steps 1))))))))))))
+
+(define [(ihm-put [m IntHashMap] [k Int] [v Int]) Int]
+  (let ((slot #:of Int (ihm-slot m k)))
+    (if (>= slot 0)
+        (begin (vec-set! (. m vals) slot v) 0)
+        (let ((i #:of Int (- 0 (+ slot 1))))
+          (if (< i 0)
+              -1
+              (begin
+                (vec-set! (. m keys) i k)
+                (vec-set! (. m vals) i v)
+                (vec-set! (. m states) i HM-FULL)
+                (ihm-size-set! m (+ (ihm-size m) 1))
+                1))))))
+
+(define [(ihm-rehash! [m IntHashMap] [newcap Int] [fill-k Int] [fill-v Int]) Unit]
+  (let ((cap #:of Int (vec-len (. m states)))
+        (tmp-k #:of (Vec Int) (vec-new))
+        (tmp-v #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i cap)
+            0
+            (begin
+              (if (= (vec-at (. m states) i) HM-FULL)
+                  (begin
+                    (vec-push! tmp-k (vec-at (. m keys) i))
+                    (vec-push! tmp-v (vec-at (. m vals) i))
+                    0)
+                  0)
+              (loop (+ i 1)))))
+      (let loop ((i #:of Int cap))
+        (if (>= i newcap)
+            0
+            (begin
+              (vec-push! (. m keys) fill-k)
+              (vec-push! (. m vals) fill-v)
+              (vec-push! (. m states) HM-EMPTY)
+              (loop (+ i 1)))))
+      (let loop ((i #:of Int 0))
+        (if (>= i cap)
+            0
+            (begin (vec-set! (. m states) i HM-EMPTY) (loop (+ i 1)))))
+      (ihm-size-set! m 0)
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len tmp-k))
+            0
+            (begin
+              (ihm-put m (vec-at tmp-k i) (vec-at tmp-v i))
+              (loop (+ i 1)))))
+      (Unit))))
+
+(define [(ihm-reserve [m IntHashMap] [k Int] [v Int]) Unit]
+  (let ((cap #:of Int (vec-len (. m states)))
+        (size #:of Int (ihm-size m)))
+    (if (or (= cap 0) (>= (* (+ size 1) 4) (* cap 3)))
+        (ihm-rehash! m (if (= cap 0) 8 (* cap 2)) k v)
+        (Unit))))
+
+(define #:pub [(ihm-new) IntHashMap]
+  (let ((size #:of (Vec Int) (vec-new)))
+    (begin (vec-push! size 0)
+      (IntHashMap (vec-new) (vec-new) (vec-new) size))))
+
+(define #:pub [(ihm-len [m IntHashMap]) Int] (ihm-size m))
+(define #:pub [(ihm-cap [m IntHashMap]) Int] (vec-len (. m states)))
+
+(define #:pub [(ihm-set! [m IntHashMap] [k Int] [v Int]) Unit]
+  (begin (ihm-reserve m k v) (ihm-put m k v) (Unit)))
+
+(define #:pub [(ihm-add! [m IntHashMap] [k Int] [v Int]) Bool]
+  (if (>= (ihm-slot m k) 0)
+      #f
+      (begin (ihm-reserve m k v) (ihm-put m k v) #t)))
+
+(define #:pub [(ihm-get [m IntHashMap] [k Int]) (Option Int)]
+  (let ((slot #:of Int (ihm-slot m k)))
+    (if (>= slot 0) (Some (vec-at (. m vals) slot)) (None))))
+
+(define #:pub [(ihm-get-or [m IntHashMap] [k Int] [fallback Int]) Int]
+  (let ((slot #:of Int (ihm-slot m k)))
+    (if (>= slot 0) (vec-at (. m vals) slot) fallback)))
+
+(define #:pub [(ihm-contains? [m IntHashMap] [k Int]) Bool]
+  (if (>= (ihm-slot m k) 0) #t #f))
+
+(define #:pub [(ihm-remove! [m IntHashMap] [k Int]) Bool]
+  (let ((slot #:of Int (ihm-slot m k)))
+    (if (>= slot 0)
+        (begin
+          (vec-set! (. m states) slot HM-TOMB)
+          (ihm-size-set! m (- (ihm-size m) 1))
+          #t)
+        #f)))
+
+(define #:pub [(ihm-clear! [m IntHashMap]) Unit]
+  (begin
+    (let loop ((i #:of Int 0))
+      (if (>= i (vec-len (. m states)))
+          0
+          (begin (vec-set! (. m states) i HM-EMPTY) (loop (+ i 1)))))
+    (ihm-size-set! m 0)
+    (Unit)))
+
+(define #:pub [(ihm-keys [m IntHashMap]) (Vec Int)]
+  (let ((out #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len (. m states)))
+            0
+            (begin
+              (if (= (vec-at (. m states) i) HM-FULL)
+                  (begin (vec-push! out (vec-at (. m keys) i)) 0)
+                  0)
+              (loop (+ i 1)))))
+      out)))
+
+(define #:pub [(ihm-vals [m IntHashMap]) (Vec Int)]
+  (let ((out #:of (Vec Int) (vec-new)))
+    (begin
+      (let loop ((i #:of Int 0))
+        (if (>= i (vec-len (. m states)))
+            0
+            (begin
+              (if (= (vec-at (. m states) i) HM-FULL)
+                  (begin (vec-push! out (vec-at (. m vals) i)) 0)
+                  0)
+              (loop (+ i 1)))))
+      out)))
+
+;;; ---------------------------------------------------------------------------
+;;; `Map` instances (std/map.irq)
+;;; ---------------------------------------------------------------------------
+;;;
+;;; The general mapping operations are passive `Map` methods with unprefixed
+;;; names (`lookup`, `insert!`, `len`, ...); the `hm-`/`ihm-` functions above
+;;; stay the concrete API (constructors, `hm-cap`, and the Stage-0-reachable
+;;; entry points — the Stage-0 Rust bootstrapper has no passive-method
+;;; dispatch, so `selfhost/` addresses its maps with `hm-`/`ihm-`).
+;;;
+;;; The algebras are unnamed and `#:pub`, so an importing module finds them in
+;;; the ambient root `Row`: `(lookup m k)` needs no `with-alg` and no dictionary.
+
+(define-alg #:pub (Map HashMap String Int)
+  (define [(lookup [m HashMap] [k String]) (Option Int)] (hm-get m k))
+  (define [(lookup-or [m HashMap] [k String] [fallback Int]) Int] (hm-get-or m k fallback))
+  (define [(insert! [m HashMap] [k String] [v Int]) Unit] (hm-set! m k v))
+  (define [(add! [m HashMap] [k String] [v Int]) Bool] (hm-add! m k v))
+  (define [(contains? [m HashMap] [k String]) Bool] (hm-contains? m k))
+  (define [(remove! [m HashMap] [k String]) Bool] (hm-remove! m k))
+  (define [(clear! [m HashMap]) Unit] (hm-clear! m))
+  (define [(len [m HashMap]) Int] (hm-len m))
+  (define [(keys [m HashMap]) (Vec String)] (hm-keys m))
+  (define [(vals [m HashMap]) (Vec Int)] (hm-vals m)))
+
+(define-alg #:pub (Map IntHashMap Int Int)
+  (define [(lookup [m IntHashMap] [k Int]) (Option Int)] (ihm-get m k))
+  (define [(lookup-or [m IntHashMap] [k Int] [fallback Int]) Int] (ihm-get-or m k fallback))
+  (define [(insert! [m IntHashMap] [k Int] [v Int]) Unit] (ihm-set! m k v))
+  (define [(add! [m IntHashMap] [k Int] [v Int]) Bool] (ihm-add! m k v))
+  (define [(contains? [m IntHashMap] [k Int]) Bool] (ihm-contains? m k))
+  (define [(remove! [m IntHashMap] [k Int]) Bool] (ihm-remove! m k))
+  (define [(clear! [m IntHashMap]) Unit] (ihm-clear! m))
+  (define [(len [m IntHashMap]) Int] (ihm-len m))
+  (define [(keys [m IntHashMap]) (Vec Int)] (ihm-keys m))
+  (define [(vals [m IntHashMap]) (Vec Int)] (ihm-vals m)))

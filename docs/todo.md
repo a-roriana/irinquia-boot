@@ -43,3 +43,27 @@ Deferred design discussions and follow-up items that have **zero impact on curre
   - Replace surface `end-reg` with innermost scope `pop`, lowering values computed inside a borrow scope that must outlive it via outer uninitialized slot hoisting (`MaybeUninit` / definite-init + `set!`).
 - **`Bot` branch loan exemption**:
   - Apply the same `bot`-only (`tAbsurd`) `loans` and `l1` exemption in the compiler's typechecker (and keep non-`bot` branches strictly aligned, with no special IIFE lowering privilege).
+
+---
+
+## 4. Bootstrap Lowering: Multi-Binder `let` with a Branching Initialiser
+
+- **Symptom**: in one `let` with several binders, if a *later* initialiser contains a branch
+  (`if`/`cond`/`match`) and reads an *earlier* binder of the same `let`, the read lowers as the
+  zero constant:
+
+  ```irq
+  (let ((a #:of Int (f 1))
+        (b #:of Int (if c a 0)))   ; `a` reaches the call as 0
+    b)
+  ```
+
+  Nested single-binder `let`s are correct, so the workaround is to nest them
+  (`std/btreemap.irq` and `selfhost/elab_expr.irq`'s `box-prepass` do this).
+- **Diagnosis (Stage 2)**: `lower_cg`'s `lc-let` evaluates each initialiser and then stores it into
+  the binder's slot; a branch inside an initialiser opens a join block, and `lc-if` threads the
+  *current block* through a new `Lc` record rather than back to the caller, so the slot store for the
+  branchy binder — and every earlier binder read after the branch — is emitted into a stale block.
+- **Repro**: `(define [(main) Int] (let ((t (if p 0 5)) (q (if p (f t 1) 0))) q))`.
+- **Impact**: none on the current tree (both workarounds are in place), but it is a real
+  soundness-adjacent lowering bug that should be fixed instead of avoided.

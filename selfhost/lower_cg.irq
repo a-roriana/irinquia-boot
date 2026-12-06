@@ -26,6 +26,7 @@
 (import core)
 (import cg_ir)
 (import nanopass)
+(import std:hashmap)
 
 ;; ---------------------------------------------------------------------------
 ;;; Lowering state
@@ -708,13 +709,15 @@
       (vec-push! (. lc lc-joins) blk)
       (vec-push! (. lc lc-joins) start)
       (vec-push! (. lc lc-joins) (- (vec-len (. lc lc-jslot)) start))
+      (ihm-set! (. cg cg-joins) target (- (vec-len (. lc lc-joins)) 4))
       blk))))
 
+;;; `lc-joins` is shared across functions (the vectors are reused to avoid
+;;; reallocating per function), so the index is per-function and is cleared
+;;; when `lc-fn` starts a body.  This used to scan every join of every earlier
+;;; function on each jump.
 (define [(lc-join-find [lc Lc] [target Int]) Int]
-  (let loop ((i #:of Int (- (vec-len (. lc lc-joins)) 4)))
-    (if (< i 0)
-      -1
-      (if (= (vec-at (. lc lc-joins) i) target) i (loop (- i 4))))))
+  (ihm-get-or (. (. lc lc-cg) cg-joins) target -1))
 
 (define [(lc-join-blk [lc Lc] [i Int]) Int] (vec-at (. lc lc-joins) (+ i 1)))
 (define [(lc-join-start [lc Lc] [i Int]) Int] (vec-at (. lc lc-joins) (+ i 2)))
@@ -983,6 +986,7 @@
         (let ((fn #:of Int (cg-fn-add cg (lc-name lc0 (lc-global-name lc0 gid))
                             (lc-repr lc0 rty) n 0)))
           (let ((blk #:of Int (cg-blk-add cg fn "entry")))
+            (begin (ihm-clear! (. cg cg-joins)) 0)
             (let ((lc1 #:of Lc (lc-set-blk lc0 blk)))
             (let ((lc2 #:of Lc (lc-set-fn lc1 fn)))
             (let ((lc #:of Lc (lc-set-ret lc2 (lc-repr lc2 rty))))

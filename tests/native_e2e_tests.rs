@@ -8,12 +8,12 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use irinquia_boot::driver::{Options, compile_text};
+use irinquia_boot::driver::{Options, compile_file, compile_text};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -109,7 +109,8 @@ fn runs_vector_and_string_host_primitives_with_named_algebras() {
 
 #[test]
 fn runs_an_arena_calculator_with_adts_elim_vectors_and_recursion() {
-    let run = compile_and_run("calculator", &[("calculator.irq", CALCULATOR)], "calculator.irq", &[]);
+    let run =
+        compile_and_run("calculator", &[("calculator.irq", CALCULATOR)], "calculator.irq", &[]);
     assert_eq!(run.status, 0, "stderr: {}", run.stderr);
     // Left-associative +/* over an arena of node kinds.
     assert_eq!(run.stdout, "nodes=5\n9\nnodes=3\n100\nnodes=1\n7\n");
@@ -218,8 +219,91 @@ fn runs_a_program_written_with_brackets_only() {
     [println [int->str factor]]
     [exit 0]]]
 "#;
-    let run =
-        compile_and_run("brackets_only", &[("brackets_only.irq", source)], "brackets_only.irq", &[]);
+    let run = compile_and_run(
+        "brackets_only",
+        &[("brackets_only.irq", source)],
+        "brackets_only.irq",
+        &[],
+    );
     assert_eq!(run.status, 0, "stderr: {}", run.stderr);
     assert_eq!(run.stdout, "25\n7\n");
+}
+
+/// Stage-0 (Rust bootstrap) coverage for the standard-library hash maps and
+/// for the monomorphisation depth guard.  The guard must produce a diagnostic
+/// instead of overflowing the stack on polymorphic recursion.
+#[test]
+fn stage0_hashmap_and_polymorphic_recursion_guard() {
+    let dir = scratch("stage0-hmguard");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    let std_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("std");
+    let opts = || Options {
+        module_paths: vec![("std".to_string(), std_dir.clone())],
+        ..Options::default()
+    };
+
+    let hm_src = dir.join("hashmap.irq");
+    fs::write(
+        &hm_src,
+        r#"
+(import std/hashmap)
+
+(define [(main) Int]
+  (begin
+    (let ((m #:of HashMap (hm-new)))
+      (begin
+        (let loop ((i 0))
+          (if (>= i 200)
+              0
+              (begin (hm-set! m (int->str i) i) (loop (+ i 1)))))
+        (println (int->str (hm-len m)))
+        (println (int->str (hm-get-or m "199" (- 0 1))))
+        (println (int->str (hm-get-or m "200" (- 0 1))))
+        (println (int->str (if (hm-remove! m "199") 1 0)))
+        (println (int->str (hm-len m)))))
+    (let ((mi #:of IntHashMap (ihm-new)))
+      (begin
+        (let loop ((i 0))
+          (if (>= i 200)
+              0
+              (begin (ihm-set! mi i (* i 3)) (loop (+ i 1)))))
+        (println (int->str (ihm-get-or mi 100 (- 0 1))))))
+    (exit 0)))
+"#,
+    )
+    .expect("write hashmap source");
+    let hm_bin = dir.join("hashmap");
+    compile_file(&hm_src, &hm_bin, opts()).unwrap_or_else(|err| panic!("stage0 hashmap: {err}"));
+    let hm_run = Command::new(&hm_bin).output().expect("run stage0 hashmap");
+    assert_eq!(hm_run.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&hm_run.stdout), "200\n199\n-1\n1\n199\n300\n");
+
+    let poly_src = dir.join("polyrec.irq");
+    fs::write(
+        &poly_src,
+        r#"
+(define-type #:pub #:forall (T) Wrap
+  (WNil)
+  (WOne [v T]))
+
+(define #:forall (T) [(bad [x T] [n Int]) Int]
+  (if (<= n 0)
+      0
+      (bad (WOne x) (- n 1))))
+
+(define [(main) Int]
+  (begin (println (int->str (bad 0 200))) (exit 0)))
+"#,
+    )
+    .expect("write polyrec source");
+    let poly_bin = dir.join("polyrec");
+    let err = compile_file(&poly_src, &poly_bin, opts())
+        .expect_err("stage0 must reject polymorphic recursion");
+    assert!(
+        format!("{err}").contains("monomorphization limit reached"),
+        "unexpected stage0 error: {err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

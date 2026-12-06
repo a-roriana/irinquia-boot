@@ -11,8 +11,8 @@
 
 pub mod driver;
 pub mod ir;
-pub mod lower;
 pub mod llvm;
+pub mod lower;
 pub mod parse;
 pub mod runtime;
 pub mod util;
